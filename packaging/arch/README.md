@@ -1,7 +1,7 @@
 # Arch Linux ARM packaging
 
 `linux-iceland/` packages the kernel of this repository for Arch Linux ARM (aarch64). The package name carries the
-queue, for example `linux-iceland-q92d`. Each kernel's files are all below `/usr/lib/modules/<release>/`, so kernels
+queue, for example `linux-iceland-q92n`. Each kernel's files are all below `/usr/lib/modules/<release>/`, so kernels
 install side by side.
 
 The boot entry and the initramfs come from `iceland-coexist`
@@ -12,21 +12,21 @@ changes the default entry.
 ## Files
 
 - `linux-iceland/PKGBUILD`: the package recipe, with two modes:
-  - `cross` (the default): packages a tree that `kbuild.sh` made on a PC. The released package was built this way.
+  - `cross` (the default): packages a tree that `kbuild.sh` made on a PC. The project's package was built this way.
   - `native`: `makepkg` on an aarch64 Arch system fetches the tag, then runs `scripts/prepare.sh` and `kbuild.sh`
     itself.
 - `linux-iceland/kbuild.sh SRC OUT TARBALL`: runs `scripts/build.sh` and checks that the resulting `.config` equals
-  `config-q92d` (the toolchain version lines are ignored). It then builds the optional device trees from
+  `config-q92n` (the toolchain version lines are ignored). It then builds the optional device trees from
   `optional/*/`, stages `usr/lib/modules/<release>/` and packs the result into `TARBALL`.
-- `linux-iceland/config-q92d`: the config of the released q92d package.
+- `linux-iceland/config-q92n`: the config of the q92n package.
 - `linux-iceland/linux-iceland.install`: runs `depmod` after the install.
 
-## Cross build on a PC (as for the release)
+## Cross build on a PC (as for the project's package)
 
 ```bash
-git clone --branch q92d https://github.com/mzakamin-hub/iceland-linux && cd iceland-linux
+git clone --branch q92n https://github.com/mzakamin-hub/iceland-linux && cd iceland-linux
 scripts/prepare.sh ./src
-packaging/arch/linux-iceland/kbuild.sh ./src ./out packaging/arch/linux-iceland/kbuild-q92d.tar.zst
+packaging/arch/linux-iceland/kbuild.sh ./src ./out packaging/arch/linux-iceland/kbuild-q92n.tar.zst
 # then, in an Arch Linux ARM aarch64 environment (a container is enough), as a normal user:
 cd packaging/arch/linux-iceland && makepkg --sign      # or without --sign
 ```
@@ -46,7 +46,7 @@ cd packaging/arch/linux-iceland && ICELAND_KERNEL_MODE=native makepkg -s
 ## Install
 
 ```bash
-sudo pacman -U linux-iceland-q92d-7.4.0rc4.00827.g08a7adc3c104-1-aarch64.pkg.tar.zst
+sudo pacman -U linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst
 ```
 
 With `iceland-coexist` installed, the new kernel gets its own boot entry next to the running one.
