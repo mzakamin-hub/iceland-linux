@@ -1,0 +1,481 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Fri, 27 Nov 2026 19:07:48 +0200
+Subject: [PATCH] power: supply: iceland-supervooc: OnePlus-style session
+ safety: host watchdog, charging-mode profile
+
+On top of dappermint's driver, additions only. Re-implemented with
+reference to OnePlus's GPL charger source (OnePlusOSS
+android_kernel_modules_and_devicetree_oneplus_sm8850 07ca84e,
+vendor/oplus/kernel/charger/v2/oplus_chg_vooc.c: vooc_wake_lock taken
+at VOOC_NOTIFY_FAST_PRESENT, oplus_vooc_setup_watchdog_timer(chip,
+25000) re-armed by the data stream, oplus_vooc_watchdog_work() ending
+the fast charge; off-mode charging gated on the battery temperature,
+FCS off); no code is copied.
+
+- The wakeup source: the driver already holds it from the start of a
+  session's work to the end of its exit ladder; the new watchdog only
+  releases it when a session is stuck (below).
+- Host watchdog (hostwdt_s, default 25 s, 5..60): armed when the gates
+  pass, re-armed by every answered adapter frame and every fresh battery
+  sample. On expiry it ends the session through the driver's own end
+  path (set_end, so the session thread runs the normal exit ladder:
+  pumps off, D+/D- restored, the charger hold released, input
+  unsuspended) and logs "host watchdog: session ended". If the session
+  has still not ended 5 s later it logs that it is stuck and releases
+  the wakeup source; nothing reads the pumps then, so their own 1 s
+  watchdog (0x09 = 0x13, written by the driver) has stopped them.
+- Charging-mode profile: chgmode=1 is for the charging-mode boot's
+  command line only. Without chgmode_allow=1 there is no session at
+  all (no autostart, no arm, the debugfs start refused). With it the
+  limits are lowered before the driver's own parameter checks: bus ask
+  <= 5.0 A (about 9.5 A into the battery), start at <= 75 %, end at
+  80 %, connector 50 C; the start window stays the battery temperature
+  (21-35 C), as stock's off-mode gating. Nothing is ever raised.
+- Fault inject for the attended test: debugfs fi_hang = 1 behaves like a
+  hung host (no frame answered, no pump read, no sample, no session
+  check) until the host watchdog, the stop file or 0 ends it; accepted
+  only in a live session with the pump on and cap_100ma <= 30.
+
+iceland_safety.h holds the decisions; tests/test_safety.c tests them.
+dappermint's host tests and construction check are unchanged.
+
+Based on dappermint/iceland-supervooc commit 614469fabe59 ("ci: run the host tests on every push");
+builds on DocZ13's SC8547D handover in iceland-linux issue #2 and on OnePlus's open-source oplus_chg code.
+Link: https://github.com/dappermint/iceland-supervooc
+Link: https://github.com/OnePlusOSS/android_kernel_modules_and_devicetree_oneplus_sm8850
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ .../power/supply/iceland-supervooc/CREDITS    |   5 +-
+ .../supply/iceland-supervooc/iceland_safety.h |  79 ++++++++++++++
+ .../iceland-supervooc/iceland_supervooc.c     | 100 ++++++++++++++++++
+ .../supply/iceland-supervooc/tests/Makefile   |   3 +-
+ .../iceland-supervooc/tests/test_safety.c     |  49 +++++++++
+ 5 files changed, 234 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/power/supply/iceland-supervooc/iceland_safety.h
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/test_safety.c
+
+diff --git a/drivers/power/supply/iceland-supervooc/CREDITS b/drivers/power/supply/iceland-supervooc/CREDITS
+index 845828a68e88e..6a100a980d5e7 100644
+--- a/drivers/power/supply/iceland-supervooc/CREDITS
++++ b/drivers/power/supply/iceland-supervooc/CREDITS
+@@ -12,7 +12,10 @@ OnePlus: the open-source oplus_chg code (oplus_ap_voocphy.c) the frame engine fo
+ Iceland changes on top (separate commits, by mzak): built as a module that refuses to load without
+ enable=1; with ICELAND_SUPERVOOC_AUTO (q92e on) it loads after qcom_battmgr (softdep) with the README's
+ automatic defaults (enable=1 stage=4 autostart=1); a boot look for a brick already plugged in at boot
+-(iceland_bootlook.h, tests/test_bootlook.c; q92f); session end 85 % (dappermint: 90 %); CPU latency request 0 (dappermint: 400 us);
++(iceland_bootlook.h, tests/test_bootlook.c; q92f); OnePlus-style session safety (iceland_safety.h,
++tests/test_safety.c; q92g): a 25 s host watchdog, a charging-mode profile (off unless chgmode_allow=1) and a fault-inject
++knob, re-implemented with reference to OnePlusOSS sm8850 vendor/oplus/kernel/charger/v2/oplus_chg_vooc.c
++(vooc_wake_lock, the 25 s watchdog, off-mode battery-temperature gating; no code copied); session end 85 % (dappermint: 90 %); CPU latency request 0 (dappermint: 400 us);
+ auth_gate=1 by default; a build-time assert of the 7.3 A ceiling; the battmgr charge pump hold readable
+ at /sys/module/qcom_battmgr/parameters/oplus_pump_hold. The thermal guards are dappermint's, unchanged
+ (connector 60 C, pump step-down 66 C, pump limit 70 C, his taper / ladder). The stock connector cut and
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_safety.h b/drivers/power/supply/iceland-supervooc/iceland_safety.h
+new file mode 100644
+index 0000000000000..2396be8a3bab2
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/iceland_safety.h
+@@ -0,0 +1,79 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * iceland: OnePlus-style session safety on top of dappermint's driver, re-implemented with reference to OnePlusOSS
++ * android_kernel_modules_and_devicetree_oneplus_sm8850 vendor/oplus/kernel/charger/v2/oplus_chg_vooc.c (vooc_wake_lock at
++ * VOOC_NOTIFY_FAST_PRESENT, oplus_vooc_setup_watchdog_timer(chip, 25000) re-armed by the data stream, oplus_vooc_watchdog_work()
++ * ends the fast charge and releases the wakelock; off-mode charging: battery temperature instead of shell temperature, FCS
++ * off). No code is copied. Pure logic, shared with tests/test_safety.c.
++ *
++ * - host watchdog: hostwdt_s (default 25 s, 5..60) without an answered adapter frame or a fresh battery sample ends the
++ *   session through the driver's own end path (set_end -> the session's exit ladder); 5 s later, if the session has still
++ *   not ended, it is reported as stuck and the wakeup source is released (the pumps' own 1 s watchdog, armed by the
++ *   driver's 0x09 = 0x13, has stopped them by then: nothing reads them).
++ * - charging mode (iceland_supervooc.chgmode=1, set only by the charging-mode boot): sessions OFF unless chgmode_allow=1;
++ *   allowed, the limits go down to IS_CHG_*: bus ask <= 5.0 A (about 9.5 A into the battery, pumps about 51 C in
++ *   dappermint's table), start at <= 75 %, end at 80 %, connector 50 C. The start window is already the battery
++ *   temperature (21-35 C), as stock's off-mode gating.
++ */
++#ifndef ICELAND_SAFETY_H
++#define ICELAND_SAFETY_H
++
++#define IS_HWD_DEF_S	25
++#define IS_HWD_MIN_S	5
++#define IS_HWD_MAX_S	60
++#define IS_HWD_STUCK_MS	5000
++
++#define IS_CHG_CAP	50	/* x 100 mA bus ask: the 5.0 A step = about 9.5 A into the battery */
++#define IS_CHG_SOC_MAX	75	/* start window */
++#define IS_CHG_END_SOC	80
++#define IS_CHG_CONN_C	50
++#define IS_FI_CAP_MAX	30	/* the fault-inject knob only with cap_100ma <= 30 (3.0 A ask, about 5.5 A into the battery) */
++
++enum { IS_CHG_NONE, IS_CHG_OFF, IS_CHG_LIMITED };
++
++static inline int is_hwd_ok(unsigned int s)
++{
++	return s >= IS_HWD_MIN_S && s <= IS_HWD_MAX_S;
++}
++
++static inline unsigned int is_min_u(unsigned int a, unsigned int b)
++{
++	return a < b ? a : b;
++}
++
++/* the charging-mode profile at load: off without chgmode_allow, else the lower limits (never raises one) */
++static inline int is_chg_apply(int chgmode, int allow, unsigned int *cap, unsigned int *soc_max, unsigned int *conn_c)
++{
++	if (!chgmode)
++		return IS_CHG_NONE;
++	if (!allow)
++		return IS_CHG_OFF;
++	*cap = is_min_u(*cap, IS_CHG_CAP);
++	*soc_max = is_min_u(*soc_max, IS_CHG_SOC_MAX);
++	*conn_c = is_min_u(*conn_c, IS_CHG_CONN_C);
++	return IS_CHG_LIMITED;
++}
++
++static inline int is_chg_end(int limited, int soc)
++{
++	return limited && soc >= IS_CHG_END_SOC;
++}
++
++/* expiry: the first one ends the session; a second one (IS_HWD_STUCK_MS later, or one that finds the end already set and
++ * the session still live) reports a stuck session */
++enum { IS_HWD_IDLE, IS_HWD_END, IS_HWD_STUCK };
++static inline int is_hwd_next(int live, int fired, int end_set)
++{
++	if (!live)
++		return IS_HWD_IDLE;
++	if (fired || end_set)
++		return IS_HWD_STUCK;
++	return IS_HWD_END;
++}
++
++static inline int is_fi_ok(int live, int pump_enabled, unsigned int cap)
++{
++	return live && pump_enabled && cap <= IS_FI_CAP_MAX;
++}
++
++#endif
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+index 07271fb436a0a..12641979e842e 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
++++ b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+@@ -48,6 +48,7 @@
+ 
+ #include "vooc_logic.h"
+ #include "iceland_bootlook.h"
++#include "iceland_safety.h"
+ 
+ #define PUMP_NODE_PARENT	"i2c@980000"	/* primary pump bus */
+ #define PUMP_NODE_PARENT2	"i2c@890000"	/* secondary pump bus, pumps=2 only */
+@@ -98,6 +99,16 @@ static bool stock_start, auth_gate = true, auto_start = ICELAND_AUTO;
+ static bool enable = ICELAND_AUTO;
+ module_param(enable, bool, 0444);
+ MODULE_PARM_DESC(enable, "iceland: 0 = refuse to load, nothing touched; 1 = load as the parameters say (default: 1 with CONFIG_ICELAND_SUPERVOOC_AUTO, else 0)");
++/* iceland: OnePlus-style session safety (iceland_safety.h) */
++static unsigned int hostwdt_s = IS_HWD_DEF_S;
++static bool chgmode, chgmode_allow, fi_hang;
++static int chg_prof = IS_CHG_NONE;
++module_param(hostwdt_s, uint, 0444);
++MODULE_PARM_DESC(hostwdt_s, "iceland: host session watchdog, s (5..60, default 25): no answered frame and no fresh battery sample for this long ends the session");
++module_param(chgmode, bool, 0444);
++MODULE_PARM_DESC(chgmode, "iceland: 1 = the charging-mode boot (set only by its command line): sessions off unless chgmode_allow=1, then the lower limits");
++module_param(chgmode_allow, bool, 0444);
++MODULE_PARM_DESC(chgmode_allow, "iceland: 1 = allow sessions in the charging mode, with ask <= 5.0 A, start <= 75 %, end 80 %, connector 50 C (default 0)");
+ static u8 mode = VM_S2;
+ module_param(stage, uint, 0444);
+ module_param_named(autostart, auto_start, bool, 0444);	/* not "auto": the kernel defines auto as __auto_type */
+@@ -145,6 +156,8 @@ static struct {
+ 	struct work_struct work;
+ 	struct delayed_work rearm;	/* autostart: the unplug check after a session's end */
+ 	struct delayed_work boot;	/* iceland: autostart, the brick already plugged in at boot (iceland_bootlook.h) */
++	struct delayed_work hwd;	/* iceland: the host session watchdog (iceland_safety.h) */
++	bool hwd_fired;
+ 	ktime_t t_load;
+ 	struct workqueue_struct *q;	/* the module's own: a 75 min session must not occupy a system worker */
+ 	struct wakeup_source *ws;	/* held from the start of a session to the end of its exit ladder and firmware restore */
+@@ -611,6 +624,33 @@ static void sec_post(void)
+ 		fail("i2c error (secondary read)");
+ }
+ 
++/* iceland: the host watchdog, re-armed by every answered frame and every fresh battery sample of a live session */
++static void hwd_kick(void)
++{
++	if (READ_ONCE(M.live) && !READ_ONCE(M.hwd_fired))
++		mod_delayed_work(M.q, &M.hwd, msecs_to_jiffies(hostwdt_s * 1000));
++}
++
++static void hwd_fn(struct work_struct *w)
++{
++	switch (is_hwd_next(READ_ONCE(M.live), READ_ONCE(M.hwd_fired), !!READ_ONCE(S.why))) {
++	case IS_HWD_END:
++		WRITE_ONCE(M.hwd_fired, true);
++		WRITE_ONCE(fi_hang, false);
++		pr_warn("host watchdog: no answered frame and no battery sample for %u s: session ended\n", hostwdt_s);
++		set_end("host watchdog: session ended");
++		wake_up(&M.wq);
++		queue_delayed_work(M.q, &M.hwd, msecs_to_jiffies(IS_HWD_STUCK_MS));
++		break;
++	case IS_HWD_STUCK:
++		WRITE_ONCE(M.hwd_fired, true);
++		WRITE_ONCE(fi_hang, false);
++		pr_crit("host watchdog: the session has not ended although its end is set; nothing reads the pumps, so their own 1 s watchdog stops them; wakeup source released\n");
++		__pm_relax(M.ws);
++		break;
++	}
++}
++
+ static irqreturn_t vooc_irq(int irq, void *data)
+ {
+ 	ktime_t t0 = ktime_get();
+@@ -620,6 +660,8 @@ static irqreturn_t vooc_irq(int irq, void *data)
+ 
+ 	if (READ_ONCE(S.why))
+ 		return IRQ_HANDLED;
++	if (READ_ONCE(fi_hang))		/* iceland: fault inject, a hung host: no read, no reply */
++		return IRQ_HANDLED;
+ 	w = i2c_smbus_read_word_data(M.cl, REG_PHY_RX);
+ 	if (w < 0) {
+ 		fail("i2c error (read 0x2e: %d)", w);
+@@ -633,6 +675,7 @@ static irqreturn_t vooc_irq(int irq, void *data)
+ 	if (r > 0 && (STAGE3 ? s3_tx(tx) : pw(REG_TX, 2, tx)) >= 0) {
+ 		us = ktime_us_delta(ktime_get(), t0);
+ 		S.nreply++;
++		hwd_kick();
+ 		S.us_max = max(S.us_max, us);
+ 	}
+ 	if (S.nev < MAXEV) {
+@@ -954,6 +997,7 @@ static int s3_sample(void)
+ 		S.bat_n++;
+ 		S.ibat_max = max(S.ibat_max, S.bat_ma);
+ 		WRITE_ONCE(S.bat_ok, ktime_get());
++		hwd_kick();
+ 	}
+ 	if (S.conn_c != V3_NO_CONN) {
+ 		S.conn_min = min(S.conn_min, S.conn_c);
+@@ -1019,8 +1063,14 @@ static void mon_fn(struct work_struct *w)
+ 	WRITE_ONCE(S.r3.suspend_ok, 1);
+ 	while (!READ_ONCE(S.why)) {
+ 		wait_event_timeout(M.wq, READ_ONCE(S.why), HZ);
++		if (READ_ONCE(fi_hang) && !READ_ONCE(S.why))	/* iceland: fault inject, a hung host: no sample */
++			continue;
+ 		if (READ_ONCE(S.why) || s3_sample())
+ 			break;
++		if (is_chg_end(chg_prof == IS_CHG_LIMITED, S.bat_soc)) {	/* iceland: the charging-mode end */
++			set_end("charging mode: 80 %");
++			break;
++		}
+ 		if (!STAGE4 || !(n++ % 10) || S.v4.nchg)
+ 			run_lines();
+ 	}
+@@ -1182,6 +1232,8 @@ static void session(void)
+ 	S.qos_on = true;
+ 	S.t0 = ktime_get();
+ 	S.bat_ok = S.t0;
++	WRITE_ONCE(M.hwd_fired, false);			/* iceland: the host watchdog from here to the end of the exit ladder */
++	mod_delayed_work(M.q, &M.hwd, msecs_to_jiffies(hostwdt_s * 1000));
+ 	pr_info("gates passed (battery %d.%d C %d mV %d %%), starting\n", S.bat_t / 10, abs(S.bat_t % 10), S.bat_mv, S.bat_soc);
+ 	if (sw_enter())
+ 		goto exit;
+@@ -1208,6 +1260,8 @@ static void session(void)
+ 
+ 		wait_event_timeout(M.wq, READ_ONCE(S.why) || M.unloading, msecs_to_jiffies(10));
+ 		now = ktime_get();
++		if (READ_ONCE(fi_hang) && !M.unloading)	/* iceland: fault inject, a hung host: no checks (the host watchdog ends it) */
++			continue;
+ 		if (M.unloading)
+ 			set_end("module unload");
+ 		else if (STAGE3)
+@@ -1226,6 +1280,8 @@ static void session(void)
+ 	}
+ exit:
+ 	exit_path();
++	cancel_delayed_work_sync(&M.hwd);	/* iceland: after the exit ladder */
++	WRITE_ONCE(fi_hang, false);
+ 	if (busdev2)
+ 		pm_runtime_put(busdev2);
+ 	pm_runtime_put(busdev);
+@@ -1364,6 +1420,8 @@ static ssize_t start_write(struct file *f, const char __user *buf, size_t len, l
+ 		return ret;
+ 	if (!v)
+ 		return len;
++	if (chg_prof == IS_CHG_OFF)	/* iceland: charging mode without chgmode_allow: no session at all */
++		return -EPERM;
+ 	if (atomic_cmpxchg(&M.busy, 0, 1))
+ 		return -EBUSY;
+ 	M.from_arm = false;
+@@ -1385,10 +1443,36 @@ static ssize_t stop_write(struct file *f, const char __user *buf, size_t len, lo
+ 		return len;
+ 	if (!READ_ONCE(M.live))
+ 		return -ENODEV;
++	WRITE_ONCE(fi_hang, false);	/* iceland: a stop also ends a simulated hang */
+ 	set_end("stop requested (debugfs)");
+ 	return len;
+ }
+ 
++/*
++ * iceland: fault inject for the attended host-watchdog test (SV9): 1 = behave like a hung host (no frame answered, no pump
++ * read, no battery sample, no session check) until the host watchdog, the stop file or a write of 0 ends it. Accepted only
++ * in a live session with the pump enabled and cap_100ma <= 30.
++ */
++static ssize_t fi_hang_write(struct file *f, const char __user *buf, size_t len, loff_t *pos)
++{
++	bool v;
++	int ret = kstrtobool_from_user(buf, len, &v);
++
++	if (ret)
++		return ret;
++	if (!v) {
++		WRITE_ONCE(fi_hang, false);
++		return len;
++	}
++	if (!is_fi_ok(READ_ONCE(M.live), READ_ONCE(S.r3.enabled), cap_100ma))
++		return -EPERM;
++	pr_warn("fault inject: a hung host from now on (host watchdog %u s)\n", hostwdt_s);
++	WRITE_ONCE(fi_hang, true);
++	return len;
++}
++
++static const struct file_operations fi_hang_fops = { .owner = THIS_MODULE, .write = fi_hang_write };
++
+ static const struct file_operations stop_fops = { .owner = THIS_MODULE, .write = stop_write };
+ 
+ /* ends a charger hold that outlived its session (a crashed module, a failed release); refused while a session runs */
+@@ -1528,6 +1612,12 @@ static int __init vooc_init(void)
+ 		temp_min = vl4_default(stage, V4D_T_MIN);
+ 	if (temp_max == UNSET_I)
+ 		temp_max = vl4_default(stage, V4D_T_MAX);
++	/* iceland: the charging-mode profile lowers the limits before the driver's own parameter checks (never raises one) */
++	chg_prof = is_chg_apply(chgmode, chgmode_allow, &cap_100ma, &soc_max, &conn_max_c);
++	if (!is_hwd_ok(hostwdt_s)) {
++		pr_err("refused to load: hostwdt_s %u outside %u..%u\n", hostwdt_s, IS_HWD_MIN_S, IS_HWD_MAX_S);
++		return -EINVAL;
++	}
+ 	bad = STAGE4 ? vl4_params(cap_100ma, hold_s, conn_max_c) : vl3_params2(stage, pumps, cap_100ma, hold_s, conn_max_c);
+ 	if (!bad)
+ 		bad = vl4_auto_params(stage, auto_start);
+@@ -1548,6 +1638,7 @@ static int __init vooc_init(void)
+ 	INIT_WORK(&M.work, work_fn);
+ 	INIT_DELAYED_WORK(&M.rearm, rearm_fn);
+ 	INIT_DELAYED_WORK(&M.boot, boot_fn);
++	INIT_DELAYED_WORK(&M.hwd, hwd_fn);
+ 	M.nb.notifier_call = psy_event;
+ 	M.ws = wakeup_source_register(NULL, KBUILD_MODNAME);
+ 	if (!M.ws)
+@@ -1558,6 +1649,10 @@ static int __init vooc_init(void)
+ 		goto ws;
+ 	}
+ 	arm |= auto_start;
++	if (chg_prof == IS_CHG_OFF) {	/* iceland: charging mode without chgmode_allow: no automatic and no manual start */
++		auto_start = false;
++		arm = false;
++	}
+ 
+ 	ret = i2c_add_driver(&vooc_drv);
+ 	if (ret)
+@@ -1581,6 +1676,7 @@ static int __init vooc_init(void)
+ 	debugfs_create_file("release", 0200, M.dir, NULL, &release_fops);
+ 	debugfs_create_file("summary", 0444, M.dir, NULL, &summary_fops);
+ 	debugfs_create_file("regs", 0444, M.dir, NULL, &regs_fops);
++	debugfs_create_file("fi_hang", 0200, M.dir, NULL, &fi_hang_fops);	/* iceland: SV9 */
+ 	ret = power_supply_reg_notifier(&M.nb);
+ 	if (ret)
+ 		goto rm;
+@@ -1595,6 +1691,9 @@ static int __init vooc_init(void)
+ 		queue_delayed_work(M.q, &M.boot, msecs_to_jiffies(IB_SETTLE_MS));
+ 	}
+ 	pr_info("stage %u, pumps %u, autostart %d\n", stage, pumps, auto_start);
++	pr_info("host watchdog %u s; charging mode %s\n", hostwdt_s,	/* iceland */
++		chg_prof == IS_CHG_NONE ? "no" : chg_prof == IS_CHG_OFF ? "yes: sessions off (chgmode_allow=0)" :
++		"yes: ask <= 5.0 A, start <= 75 %, end 80 %, connector 50 C");
+ 	return 0;
+ rm:
+ 	debugfs_remove_recursive(M.dir);
+@@ -1624,6 +1723,7 @@ static void __exit vooc_exit(void)
+ 	cancel_delayed_work_sync(&M.boot);	/* iceland: before the work: the boot look queues it */
+ 	cancel_delayed_work_sync(&M.rearm);
+ 	cancel_work_sync(&M.work);	/* a running session ends through its exit path first */
++	cancel_delayed_work_sync(&M.hwd);	/* iceland: after the session's own cancel */
+ 	cancel_delayed_work_sync(&M.rearm);
+ 	destroy_workqueue(M.q);
+ 	if (STAGE3 && S.out_sent && S.fw_out_rc)
+diff --git a/drivers/power/supply/iceland-supervooc/tests/Makefile b/drivers/power/supply/iceland-supervooc/tests/Makefile
+index 4718b9d103325..8cd99b5cdd1cf 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/Makefile
++++ b/drivers/power/supply/iceland-supervooc/tests/Makefile
+@@ -2,7 +2,7 @@
+ #   make test       the frame logic against a trace of the stock firmware, every limit crossed, the write tables, the driver's construction rules
+ #   make mutations  the same tests against deliberately broken copies of the logic and of the driver; each copy must fail (about 10 minutes)
+ CFLAGS ?= -Wall -Wextra -O1
+-TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook
++TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook test_safety
+ 
+ test: $(TESTS)
+ 	./test_logic
+@@ -10,6 +10,7 @@ test: $(TESTS)
+ 	./test_stage3b
+ 	./test_stage4
+ 	./test_bootlook
++	./test_safety
+ 	python3 check-construct.py
+ 
+ test_%: test_%.c ../vooc_logic.h $(wildcard capture_*.h)
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_safety.c b/drivers/power/supply/iceland-supervooc/tests/test_safety.c
+new file mode 100644
+index 0000000000000..83fb1be1d7cd7
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/test_safety.c
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Host test for iceland_safety.h (iceland, on top of dappermint's driver; OnePlus-style session safety re-implemented with
++ * reference to OnePlusOSS oplus_chg_vooc.c). cc -I.. test_safety.c -o test_safety && ./test_safety. Literal expectations.
++ */
++#include <stdio.h>
++#include <iceland_safety.h>
++
++static int fails, checks;
++#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s  ", __FILE__, __LINE__, #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++int main(void)
++{
++	unsigned int cap, soc, conn, s;
++	int p, soc_i;
++
++	CHECK(IS_HWD_DEF_S == 25 && IS_HWD_STUCK_MS == 5000, "watchdog constants");
++	for (s = 0; s <= 100; s++)
++		CHECK(is_hwd_ok(s) == (s >= 5 && s <= 60), "hostwdt_s %u", s);
++	/* not the charging mode: nothing changes, whatever chgmode_allow says */
++	for (p = 0; p < 2; p++) {
++		cap = 73; soc = 80; conn = 60;
++		CHECK(is_chg_apply(0, p, &cap, &soc, &conn) == IS_CHG_NONE && cap == 73 && soc == 80 && conn == 60, "normal boot, allow %d", p);
++	}
++	/* charging mode without chgmode_allow: off, the values untouched (no session uses them) */
++	cap = 73; soc = 80; conn = 60;
++	CHECK(is_chg_apply(1, 0, &cap, &soc, &conn) == IS_CHG_OFF && cap == 73 && soc == 80 && conn == 60, "charging mode, not allowed");
++	/* allowed: lowered to 50 / 75 / 50; never raised */
++	cap = 73; soc = 80; conn = 60;
++	CHECK(is_chg_apply(1, 1, &cap, &soc, &conn) == IS_CHG_LIMITED && cap == 50 && soc == 75 && conn == 50, "charging mode limits");
++	cap = 30; soc = 60; conn = 45;
++	CHECK(is_chg_apply(1, 1, &cap, &soc, &conn) == IS_CHG_LIMITED && cap == 30 && soc == 60 && conn == 45, "lower values kept");
++	/* the end: 80 % only with the limited profile */
++	for (soc_i = 0; soc_i <= 100; soc_i++) {
++		CHECK(is_chg_end(1, soc_i) == (soc_i >= 80), "limited end at %d %%", soc_i);
++		CHECK(is_chg_end(0, soc_i) == 0, "no charging-mode end outside it (%d %%)", soc_i);
++	}
++	/* the watchdog: idle without a session; the first expiry ends; a second or an end already set = stuck */
++	CHECK(is_hwd_next(0, 0, 0) == IS_HWD_IDLE && is_hwd_next(0, 1, 1) == IS_HWD_IDLE, "idle");
++	CHECK(is_hwd_next(1, 0, 0) == IS_HWD_END, "first expiry ends the session");
++	CHECK(is_hwd_next(1, 1, 0) == IS_HWD_STUCK && is_hwd_next(1, 1, 1) == IS_HWD_STUCK, "second expiry: stuck");
++	CHECK(is_hwd_next(1, 0, 1) == IS_HWD_STUCK, "expiry after an end that did not finish: stuck");
++	/* the fault-inject knob: live session, pump on, ask <= 3.0 A only */
++	for (cap = 0; cap <= 73; cap++)
++		CHECK(is_fi_ok(1, 1, cap) == (cap <= 30), "fi cap %u", cap);
++	CHECK(!is_fi_ok(0, 1, 30) && !is_fi_ok(1, 0, 30), "fi needs a live session with the pump on");
++	printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
++	return fails != 0;
++}
+-- 
+2.43.0
+

@@ -173,6 +173,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc4-iceland-00833-g9045ca65b252.
 # q92f (27 Nov 2026) = q92e + 0050-q92f: iceland-supervooc starts for a brick plugged in at boot.
 # Kernel 7.4.0-rc4-iceland-00834-gb016792b1df0.
+# q92g (27 Nov 2026) = q92f + 0051-q92g: iceland-supervooc session safety (host watchdog, charging-mode profile).
+# Kernel 7.4.0-rc4-iceland-00835-g7021a7e9a239.
 
 # Tree hash expected after each series on v7.4-rc4 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=ab755f7a527baeef80e230d9552990af430016bb
@@ -225,3 +227,4 @@ TREE_AFTER_0047_q92c=10b60b7ad6bf8eaaf46cce306c2831de336f98ea
 TREE_AFTER_0048_q92d=1e82048fe14f2e0fca075ab5af852d63eefab558
 TREE_AFTER_0049_q92e=274f1c62467eba561dce01dde8ff585350adbe29
 TREE_AFTER_0050_q92f=c53e7b89a5daf2d8ee7bcc86627c6463982f8ccf
+TREE_AFTER_0051_q92g=d1761a94b0e300fe35b85925bcb4ace020ddb461
