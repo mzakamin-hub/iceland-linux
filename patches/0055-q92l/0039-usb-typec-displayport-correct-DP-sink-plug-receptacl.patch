@@ -1,0 +1,45 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jignesh Patel <jignesh1.patel@intel.com>
+Date: Tue, 24 Nov 2026 17:22:41 +0530
+Subject: [PATCH 39/57] usb: typec: displayport: correct DP sink
+ plug/receptacle pin parsing
+
+The current code always reads bits 23:16 for both DP Sink device
+direct-attach plug and receptacle cases. As per VESA DPAM v2.1b Table
+5-6, the expected behavior is to read:
+- bits 15:8 for a DP Sink plug
+- bits 23:16 for a receptacle
+
+Example:
+- Partner Capability VDO = 0x00001c05
+- bits 1:0 = 1, indicating DP Sink Device Capable
+- bit 6 = 0, indicating the DP interface is presented on a USB-C plug
+
+Based on bits 1:0 and bit 6, the pin assignment should be parsed from
+bits 15:8, which gives 0x1c
+
+Fixes: 0e3bb7d6894d ("usb: typec: Add driver for DisplayPort alternate mode")
+Co-developed-by: Amara Madhusudanarao <madhusudanarao.amara@intel.com>
+Signed-off-by: Amara Madhusudanarao <madhusudanarao.amara@intel.com>
+Signed-off-by: Jignesh Patel <jignesh1.patel@intel.com>
+Acked-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>
+---
+ drivers/usb/typec/altmodes/displayport.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/usb/typec/altmodes/displayport.c b/drivers/usb/typec/altmodes/displayport.c
+index 4a566388bd6a5..35918eb023c1e 100644
+--- a/drivers/usb/typec/altmodes/displayport.c
++++ b/drivers/usb/typec/altmodes/displayport.c
+@@ -114,7 +114,7 @@ static int dp_altmode_configure(struct dp_altmode *dp, u8 con)
+ 		return 0;
+ 	case DP_STATUS_CON_DFP_D:
+ 		conf |= DP_CONF_UFP_U_AS_DFP_D;
+-		pin_assign = DP_CAP_UFP_D_PIN_ASSIGN(dp->alt->vdo) &
++		pin_assign = DP_CAP_PIN_ASSIGN_UFP_D(dp->alt->vdo) &
+ 			     DP_CAP_DFP_D_PIN_ASSIGN(dp->port->vdo);
+ 		/* Account for active cable capabilities */
+ 		if (dp->plug_prime)
+-- 
+2.43.0
+

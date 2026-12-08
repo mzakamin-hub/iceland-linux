@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sudeep Holla <sudeep.holla@kernel.org>
+Date: Mon, 5 Oct 2026 10:53:13 +0100
+Subject: [PATCH 20/57] firmware: arm_scmi: Skip unused performance-domain
+ devices
+
+The SCMI performance-domain driver uses the named "perf" device only
+when its firmware node declares #power-domain-cells. Otherwise its
+probe returns without registering a provider, while the same SCMI
+protocol may still be needed by the separate "cpufreq" device.
+
+Do not create the "perf" device when the provider property is absent.
+This avoids an unnecessary device claiming the protocol fwnode and
+leaves cpufreq creation unchanged. Update the device-creation contract
+to document that an intentionally omitted named device returns NULL.
+
+Reviewed-by: Hans de Goede <johannes.goede@oss.qualcomm.com>
+Tested-by: Peng Fan <peng.fan@nxp.com> #i.MX95 EVK
+Link: https://patch.msgid.link/20261005-scmi_bus_fixes-v3-4-d9bada32ed38@kernel.org
+Signed-off-by: Sudeep Holla <sudeep.holla@kernel.org>
+(cherry picked from commit 59d22f7a4dfe9979045391082ad7c8492cb1ad70)
+---
+ drivers/firmware/arm_scmi/bus.c | 11 +++++++----
+ 1 file changed, 7 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/firmware/arm_scmi/bus.c b/drivers/firmware/arm_scmi/bus.c
+index 337aa445e42dc..776538e996daf 100644
+--- a/drivers/firmware/arm_scmi/bus.c
++++ b/drivers/firmware/arm_scmi/bus.c
+@@ -530,6 +530,11 @@ _scmi_device_create(struct fwnode_handle *fwnode, struct device *parent,
+ {
+ 	struct scmi_device *sdev;
+ 
++	/* The perf device is only needed when it provides power domains. */
++	if (protocol == SCMI_PROTOCOL_PERF && !strcmp(name, "perf") &&
++	    !fwnode_property_present(fwnode, "#power-domain-cells"))
++		return NULL;
++
+ 	sdev = __scmi_device_create(fwnode, parent, protocol, name);
+ 	if (!sdev)
+ 		pr_err("(%pfwf) Failed to create device - protocol 0x%x (%s)\n",
+@@ -584,10 +589,8 @@ static bool scmi_device_id_in_std_id_table(const struct scmi_device_id *id)
+  *
+  * Return: The created device (or one of them if @name was NOT provided and
+  *	   multiple devices were created) or NULL if no device was created;
+- *	   note that NULL indicates an error ONLY in case a specific @name
+- *	   was provided: when @name param was not provided, a number of devices
+- *	   could have been potentially created for a whole protocol, unless no
+- *	   device was found to have been requested for that specific protocol.
++ *	   note that NULL can also indicate that a named device is not needed
++ *	   for this fwnode, or that no device was requested when @name is NULL.
+  */
+ struct scmi_device *scmi_device_create(struct fwnode_handle *fwnode,
+ 				       struct device *parent, int protocol,
+-- 
+2.43.0
+

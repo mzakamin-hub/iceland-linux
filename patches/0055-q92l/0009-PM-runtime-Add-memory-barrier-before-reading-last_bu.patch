@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Rafael J. Wysocki" <rafael.j.wysocki@intel.com>
+Date: Tue, 24 Nov 2026 16:31:51 +0100
+Subject: [PATCH 09/57] PM: runtime: Add memory barrier before reading
+ last_busy
+
+The users of pm_runtime_put_sync_autosuspend() and
+pm_runtime_put_autosuspend() can expect that the autosuspend delay of
+the device will be respected after calling one of them because they
+both invoke pm_runtime_mark_last_busy() upfront.  However, that may not
+happen due to a leftover autosuspend timer running when the last_busy
+update takes place, in which case rpm_suspend() triggered by the timer
+may run in parallel with the lockless last_busy update.
+
+Namely, the last_busy access in pm_runtime_autosuspend_expiration()
+called by rpm_suspend() may be reordered before the initial read of the
+device's runtime PM usage counter in rpm_suspend(), and if last_busy
+gets updated between those two reads, the update will be missed and the
+device may be suspended right away.
+
+To prevent that from occurring, add a read memory barrier before the
+last_busy read in pm_runtime_autosuspend_expiration() along with a
+comment explaining the reason for adding it.
+
+Fixes: b3db492e8335 ("PM: runtime: Mark last busy stamp in pm_runtime_put_autosuspend()")
+Fixes: e24e0630b5ba ("PM: runtime: Mark last busy stamp in pm_runtime_put_sync_autosuspend()")
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+Reported-by: Brian Norris <briannorris@chromium.org>
+Closes: https://lore.kernel.org/all/awC0tcqgq2KvCyxO@google.com/
+Reviewed-by: Brian Norris <briannorris@chromium.org>
+Reviewed-by: Ulf Hansson <ulfh@kernel.org>
+Link: https://patch.msgid.link/14142601.uLZWGnKmhe@rafael.j.wysocki
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+(cherry picked from commit 3e7f5bf42bc9382662940f4d308760e681a88bd4)
+---
+ drivers/base/power/runtime.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/base/power/runtime.c b/drivers/base/power/runtime.c
+index 0b15c718c1bbe..c295acf6a7186 100644
+--- a/drivers/base/power/runtime.c
++++ b/drivers/base/power/runtime.c
+@@ -186,6 +186,13 @@ u64 pm_runtime_autosuspend_expiration(struct device *dev)
+ 	if (autosuspend_delay < 0)
+ 		return 0;
+ 
++	/*
++	 * Prevent last_busy updates occurring before the rpm_drop_usage_count()
++	 * invocations in __pm_runtime_idle() and __pm_runtime_suspend() from
++	 * being missed if the last_busy access below gets reordered before the
++	 * initial usage counter check in rpm_suspend().
++	 */
++	smp_rmb();
+ 	expires  = READ_ONCE(dev->power.last_busy);
+ 	expires += (u64)autosuspend_delay * NSEC_PER_MSEC;
+ 	if (expires > ktime_get_mono_fast_ns())
+-- 
+2.43.0
+

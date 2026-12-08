@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "getfeus@gmail.com" <getfeus@gmail.com>
+Date: Fri, 27 Nov 2026 04:34:59 -0500
+Subject: [PATCH 04/57] interconnect: qcom: Propagate BCM vote commit errors
+
+qcom_icc_set() discards the return value from
+qcom_icc_bcm_voter_commit(). If the commit fails, icc_set_bw() sees
+success and skips its rollback of the previous bandwidth request.
+
+Return the commit result so the interconnect core can restore the
+previous request, attempt to reapply it and report the original error.
+
+Verified with a mocked commit failure through icc_set_bw() and on a
+Huawei MateBook E Go using a one-shot -ENOMEM injection in the BCM
+voter. The caller received -ENOMEM, and the previous bandwidth request
+was reapplied successfully. The ARM64 kernel and modules also build
+successfully.
+
+Signed-off-by: Lee Youngjoon <getfeus@gmail.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+---
+ drivers/interconnect/qcom/icc-rpmh.c | 4 +---
+ 1 file changed, 1 insertion(+), 3 deletions(-)
+
+diff --git a/drivers/interconnect/qcom/icc-rpmh.c b/drivers/interconnect/qcom/icc-rpmh.c
+index e654b7ba3f65f..baa26db418dbc 100644
+--- a/drivers/interconnect/qcom/icc-rpmh.c
++++ b/drivers/interconnect/qcom/icc-rpmh.c
+@@ -130,9 +130,7 @@ int qcom_icc_set(struct icc_node *src, struct icc_node *dst)
+ 
+ 	qp = to_qcom_provider(node->provider);
+ 
+-	qcom_icc_bcm_voter_commit(qp->voter);
+-
+-	return 0;
++	return qcom_icc_bcm_voter_commit(qp->voter);
+ }
+ EXPORT_SYMBOL_GPL(qcom_icc_set);
+ 
+-- 
+2.43.0
+

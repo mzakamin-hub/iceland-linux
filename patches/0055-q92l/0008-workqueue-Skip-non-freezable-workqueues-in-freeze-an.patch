@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Samuel Wu <wusamuel@google.com>
+Date: Sat, 14 Nov 2026 16:29:16 -0800
+Subject: [PATCH 08/57] workqueue: Skip non-freezable workqueues in freeze and
+ thaw
+
+In wq_adjust_max_active(), non-freezable workqueues always keep
+saved_max_active and saved_min_active, so updating them during freeze
+and thaw is a no-op. However, both freeze and thaw acquire mutexes and
+adjust max_active for every wq on the wq list, which is extra work and
+could increase contention.
+
+Skip workqueues without WQ_FREEZABLE in freeze and thaw.
+
+On a v7.3 Pixel 9 device, this consistently reduces thaw_processes
+latency during system suspend by 4-5% (~0.7ms).
+
+Signed-off-by: Samuel Wu <wusamuel@google.com>
+Signed-off-by: Tejun Heo <tj@kernel.org>
+(cherry picked from commit 4f338225cc2a9af081ea1eb20b28895e25b23ed0)
+---
+ kernel/workqueue.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/kernel/workqueue.c b/kernel/workqueue.c
+index af845214e78bf..9f91f14d6c558 100644
+--- a/kernel/workqueue.c
++++ b/kernel/workqueue.c
+@@ -7313,6 +7313,8 @@ void freeze_workqueues_begin(void)
+ 	workqueue_freezing = true;
+ 
+ 	list_for_each_entry(wq, &workqueues, list) {
++		if (!(wq->flags & WQ_FREEZABLE))
++			continue;
+ 		mutex_lock(&wq->mutex);
+ 		wq_adjust_max_active(wq);
+ 		mutex_unlock(&wq->mutex);
+@@ -7389,6 +7391,8 @@ void thaw_workqueues(void)
+ 
+ 	/* restore max_active and repopulate worklist */
+ 	list_for_each_entry(wq, &workqueues, list) {
++		if (!(wq->flags & WQ_FREEZABLE))
++			continue;
+ 		mutex_lock(&wq->mutex);
+ 		wq_adjust_max_active(wq);
+ 		mutex_unlock(&wq->mutex);
+-- 
+2.43.0
+

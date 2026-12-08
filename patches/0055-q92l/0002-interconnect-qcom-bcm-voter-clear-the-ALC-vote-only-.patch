@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: research <research@localhost>
+Date: Mon, 30 Nov 2026 06:01:31 +0200
+Subject: [PATCH 02/57] interconnect: qcom: bcm-voter: clear the ALC vote only
+ behind a switch
+
+The ALC clear of the previous patch writes RPMh votes for a BCM that no
+interconnect node describes, on every voter of the SoC. Its effect on
+Kaanapali (OnePlus Pad 4) is not known yet, so keep it off by default
+and turn it on with icc_bcm_voter.clear_alc=1 on the kernel command line.
+
+Always log whether cmd-db has an ALC entry and the vote the boot loader
+left on it, so one boot without the switch tells whether the change can
+matter at all on this SoC.
+---
+ drivers/interconnect/qcom/bcm-voter.c | 23 ++++++++++++++++++++++-
+ 1 file changed, 22 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/interconnect/qcom/bcm-voter.c b/drivers/interconnect/qcom/bcm-voter.c
+index 286ce89610e2e..d45b9650431d8 100644
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -394,6 +394,11 @@ EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
+  * ALC is not modeled by any icc node, but the bootloader may leave it voted,
+  * which prevents the SoC from reaching CX collapse and AOSS shutdown.
+  */
++static bool clear_alc;
++module_param(clear_alc, bool, 0444);
++MODULE_PARM_DESC(clear_alc,
++		 "Clear the ALC BCM vote left by the boot loader (default off)");
++
+ static void bcm_voter_clear_alc(struct bcm_voter *voter)
+ {
+ 	struct tcs_cmd cmd;
+@@ -401,7 +406,23 @@ static void bcm_voter_clear_alc(struct bcm_voter *voter)
+ 	int ret;
+ 
+ 	addr = cmd_db_read_addr("ALC");
+-	if (!addr)
++	if (!addr) {
++		dev_info(voter->dev, "ALC: no cmd-db entry\n");
++		return;
++	}
++
++	/* Log the vote left by the boot loader, whether or not it is cleared */
++	cmd.addr = addr;
++	cmd.data = 0;
++	ret = rpmh_read(voter->dev, &cmd);
++	if (ret)
++		dev_info(voter->dev, "ALC: addr %#x, boot vote unreadable (%d)%s\n",
++			 addr, ret, clear_alc ? "" : ", left as is");
++	else
++		dev_info(voter->dev, "ALC: addr %#x, boot vote %#x%s\n",
++			 addr, cmd.data, clear_alc ? "" : ", left as is");
++
++	if (!clear_alc)
+ 		return;
+ 
+ 	tcs_cmd_gen(&cmd, 12, 0, addr, true,
+-- 
+2.43.0
+

@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 30 Nov 2026 05:53:45 +0200
+Subject: [PATCH 50/57] drm/msm/a8xx: optional msm-next A840 workaround values
+ (msm.a8xx_eco_msmnext)
+
+Our A840 programs the generated kaanapali_nonctxt_regs, from an early
+form of the "switch to generated nonctx regs" series. msm-next did not
+take that part: it kept the hand-written a840_nonctxt_regs and updated
+it in 3b986216fc31 ("drm/msm/a8xx: More nonctx list updates", Rob
+Clark, 10 Nov 2026), which adds RB_RBP_CNTL BIT(6), RB_DBG_ECO_CNTL
+BIT(17) and RBBM_SLICE_PERFCTR_CNTL and changes SP_CHICKEN_BITS and
+SP_CHICKEN_BITS_2. Several of these values are not in our table nor in
+the msm.a8xx_kgsl_eco set (RB_RBP_CNTL bit 6, RB_DBG_ECO_CNTL bit 17,
+SP_CHICKEN_BITS_4, SP_HLSQ_DBG_ECO_CNTL BIT(14) instead of 0x04000000).
+
+Add a switch that writes msm-next's values after the generated table,
+so the upstream table can be A/B tested on the Pad 4 before the 7.5
+rebase replaces the table anyway. Default off: nothing changes unless
+msm.a8xx_eco_msmnext=1 is on the command line. It wins over
+msm.a8xx_kgsl_eco. The values are logged once at GPU init.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.h      |  2 ++
+ drivers/gpu/drm/msm/adreno/a8xx_catalog.c  | 37 ++++++++++++++++++++++
+ drivers/gpu/drm/msm/adreno/a8xx_gpu.c      | 15 +++++++--
+ drivers/gpu/drm/msm/adreno/adreno_device.c |  5 +++
+ drivers/gpu/drm/msm/adreno/adreno_gpu.h    |  1 +
+ 5 files changed, 58 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+index 740b28a84c07b..62dfe75e1c76d 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+@@ -71,6 +71,8 @@ struct a6xx_info {
+ 	const struct adreno_reglist_pipe *nonctxt_kgsl_eco;
+ 	/* nonctxt_reglist entries NOT written with msm.a8xx_kgsl_eco=1 */
+ 	const u32 *nonctxt_kgsl_eco_drop;
++	/* written after nonctxt_reglist with msm.a8xx_eco_msmnext=1 (A840 only) */
++	const struct adreno_reglist_pipe *nonctxt_msmnext_eco;
+ 	/* HFI_FEATURE_BCL data (response type + throttle levels), A8xx */
+ 	u32 bcl_data;
+ 	u32 max_slices;
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+index 2333991f0b974..43dc7d2c38d1b 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+@@ -762,6 +762,42 @@ static const u32 a840_kgsl_eco_drop[] = {
+ 	0
+ };
+ 
++/*
++ * The A840 values of msm-next's hand-written a840_nonctxt_regs (drm/msm
++ * msm-next 3b986216fc31, "drm/msm/a8xx: More nonctx list updates") where
++ * they differ from kaanapali_nonctxt_regs or are missing there. Upstream
++ * did not take the generated nonctx table; this follows its table.
++ * RBBM_SLICE_PERFCTR_CNTL BIT(0) is already written in hw_init.
++ * Written after that table with msm.a8xx_eco_msmnext=1; all of them are
++ * on the A840 pwrup / IFPC restore lists.
++ */
++static const struct adreno_reglist_pipe a840_msmnext_eco_regs[] = {
++	{ REG_A8XX_PC_CHICKEN_BITS_3, 0x00500000, BIT(PIPE_BV) | BIT(PIPE_BR) },
++	/* Disable Dead Draw Merge scheme on RB-HLSQ */
++	{ REG_A6XX_RB_RBP_CNTL, BIT(5) | BIT(6), BIT(PIPE_BV) | BIT(PIPE_BR) },
++	{ REG_A6XX_RB_DBG_ECO_CNTL, BIT(17), BIT(PIPE_BV) | BIT(PIPE_BR) },
++	/* Partially enable perf clear, Disable DINT to c/z be data forwarding */
++	{ REG_A7XX_RB_CCU_DBG_ECO_CNTL, 0x00002200, BIT(PIPE_BR) },
++	/* Disable mode_switch optimization in UMAS */
++	{ REG_A6XX_SP_CHICKEN_BITS, BIT(26), BIT(PIPE_NONE) },
++	/* Disable LPAC large-LM mode */
++	{ REG_A8XX_SP_SS_CHICKEN_BITS_0, BIT(3), BIT(PIPE_NONE) },
++	/* Disable PS out of order retire */
++	{ REG_A7XX_SP_CHICKEN_BITS_2, 0x00c20800, BIT(PIPE_NONE) },
++	/* Disable SP2TP info attribute */
++	{ REG_A8XX_SP_CHICKEN_BITS_4, 0x00000002, BIT(PIPE_NONE) },
++	{ REG_A7XX_SP_HLSQ_DBG_ECO_CNTL, BIT(14), BIT(PIPE_NONE) },
++	/* Ignore HLSQ shared constant feedback from SP */
++	{ REG_A7XX_SP_HLSQ_DBG_ECO_CNTL_1, BIT(17), BIT(PIPE_NONE) },
++	/* Disable CS dead batch merge */
++	{ REG_A7XX_SP_HLSQ_DBG_ECO_CNTL_2, BIT(24), BIT(PIPE_NONE) },
++	{ REG_A8XX_SP_HLSQ_DBG_ECO_CNTL_3, BIT(7), BIT(PIPE_NONE) },
++	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10100000, BIT(PIPE_NONE) },
++	/* BIT(26): Disable final clamp for bicubic filtering */
++	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x06000720, BIT(PIPE_NONE) },
++	{ /* sentinel */ },
++};
++
+ static const struct a6xx_hfi_clx_table_v2_cmd a840_clx_tbl = {
+ 	.version = (2 << 16) | 1,
+ 	.domain = {
+@@ -1161,6 +1197,7 @@ static const struct adreno_info a8xx_gpus[] = {
+ 			.nonctxt_reglist = kaanapali_nonctxt_regs,
+ 			.nonctxt_kgsl_eco = a840_kgsl_eco_regs,
+ 			.nonctxt_kgsl_eco_drop = a840_kgsl_eco_drop,
++			.nonctxt_msmnext_eco = a840_msmnext_eco_regs,
+ 			/* KGSL GEN8_2_X_BCL_DATA: levels 62 / 75 / 83 %, response type 1 */
+ 			.bcl_data = (62 << 15) | (75 << 8) | (83 << 1) | 0x1,
+ 			.pwrup_reglist = &a840_pwrup_reglist,
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+index d2d22081c5c02..182667ccaa190 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+@@ -406,6 +406,15 @@ static void a8xx_nonctxt_config(struct msm_gpu *gpu)
+ 	unsigned int pipe_id, i, j;
+ 	unsigned long flags;
+ 
++	/*
++	 * msm-next's A840 values (3b986216fc31 "More nonctx list updates"):
++	 * written after the generated table, nothing of it left out.
++	 */
++	if (a8xx_eco_msmnext && info->nonctxt_msmnext_eco) {
++		eco = info->nonctxt_msmnext_eco;
++		drop = NULL;
++	}
++
+ 	for (pipe_id = PIPE_NONE; pipe_id <= PIPE_DDE_BV; pipe_id++) {
+ 		/* We don't have support for LPAC yet */
+ 		if (pipe_id == PIPE_LPAC)
+@@ -458,11 +467,13 @@ static void a8xx_nonctxt_config(struct msm_gpu *gpu)
+ 
+ 	if (eco) {
+ 		dev_info_once(&gpu->pdev->dev,
+-			      "KGSL workaround values on: %08x %08x %08x %08x %08x %08x\n",
++			      "%s workaround values on: %08x %08x %08x %08x %08x %08x\n",
++			      eco == info->nonctxt_msmnext_eco ? "msm-next" : "KGSL",
+ 			      eco_val[0], eco_val[1], eco_val[2], eco_val[3], eco_val[4],
+ 			      eco_val[5]);
+ 		dev_info_once(&gpu->pdev->dev,
+-			      "KGSL workaround values on: %08x %08x %08x %08x %08x, not written %08x\n",
++			      "%s workaround values on: %08x %08x %08x %08x %08x, not written %08x\n",
++			      eco == info->nonctxt_msmnext_eco ? "msm-next" : "KGSL",
+ 			      eco_val[6], eco_val[7], eco_val[8], eco_val[9], eco_val[10],
+ 			      drop_val);
+ 	}
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index bdc0645b10f8f..2409b89ef94c2 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -46,6 +46,11 @@ MODULE_PARM_DESC(a8xx_kgsl_eco,
+ 		 "A840: program Qualcomm KGSL's hardware workaround values for PC_CHICKEN_BITS_3, SP_CHICKEN_BITS_2, TPL1_DBG_ECO_CNTL(1) and RB_CCU_DBG_ECO_CNTL (0=off (default), 1=on)");
+ module_param(a8xx_kgsl_eco, bool, 0444);
+ 
++bool a8xx_eco_msmnext;
++MODULE_PARM_DESC(a8xx_eco_msmnext,
++		 "A840: program the hardware workaround values of msm-next's a840_nonctxt_regs (incl. RB_RBP_CNTL bit 6, RB_DBG_ECO_CNTL bit 17, SP_CHICKEN_BITS_4) instead of KGSL's; wins over a8xx_kgsl_eco (0=off (default), 1=on)");
++module_param(a8xx_eco_msmnext, bool, 0444);
++
+ bool a8xx_kgsl_bcl;
+ MODULE_PARM_DESC(a8xx_kgsl_bcl,
+ 		 "A840: enable the GMU battery current limiter (BCL) as KGSL does: TZ BCL request, then HFI_FEATURE_BCL with 62/75/83 % throttle levels (0=off (default), 1=on)");
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+index d5db5936db424..607c6174a1ecb 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+@@ -35,6 +35,7 @@ extern bool a8xx_preempt_init_reset;
+ extern bool a8xx_irq_fence_wait;
+ extern bool a8xx_legacy_protect;
+ extern bool a8xx_kgsl_eco;
++extern bool a8xx_eco_msmnext;
+ extern bool a8xx_kgsl_bcl;
+ extern bool a8xx_clx_tz_flag;
+ 
+-- 
+2.43.0
+

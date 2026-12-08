@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Samuel Wu <wusamuel@google.com>
+Date: Sat, 28 Nov 2026 19:52:20 -0800
+Subject: [PATCH 14/57] PM: suspend: Clear events_check_enabled on early error
+
+On an early error in enter_state(), such as during filesystem sync,
+prepare notifiers, or freezer, events_check_enabled is not cleared and
+is left on outside a suspend window. This means wakeup sources' wakeup
+counts are erroneously incremented outside a suspend window.
+
+Clear events_check_enabled at the Unlock label to handle early errors.
+Keep clearing events_check_enabled at the Finish label so that
+wakeup_count is not incremented during a normal resume path.
+
+Fixes: 95b982b45122 ("PM / s2idle: Clear the events_check_enabled flag")
+Signed-off-by: Samuel Wu <wusamuel@google.com>
+---
+ kernel/power/suspend.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/kernel/power/suspend.c b/kernel/power/suspend.c
+index faeed6095249b..6cfc70bee3692 100644
+--- a/kernel/power/suspend.c
++++ b/kernel/power/suspend.c
+@@ -627,6 +627,7 @@ static int enter_state(suspend_state_t state)
+ 	pm_pr_dbg("Finishing wakeup.\n");
+ 	suspend_finish();
+  Unlock:
++	events_check_enabled = false;
+ 	mutex_unlock(&system_transition_mutex);
+ 	return error;
+ }
+-- 
+2.43.0
+

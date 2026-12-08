@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Geert Uytterhoeven <geert+renesas@glider.be>
+Date: Wed, 18 Nov 2026 20:44:56 +0100
+Subject: [PATCH 18/57] pmdomain: Make genpd_get_from_provider() always return
+ on first match
+
+The for-loop in genpd_get_from_provider() seems to imply that one can
+have multiple providers for the same node: in case a provider's callback
+fails to map a specifier to a PM domain, the loop continues looking for
+another matching provider.
+
+While technically one can register multiple providers for the same
+device node, one can never safely remove one of them:
+of_genpd_del_provider() just considers the device node, and removes the
+first matching provider.
+
+Use the same logic in genpd_get_from_provider() to avoid confusion.
+
+Reported-by: Laurent Pinchart <laurent.pinchart@ideasonboard.com>
+Link: https://lore.kernel.org/20261019160545.GC3705@killaraus.ideasonboard.com
+Signed-off-by: Geert Uytterhoeven <geert+renesas@glider.be>
+Signed-off-by: Ulf Hansson <ulfh@kernel.org>
+(cherry picked from commit aae9b0f0fc86fb464630109ed096655b221f803d)
+---
+ drivers/pmdomain/core.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+index c8bc574076346..4c3d01af51ff6 100644
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -3044,10 +3044,10 @@ static struct generic_pm_domain *genpd_get_from_provider(
+ 
+ 	/* Check if we have such a provider in our array */
+ 	list_for_each_entry(provider, &of_genpd_providers, link) {
+-		if (provider->node == genpdspec->np)
++		if (provider->node == genpdspec->np) {
+ 			genpd = provider->xlate(genpdspec, provider->data);
+-		if (!IS_ERR(genpd))
+ 			break;
++		}
+ 	}
+ 
+ 	mutex_unlock(&of_genpd_mutex);
+-- 
+2.43.0
+

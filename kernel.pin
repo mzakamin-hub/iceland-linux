@@ -181,6 +181,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc4-iceland-00848-gf4a7ee296e29.
 # q92k (29 Nov 2026) = q92j + 0054-q92k: efivars / efivarfs, SoundWire and remoteproc bounds fixes.
 # Kernel 7.4.0-rc4-iceland-00853-g7b225a54556f.
+# q92l (30 Nov 2026) = q92k + 0055-q92l: power and sleep picks, DP / GPU fixes, the nt36536 stylus series.
+# Kernel 7.4.0-rc4-iceland-00910-g29918b7e32bd.
 
 # Tree hash expected after each series on v7.4-rc4 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=ab755f7a527baeef80e230d9552990af430016bb
@@ -237,3 +239,4 @@ TREE_AFTER_0051_q92g=d1761a94b0e300fe35b85925bcb4ace020ddb461
 TREE_AFTER_0052_q92h=ec45507d6f9aba355590a1b995eedfd4f014d2e2
 TREE_AFTER_0053_q92j=ae58f139eee9d7e5107ab7933df133ab9ebf6e45
 TREE_AFTER_0054_q92k=0878e2fef260e2d68cf97e0e6cad9a7b74ddfb1d
+TREE_AFTER_0055_q92l=afc5a76d1053504c7ec821c96bc7a9954fd83eb3

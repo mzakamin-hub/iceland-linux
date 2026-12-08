@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Gopikrishna Garmidi <gopikrishna.garmidi@oss.qualcomm.com>
+Date: Thu, 26 Nov 2026 22:49:56 -0800
+Subject: [PATCH 27/57] remoteproc: qcom: q6v5: Put QMP handle on interconnect
+ failure
+
+qcom_q6v5_init() takes a reference on the AOSS QMP device with
+qmp_get() and drops it on the load state error path, but not when
+devm_of_icc_get() fails afterwards. The callers don't call
+qcom_q6v5_deinit() when init fails, so the reference is leaked.
+
+Since the interconnect provider may not be ready yet, -EPROBE_DEFER is a
+likely trigger and the reference is leaked on every deferred probe.
+
+Drop the QMP reference before returning the error.
+
+Fixes: 8d9be5c6bdcd ("remoteproc: qcom: q6v5: Add interconnect path proxy vote")
+Signed-off-by: Gopikrishna Garmidi <gopikrishna.garmidi@oss.qualcomm.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+---
+ drivers/remoteproc/qcom_q6v5.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/remoteproc/qcom_q6v5.c b/drivers/remoteproc/qcom_q6v5.c
+index 51b24cbd4336b..e6cc3135c6f3b 100644
+--- a/drivers/remoteproc/qcom_q6v5.c
++++ b/drivers/remoteproc/qcom_q6v5.c
+@@ -384,9 +384,11 @@ int qcom_q6v5_init(struct qcom_q6v5 *q6v5, struct platform_device *pdev,
+ 	}
+ 
+ 	q6v5->path = devm_of_icc_get(&pdev->dev, NULL);
+-	if (IS_ERR(q6v5->path))
++	if (IS_ERR(q6v5->path)) {
++		qmp_put(q6v5->qmp);
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(q6v5->path),
+ 				     "failed to acquire interconnect path\n");
++	}
+ 
+ 	return 0;
+ }
+-- 
+2.43.0
+

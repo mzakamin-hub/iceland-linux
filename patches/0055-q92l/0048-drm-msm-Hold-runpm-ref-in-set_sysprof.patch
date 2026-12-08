@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rob Clark <robin.clark@oss.qualcomm.com>
+Date: Thu, 5 Nov 2026 08:41:48 -0800
+Subject: [PATCH 48/57] drm/msm: Hold runpm ref in set_sysprof()
+
+We should be holding a runpm ref when we try to set/clear GMU OOB
+requests.  Apparently we'd been getting autosuspend lucky before.
+
+[mzak: port onto msm.wedge_failed_recovery: the guard replaces the synchronous get in both paths]
+
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+Patchwork: https://patchwork.freedesktop.org/patch/766883/
+Message-ID: <20261105164158.23263-2-robin.clark@oss.qualcomm.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/msm_submitqueue.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_submitqueue.c b/drivers/gpu/drm/msm/msm_submitqueue.c
+index 1b3009b3b9435..5f0b4cff37a4a 100644
+--- a/drivers/gpu/drm/msm/msm_submitqueue.c
++++ b/drivers/gpu/drm/msm/msm_submitqueue.c
+@@ -11,6 +11,7 @@ int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu, int sy
+ {
+ 	int ret;
+ 
++	guard(pm_runtime_active)(&gpu->pdev->dev);
+ 	guard(rwsem_write)(&ctx->ctxlock);
+ 
+ 	if (sysprof && READ_ONCE(gpu->wedged))
+@@ -27,7 +28,7 @@ int msm_context_set_sysprof(struct msm_context *ctx, struct msm_gpu *gpu, int sy
+ 		return UERR(EINVAL, gpu->dev, "Invalid sysprof: %d", sysprof);
+ 	case 2:
+ 		if (!msm_wedge_failed_recovery) {
+-			pm_runtime_get_sync(&gpu->pdev->dev);
++			pm_runtime_get(&gpu->pdev->dev);
+ 		} else {
+ 			ret = pm_runtime_resume_and_get(&gpu->pdev->dev);
+ 			if (ret < 0)
+-- 
+2.43.0
+

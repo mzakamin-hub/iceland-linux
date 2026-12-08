@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 30 Nov 2026 05:46:55 +0200
+Subject: [PATCH 57/57] Input: nt36536: report the pen in the finger's frame
+
+The finger slots are reported swapped and with the short axis inverted
+(input_x = raw Y, input_y = abs_y_max - 1 - raw X), which puts them in the
+panel's landscape frame. The pen was reported raw: raw X on ABS_X and raw Y
+on ABS_Y, on axes declared in the landscape frame (abs_x_max x abs_y_max,
+33920 x 24000). So the pen was mirrored and rotated against the finger and
+against the display, and the range check added for the 0xFF reports dropped
+every pen report whose raw Y (long side, up to 33919) was above 24000: no pen
+on about 29 % of the panel.
+
+Report the pen with the finger's transform and check the range on the
+transformed position. The stock device tree gives the pen and the finger the
+same range (touchpanel,panel-coords = touchpanel,pen-panel-coords), and
+SuperTurtleDev's userspace applies the same swap and inversion with a
+calibration matrix "0 1 0 -1 0 1" (61-iceland-pencil.rules); jstockdale's
+0039 does it through touchscreen_report_pos() on a tree that parses the
+touchscreen properties. The axis resolution is unchanged (124 units/mm).
+
+The tilt bytes are now read as signed bytes explicitly. Their axes stay:
+on the same controller tb323fu 0153 found byte 73 along raw Y and byte 74
+against raw X, which after this transform are the landscape X and Y. To be
+confirmed with a pen on this tablet.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 26 +++++++++++++++++----
+ 1 file changed, 21 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 5f1b25fa006ac..eebc70e790a47 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1387,13 +1387,29 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 		if (pen_format_id != 0xFF) {
+ 			if (pen_format_id == 0x01) {
+ 				// report pen data
+-				pen_x = (uint32_t)(point_data[67] << 8) + (uint32_t)(point_data[68]);
+-				pen_y = (uint32_t)(point_data[69] << 8) + (uint32_t)(point_data[70]);
+-				if ((pen_x > ts->abs_x_max) || (pen_y > ts->abs_y_max))
++				/*
++				 * The packet carries the pen in the controller's portrait
++				 * frame (raw X along the short side, 0..abs_y_max - 1; raw
++				 * Y along the long side, 0..abs_x_max - 1), as the finger's
++				 * slots do.  Report it in the finger's landscape frame, with
++				 * the same swap and the same inversion as the finger above,
++				 * so that pen and finger agree and the pen reaches the whole
++				 * panel (raw Y beyond abs_y_max is not out of range).
++				 */
++				pen_y = (uint32_t)(point_data[67] << 8) + (uint32_t)(point_data[68]);
++				pen_x = (uint32_t)(point_data[69] << 8) + (uint32_t)(point_data[70]);
++				if ((pen_x >= ts->abs_x_max) || (pen_y >= ts->abs_y_max))
+ 					goto XFER_ERROR;
++				pen_y = (ts->abs_y_max - 1) - pen_y;
+ 				pen_pressure = (uint32_t)(point_data[71] << 8) + (uint32_t)(point_data[72]);
+-				pen_tilt_x = (int32_t)point_data[73];
+-				pen_tilt_y = (int32_t)point_data[74];
++				/*
++				 * Signed bytes.  Byte 73 tilts along raw Y and byte 74
++				 * against raw X (tb323fu 0153's reading of the same
++				 * controller), which after the swap and inversion above are
++				 * the landscape X and Y: no change of bytes or signs here.
++				 */
++				pen_tilt_x = (int8_t)point_data[73];
++				pen_tilt_y = (int8_t)point_data[74];
+ 				pen_distance = (uint32_t)(point_data[75] << 8) + (uint32_t)(point_data[76]);
+ 				pen_btn1 = (uint32_t)(point_data[77] & 0x01);
+ 				pen_btn2 = (uint32_t)((point_data[77] >> 1) & 0x01);
+-- 
+2.43.0
+
