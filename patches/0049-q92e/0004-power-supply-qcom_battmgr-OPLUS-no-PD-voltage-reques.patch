@@ -1,0 +1,151 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Fri, 27 Nov 2026 01:51:35 +0200
+Subject: [PATCH 4/6] power: supply: qcom_battmgr: OPLUS: no PD voltage request
+ on the OnePlus Pad 4
+
+With our own PD charging reverted, the Pad 4 setup still asked a USB-PD
+source for 9 V at the attach, within stock's PD row (13.5 W, below a
+4.5 V battery). Drop that request too: the owner's decision of 27 Nov
+2026 is to stop raising the USB-PD voltage and to charge fast through
+the SC8547D charge pumps (SuperVOOC) instead. A PD source now charges
+at 5 V with the PD row's input current (min(13.5 W / VBUS, 2000 mA))
+and charge current (3300 mA); every other charger type is unchanged.
+
+This also removes the path the revert of "OPLUS PD 9 V up to 20 W"
+brought back, where the input current written after the 2 s settle
+time could end a host input suspend set during that wait.
+
+The input current ask still follows the VBUS in force, so a source that
+holds 9 V from an earlier request (a warm reboot without an unplug)
+stays within 13.5 W; an unreadable VBUS still counts as 9 V. The
+charger setup line drops its "VBUS after 9 V request" field.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/power/supply/qcom_battmgr.c | 66 ++++++-----------------------
+ 1 file changed, 13 insertions(+), 53 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 822b140fef852..0c26f097f061e 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -2593,13 +2593,13 @@ static int qcom_battmgr_oplus_set(struct qcom_battmgr *battmgr, int property, u3
+  * - fccmax-ma groups [unknown SDP CDP DCP VOOC QC PD ...] = 2200 600 1600 2200 3300 3300 3300 mA in the normal
+  *   temperature regions (iceland-battery-guard lowers it per temperature region through
+  *   constant_charge_current_max);
+- * - PD at 9 V (cool_down_pdqc_vol_mv), and only while the battery is below 4.5 V (vbatt_pdqc_to_9v_thr).
++ * - no PD voltage request: a PD source stays at 5 V. Stock asks for 9 V below a 4.5 V battery
++ *   (cool_down_pdqc_vol_mv, vbatt_pdqc_to_9v_thr); here the fast charging is the charge pump path.
+  * The firmware reports VOOC/SVOOC adapters as DCP here, so they get the DCP limits. Stock's tables have no Apple
+  * entry, so an Apple brick gets the "unknown" limits.
+  */
+ #define ICELAND_PD_ICL_MA		2000
+ #define ICELAND_PD_MV			9000
+-#define ICELAND_PD_9V_VBAT_MAX_UV	4500000
+ /* type changes followed during one attach; one more puts the "unknown" limits in force until the unplug */
+ #define ICELAND_TYPE_CHANGES_MAX	5
+ 
+@@ -2931,9 +2931,8 @@ static unsigned int qcom_battmgr_iceland_aicl(struct qcom_battmgr *battmgr, unsi
+ 
+ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ {
+-	unsigned int type, power_mw, fcc_ma, icl_ua, mv;
+-	unsigned int icl_ask_ua, icl_5v_ua, aicl_mv = 0, vbus_mv;
+-	bool pd;
++	unsigned int type, power_mw, fcc_ma, icl_ua;
++	unsigned int icl_ask_ua, aicl_mv = 0, vbus_mv;
+ 	int ret;
+ 
+ 	mutex_lock(&battmgr->lock);
+@@ -2943,10 +2942,10 @@ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ 				   "charge enable");
+ 
+ 	/*
+-	 * The input current ask is computed at the VBUS in force. A setup that runs while a PD charger already
+-	 * holds 9 V (a type change after the 9 V request, the release of a host input suspend) would otherwise ask
+-	 * the 5 V current (2000 mA) at 9 V = 18 W, above stock's 13.5 W, until the 9 V branch lowers it - and not at
+-	 * all with the battery at or above 4.5 V. An unreadable VBUS counts as 9 V (fail low).
++	 * The input current ask is computed at the VBUS in force. The host asks for no PD voltage, but a PD charger
++	 * can still hold 9 V from an earlier request (a warm reboot from a kernel that made one, without an
++	 * unplug); the 5 V current (2000 mA) at 9 V would be 18 W, above stock's 13.5 W. An unreadable VBUS counts
++	 * as 9 V (fail low).
+ 	 */
+ 	ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET, USB_VOLT_NOW, 0);
+ 	vbus_mv = ret ? ICELAND_PD_MV : max(battmgr->usb.voltage_now / 1000, 5000U);
+@@ -2958,8 +2957,6 @@ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ 		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+ 	battmgr->chg_type = type;
+ 	qcom_battmgr_iceland_type_limits(type, &power_mw, &fcc_ma);
+-	pd = type == POWER_SUPPLY_USB_TYPE_PD || type == POWER_SUPPLY_USB_TYPE_PD_DRP ||
+-	     type == POWER_SUPPLY_USB_TYPE_PD_PPS;
+ 
+ 	battmgr->chg_fcc_ua = fcc_ma * 1000;
+ 	qcom_battmgr_iceland_check(battmgr,
+@@ -2979,7 +2976,7 @@ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ 		/* refused: sent again at the next setup */
+ 		battmgr->icl_unsuspended = !ret;
+ 	}
+-	/* the host suspended the input: 0 in place of the ladder, and no 9 V request */
++	/* the host suspended the input: 0 in place of the ladder */
+ 	if (battmgr->input_suspend) {
+ 		qcom_battmgr_iceland_check(battmgr,
+ 					   qcom_battmgr_oplus_set(battmgr, OPLUS_USB_INPUT_CURR_LIMIT,
+@@ -2992,49 +2989,12 @@ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ 	}
+ 	/* the input current in stock's steps at the VBUS in force: up to the type's limit, or the last step the source holds */
+ 	icl_ask_ua = qcom_battmgr_iceland_icl_ua(type, power_mw, vbus_mv);
+-	icl_5v_ua = qcom_battmgr_iceland_aicl(battmgr, type, icl_ask_ua, &aicl_mv);
+-	icl_ua = icl_5v_ua;
+-	mv = 0;		/* VBUS is only read after a 9 V request */
+-
+-	/*
+-	 * Stock asks for 9 V only below 4.5 V; lower the input current first so 9 V never exceeds the power. Only
+-	 * from 5 V: at 9 V already the ask above is the 9 V one and no request is needed.
+-	 */
+-	if (pd && vbus_mv <= ICELAND_PD_MV - 2000 && !qcom_battmgr_oplus_update_gauge(battmgr) &&
+-	    battmgr->status.voltage_now < ICELAND_PD_9V_VBAT_MAX_UV) {
+-		icl_ua = min(qcom_battmgr_iceland_icl_ua(type, power_mw, ICELAND_PD_MV), icl_5v_ua);
+-		ret = qcom_battmgr_oplus_set(battmgr, OPLUS_USB_INPUT_CURR_LIMIT, icl_ua);
+-		qcom_battmgr_iceland_check(battmgr, ret, "9 V input current limit");
+-		/* no 9 V request unless the lower current is in place */
+-		if (!ret)
+-			qcom_battmgr_iceland_check(battmgr,
+-						   qcom_battmgr_oplus_set(battmgr, OPLUS_SET_PDO, ICELAND_PD_MV),
+-						   "9 V request");
+-		mutex_unlock(&battmgr->lock);
+-
+-		msleep(OPLUS_PDO_SETTLE_MS);
+-
+-		mutex_lock(&battmgr->lock);
+-		ret = qcom_battmgr_request_property(battmgr, BATTMGR_USB_PROPERTY_GET,
+-						    USB_VOLT_NOW, 0);
+-		mv = ret ? 0 : battmgr->usb.voltage_now / 1000;
+-		/*
+-		 * The charger stayed at 5 V: the 5 V input current again. If VBUS could not be read, keep the lower
+-		 * 9 V current (fail low: VBUS may be 9 V).
+-		 */
+-		if (!ret && mv <= ICELAND_PD_MV - 2000) {
+-			icl_ua = icl_5v_ua;	/* what the source held at 5 V */
+-			qcom_battmgr_iceland_check(battmgr,
+-						   qcom_battmgr_oplus_set(battmgr, OPLUS_USB_INPUT_CURR_LIMIT,
+-									  icl_ua),
+-						   "input current limit");
+-		}
+-	}
++	icl_ua = qcom_battmgr_iceland_aicl(battmgr, type, icl_ask_ua, &aicl_mv);
+ 	mutex_unlock(&battmgr->lock);
+ 
+-	dev_info(battmgr->dev, "charger: type %u, input limit %u uA, charge limit %u uA, VBUS after 9 V request %u mV, AICL %u of %u uA, VBUS %u mV, VBUS at setup %u mV%s\n",
+-		 type, icl_ua, qcom_battmgr_oplus_fcc_ua(battmgr, battmgr->chg_fcc_ua), mv,
+-		 icl_5v_ua, icl_ask_ua, aicl_mv, vbus_mv,
++	dev_info(battmgr->dev, "charger: type %u, input limit %u of %u uA (AICL), charge limit %u uA, VBUS %u mV, VBUS at setup %u mV%s\n",
++		 type, icl_ua, icl_ask_ua, qcom_battmgr_oplus_fcc_ua(battmgr, battmgr->chg_fcc_ua),
++		 aicl_mv, vbus_mv,
+ 		 battmgr->chg_inhibit ? ", charging inhibited" :
+ 		 battmgr->chg_limit_hold ? ", charging held by the charge limit" : "");
+ }
+-- 
+2.43.0
+

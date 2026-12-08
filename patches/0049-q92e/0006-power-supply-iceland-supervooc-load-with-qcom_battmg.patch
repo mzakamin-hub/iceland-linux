@@ -1,0 +1,135 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Fri, 27 Nov 2026 01:52:22 +0200
+Subject: [PATCH 6/6] power: supply: iceland-supervooc: load with qcom_battmgr
+ and run automatic sessions
+
+Owner decision (27 Nov 2026): SuperVOOC replaces our USB-PD charging,
+so the driver must run without a hand load. Add ICELAND_SUPERVOOC_AUTO
+(bool, default n). With it:
+- qcom_battmgr carries MODULE_SOFTDEP("post: iceland_supervooc"), so
+  modprobe (udev's load of the battery manager, and dracut, which
+  copies softdeps into an initramfs that carries qcom_battmgr) loads
+  the charge pump driver right after it. The softdep lives in that
+  kernel's modules.softdep only: other installed kernels are not
+  affected;
+- the driver's defaults become those of dappermint's README for an
+  automatic setup (modprobe iceland_supervooc stage=4 autostart=1)
+  plus enable=1.
+A session still starts only as the driver decides: a DCP charger at
+the plug-in, the start window (battery 21-35 C, at most 80 %, 3.45 to
+4.45 V, connector below 60 C), an adapter id it accepts (0x4b-0x4e,
+0x65) after the VOOC handshake, and the battery authentication
+(auth_gate=1). Any other charger stays with the firmware. The driver's
+limits are unchanged (connector 60 C, pump step-down 66 C, pump die
+70 C, the current, voltage and timing limits), as are the 85 % end,
+the CPU latency of 0 during a session and the 7.3 A ceiling.
+iceland_supervooc.enable=0 on the kernel command line (or in
+modprobe.d) still refuses the load.
+
+Based on dappermint/iceland-supervooc commit 614469fabe59 ("ci: run the host tests on every push");
+builds on DocZ13's SC8547D handover in iceland-linux issue #2 and on OnePlus's open-source oplus_chg code.
+Link: https://github.com/dappermint/iceland-supervooc
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/power/supply/Kconfig                  | 22 +++++++++++++++----
+ .../power/supply/iceland-supervooc/CREDITS    |  5 +++--
+ .../iceland-supervooc/iceland_supervooc.c     | 15 ++++++++-----
+ drivers/power/supply/qcom_battmgr.c           |  4 ++++
+ 4 files changed, 35 insertions(+), 11 deletions(-)
+
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 7dda0eb9620f8..8e249153fbb47 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -224,10 +224,24 @@ config ICELAND_SUPERVOOC
+ 	help
+ 	  dappermint's iceland-supervooc driver: the VOOC protocol and the two
+ 	  SC8547D charge pumps of the OnePlus Pad 4. Built only as a module. It
+-	  is never loaded automatically (no device table is exported, so no
+-	  modalias autoload), and loading it does nothing unless it is loaded
+-	  with enable=1: the default refuses to load. Every hardware phase
+-	  needs the owner's go. See CREDITS in the driver directory.
++	  exports no device table (no modalias autoload). Without
++	  ICELAND_SUPERVOOC_AUTO, loading it does nothing unless it is loaded
++	  with enable=1: the default refuses to load. See CREDITS in the
++	  driver directory.
++
++config ICELAND_SUPERVOOC_AUTO
++	bool "Load SUPERVOOC with qcom_battmgr and run automatic sessions"
++	depends on ICELAND_SUPERVOOC
++	help
++	  The module loads right after qcom_battmgr (a softdep in modules.softdep,
++	  so also in an initramfs that carries qcom_battmgr) with the defaults
++	  of dappermint's README: enable=1, stage=4 (automatic), autostart=1.
++	  A session starts only on a SuperVOOC adapter id the driver accepts,
++	  with every start gate and the battery authentication (auth_gate=1)
++	  passing; any other charger stays with the firmware. The driver's own
++	  limits (connector, pump die, battery, currents, voltages, timing)
++	  are unchanged. iceland_supervooc.enable=0 on the kernel command line
++	  or in modprobe.d still refuses the load.
+ 
+ config BATTERY_OLPC
+ 	tristate "One Laptop Per Child battery"
+diff --git a/drivers/power/supply/iceland-supervooc/CREDITS b/drivers/power/supply/iceland-supervooc/CREDITS
+index 9360dbb98b900..3bcc6431c3d8d 100644
+--- a/drivers/power/supply/iceland-supervooc/CREDITS
++++ b/drivers/power/supply/iceland-supervooc/CREDITS
+@@ -9,8 +9,9 @@ DocZ13: the SC8547D PPS driver and the pump facts of iceland-linux issue #2, on
+ OnePlus: the open-source oplus_chg code (oplus_ap_voocphy.c) the frame engine follows; OnePlus copyright
+   lines in derived code are kept.
+ 
+-Iceland changes on top (separate commits, by mzak): built as a module that never autoloads and refuses to
+-load without enable=1; session end 85 % (dappermint: 90 %); CPU latency request 0 (dappermint: 400 us);
++Iceland changes on top (separate commits, by mzak): built as a module that refuses to load without
++enable=1; with ICELAND_SUPERVOOC_AUTO (q92e on) it loads after qcom_battmgr (softdep) with the README's
++automatic defaults (enable=1 stage=4 autostart=1); session end 85 % (dappermint: 90 %); CPU latency request 0 (dappermint: 400 us);
+ auth_gate=1 by default; a build-time assert of the 7.3 A ceiling; the battmgr charge pump hold readable
+ at /sys/module/qcom_battmgr/parameters/oplus_pump_hold. The thermal guards are dappermint's, unchanged
+ (connector 60 C, pump step-down 66 C, pump limit 70 C, his taper / ladder). The stock connector cut and
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+index dc893b7dbea8b..12bcface13292 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
++++ b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+@@ -83,15 +83,20 @@ extern int qcom_battmgr_oplus_battery_authentic(struct power_supply *psy);
+ static unsigned int start_delay_ms = 498;	/* stock: plug-in to the D+/D- switch */
+ static unsigned int stop_wait_ms = 100;
+ static bool arm;
++/*
++ * iceland: CONFIG_ICELAND_SUPERVOOC_AUTO (the module loads after qcom_battmgr) takes the README's automatic setup as
++ * the defaults: enable=1 stage=4 autostart=1. Every parameter can still be given at load; enable=0 refuses the load.
++ */
++#define ICELAND_AUTO	IS_ENABLED(CONFIG_ICELAND_SUPERVOOC_AUTO)
+ /* read-only after load: a bad combination is refused at load, a runtime write could not be checked */
+-static unsigned int stage = 2, pumps = 1, cap_100ma = UNSET_U, hold_s = UNSET_U, conn_max_c = 60, soc_min = UNSET_U, soc_max = UNSET_U;
++static unsigned int stage = ICELAND_AUTO ? 4 : 2, pumps = 1, cap_100ma = UNSET_U, hold_s = UNSET_U, conn_max_c = 60, soc_min = UNSET_U, soc_max = UNSET_U;
+ static int temp_min = UNSET_I, temp_max = UNSET_I;	/* 0.1 C; an unset value takes the stage's default (vl4_default) at load */
+ /* iceland: the battery authentication gates every start by default (stock does; dappermint: report only) */
+-static bool stock_start, auth_gate = true, auto_start;
+-/* iceland: the module refuses to load unless enable=1 is given explicitly (no hardware access before that) */
+-static bool enable;
++static bool stock_start, auth_gate = true, auto_start = ICELAND_AUTO;
++/* iceland: the module refuses to load unless enable=1 (no hardware access before that); 1 by default only with _AUTO */
++static bool enable = ICELAND_AUTO;
+ module_param(enable, bool, 0444);
+-MODULE_PARM_DESC(enable, "iceland: 0 (default) = refuse to load, nothing touched; 1 = load as the parameters say");
++MODULE_PARM_DESC(enable, "iceland: 0 = refuse to load, nothing touched; 1 = load as the parameters say (default: 1 with CONFIG_ICELAND_SUPERVOOC_AUTO, else 0)");
+ static u8 mode = VM_S2;
+ module_param(stage, uint, 0444);
+ module_param_named(autostart, auto_start, bool, 0444);	/* not "auto": the kernel defines auto as __auto_type */
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 0c26f097f061e..ae77b45cc3e91 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -3608,3 +3608,7 @@ module_auxiliary_driver(qcom_battmgr_driver);
+ 
+ MODULE_DESCRIPTION("Qualcomm PMIC GLINK battery manager driver");
+ MODULE_LICENSE("GPL");
++#if IS_ENABLED(CONFIG_ICELAND_SUPERVOOC_AUTO)
++/* OnePlus Pad 4: the charge pump driver loads right after the battery manager whose charger it holds */
++MODULE_SOFTDEP("post: iceland_supervooc");
++#endif
+-- 
+2.43.0
+
