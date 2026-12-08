@@ -10,23 +10,24 @@ This repository is one part of the project. The boot chain and the install are d
 
 ## Current kernel
 
-- **Branch:** [`iceland-7.4-rc4`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc4) (tag `q92d`).
+- **Branch:** [`iceland-7.4-rc4`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc4) (tag `q92n`).
   Build from that branch; its README describes the queue, the build and the Arch Linux ARM package.
-- **Queue:** q92d, kernel release `7.4.0-rc4-iceland-00827-g08a7adc3c104`, on Linux `v7.4-rc4`, packaged for Arch
-  Linux ARM as `linux-iceland-q92d`.
+- **Queue:** q92n, kernel release `7.4.0-rc4-iceland-01008-g8132efa41eb1`, on Linux `v7.4-rc4`, packaged for Arch
+  Linux ARM as `linux-iceland-q92n`. New in q92n: two monitors through a USB-C MST dock (DisplayPort MST).
 - **`main`** holds the older queue q89g, the kernel of the first install image. Later queues are on the
-  `iceland-*` branches: `iceland-7.4-rc4` (q92d), `iceland-7.4-rc1` (q91c to q91n), `iceland-7.3-rc7-next` (q89h to
+  `iceland-*` branches: `iceland-7.4-rc4` (q92d to q92n), `iceland-7.4-rc1` (q91c to q91n), `iceland-7.3-rc7-next` (q89h to
   q90z).
 
 ## Download
 
-The newest release is q92d: the [`q92d` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92d) has
-the Arch Linux ARM package `linux-iceland-q92d-7.4.0rc4.00827.g08a7adc3c104-1-aarch64.pkg.tar.zst`, its signature,
-the optional device trees, the repository at tag `q92d` and `SHA256SUMS`. Install it with
-`sudo pacman -U linux-iceland-q92d-7.4.0rc4.00827.g08a7adc3c104-1-aarch64.pkg.tar.zst` (see the
+The newest release is q92n: the [`q92n` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92n) has
+the Arch Linux ARM package `linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst`, its signature,
+the optional device tree, the repository at tag `q92n` and `SHA256SUMS`. Install it with
+`sudo pacman -U linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst` (see the
 [branch README](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc4#download)).
 
-Earlier releases (Fedora RPMs): [q91n](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q91n),
+Earlier releases: [q92d](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92d) (Arch Linux ARM);
+Fedora RPMs: [q91n](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q91n),
 [q91k](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q91k),
 [q90z](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q90z),
 [q90x](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q90x) and older.
