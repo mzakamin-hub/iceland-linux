@@ -175,6 +175,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc4-iceland-00834-gb016792b1df0.
 # q92g (27 Nov 2026) = q92f + 0051-q92g: iceland-supervooc session safety (host watchdog, charging-mode profile).
 # Kernel 7.4.0-rc4-iceland-00835-g7021a7e9a239.
+# q92h (28 Nov 2026) = q92g + 0052-q92h: glink channel reuse, remoteproc pas stop order, DSI TX buffer pin, geni I2C clock map, DP IRQ_HPD with the PHY off, camss sensor link rates.
+# Kernel 7.4.0-rc4-iceland-00841-ge64c81cb1043.
 
 # Tree hash expected after each series on v7.4-rc4 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=ab755f7a527baeef80e230d9552990af430016bb
@@ -228,3 +230,4 @@ TREE_AFTER_0048_q92d=1e82048fe14f2e0fca075ab5af852d63eefab558
 TREE_AFTER_0049_q92e=274f1c62467eba561dce01dde8ff585350adbe29
 TREE_AFTER_0050_q92f=c53e7b89a5daf2d8ee7bcc86627c6463982f8ccf
 TREE_AFTER_0051_q92g=d1761a94b0e300fe35b85925bcb4ace020ddb461
+TREE_AFTER_0052_q92h=ec45507d6f9aba355590a1b995eedfd4f014d2e2

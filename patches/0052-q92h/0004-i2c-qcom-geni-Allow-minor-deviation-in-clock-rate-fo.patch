@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Varadarajan Narayanan <varadarajan.narayanan@oss.qualcomm.com>
+Date: Thu, 26 Nov 2026 14:09:13 +0530
+Subject: [PATCH 4/6] i2c: qcom-geni: Allow minor deviation in clock rate for
+ clock map selection
+
+gi2c->se.clk rate is set to a value of 32MHz +/- delta by calc_rate().
+This results in the clock rate comparison against GENI_SE_CLK_32MHZ to
+fail, and the requested frequency is assumed as 19.2MHz.
+
+To avoid this allow for a +/- delta in the rate comparison.
+
+Signed-off-by: Varadarajan Narayanan <varadarajan.narayanan@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261126-i2c-rate-v1-1-6b8c5731077d@oss.qualcomm.com
+[mzak: picked for the iceland kernel q92h from patchwork series 1223106 (owner go 27 Nov 2026, docs/QCOM-LINARO-PATCHES-2026-11-27.md); upstream author Varadarajan Narayanan <varadarajan.narayanan@oss.qualcomm.com>; applies unchanged on q92g]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/i2c/busses/i2c-qcom-geni.c | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/i2c/busses/i2c-qcom-geni.c b/drivers/i2c/busses/i2c-qcom-geni.c
+index d4aa57a38cf92..bdeeaf5443c48 100644
+--- a/drivers/i2c/busses/i2c-qcom-geni.c
++++ b/drivers/i2c/busses/i2c-qcom-geni.c
+@@ -207,14 +207,19 @@ static int geni_i2c_clk_map_idx(struct geni_i2c_dev *gi2c)
+ {
+ 	const struct geni_i2c_clk_fld *itr;
+ 	unsigned long req_freq, res_freq;
++	unsigned long rate;
+ 	int ret;
+ 
+ 	/*
+ 	 * Use 32 MHz only if already selected, otherwise use 19.2 MHz.
+ 	 * Preferring 32 MHz merely because DFS supports it breaks I2C
+ 	 * transfers on X1E80100 CRD.
++	 * The clock's rate may not exactly match 32 MHz. It is slightly off
++	 * due to the calculation in mult_frac() in clk-rcg2.c:calc_rate().
+ 	 */
+-	if (clk_get_rate(gi2c->se.clk) == GENI_SE_CLK_32MHZ) {
++	rate = clk_get_rate(gi2c->se.clk);
++
++	if (abs_diff(rate, GENI_SE_CLK_32MHZ) <= HZ_PER_KHZ) {
+ 		req_freq = GENI_SE_CLK_32MHZ;
+ 		itr = geni_i2c_clk_map_32mhz;
+ 	} else {
+@@ -222,6 +227,8 @@ static int geni_i2c_clk_map_idx(struct geni_i2c_dev *gi2c)
+ 		itr = geni_i2c_clk_map_19p2mhz;
+ 	}
+ 
++	dev_dbg(gi2c->se.dev, "rate: %lu req_freq: %lu\n", rate, req_freq);
++
+ 	ret = geni_se_clk_freq_match(&gi2c->se, req_freq, &gi2c->clk_idx,
+ 				     &res_freq, true);
+ 	if (ret)
+-- 
+2.43.0
+

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: naidu nama <naidu.nama@oss.qualcomm.com>
+Date: Fri, 27 Nov 2026 12:50:52 +0530
+Subject: [PATCH 5/6] drm/msm/dp: Skip IRQ_HPD handling when PHY is off
+
+When DP is plugged, IRQ_HPD is delivered when PHY is in uninitialized
+state, In this case avoid runtime-resuming the controller and
+attempting AUX access for an already-plugged, while the
+PHY is uninitialized state.
+
+Signed-off-by: naidu nama <naidu.nama@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261127072055.2144407-1-naidu.nama@oss.qualcomm.com
+[mzak: picked for the iceland kernel q92h from patchwork series 1224057 (owner go 27 Nov 2026, docs/QCOM-LINARO-PATCHES-2026-11-27.md); upstream author naidu nama <naidu.nama@oss.qualcomm.com>; applies unchanged on q92g]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 5 +++++
+ 1 file changed, 5 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 8b85476d31b71..48725c2e53a1e 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -1882,6 +1882,11 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 	struct msm_dp_display_private *dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
+ 	u32 hpd_link_status = 0;
+ 
++	if (dp->plugged && !dp->phy_initialized) {
++		drm_dbg_dp(dp->drm_dev, "skipping IRQ_HPD in an inactive state\n");
++		return;
++	}
++
+ 	if (pm_runtime_resume_and_get(&msm_dp_display->pdev->dev)) {
+ 		DRM_ERROR("failed to pm_runtime_resume\n");
+ 		return;
+-- 
+2.43.0
+

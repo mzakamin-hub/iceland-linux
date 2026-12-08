@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vishnu Santhosh <vishnu.santhosh@oss.qualcomm.com>
+Date: Sun, 22 Nov 2026 21:09:13 +0530
+Subject: [PATCH 1/6] FROMLIST: rpmsg: glink: Don't reuse a channel that is
+ still closing
+
+qcom_glink_destroy_ept() sends CLOSE, but the channel stays in rcids
+until the remote's CLOSE arrives. If the same name is opened again in
+that window, qcom_glink_create_ept() finds the old channel and joins it
+a second time, sending another OPEN_ACK for the old rcid. open_ack is
+already completed from the previous session, so the open returns at once,
+but the old remote intents are still marked in use and every
+non-blocking send fails with -EBUSY.
+
+When the remote then closes the old rcid and opens a new one,
+qcom_glink_rx_open() finds the reused channel in lcids and adds it to
+rcids without taking a reference, relying on the allocation reference
+that qcom_glink_rx_close() has already dropped. Closing the endpoint
+drops the last reference on CLOSE_ACK and frees the channel while it is
+still in rcids. The remote's CLOSE then works on the freed channel, and
+the next open walks the stale rcids entry:
+
+  refcount_t: underflow; use-after-free.
+  WARNING: lib/refcount.c:28 at refcount_warn_saturate+0xf4/0x148
+  Call trace:
+   refcount_warn_saturate+0xf4/0x148 (P)
+   qcom_glink_work+0x318/0x10b8
+  ...
+  Unable to handle kernel NULL pointer dereference at virtual address 0000000000000000
+  pc : __pi_strcmp+0x24/0x140
+  lr : qcom_glink_create_ept+0x78/0x2a8
+  Call trace:
+   __pi_strcmp+0x24/0x140 (P)
+   rpmsg_create_ept+0x40/0x60
+   rpmsg_eptdev_open+0xcc/0x128 [rpmsg_char]
+
+This is seen on Qualcomm Shikra SoC with an rpmsg_char client that
+closes a channel on the LPAICP edge and opens it again right away.
+
+open_ack and open_req are never reinitialized, so a completed one
+marks a channel from a previous session. Fix this by skipping such
+channels in both lookups. A new local channel gets allocated instead,
+and the old one is released as before when the remote CLOSE and
+CLOSE_ACK arrive.
+
+Fixes: b4f8e52b89f6 ("rpmsg: Introduce Qualcomm RPM glink driver")
+Co-developed-by: Deepak Kumar Singh <deepak.singh@oss.qualcomm.com>
+Signed-off-by: Deepak Kumar Singh <deepak.singh@oss.qualcomm.com>
+Signed-off-by: Vishnu Santhosh <vishnu.santhosh@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261122-rpmsg-glink-dont-reuse-closing-channel-v1-1-363d90d7e481@oss.qualcomm.com
+[mzak: picked for the iceland kernel q92h from qualcomm-linux kernel-topics commit 80f1fcf17489 (FROMLIST) (owner go 27 Nov 2026, docs/QCOM-LINARO-PATCHES-2026-11-27.md); upstream author Vishnu Santhosh <vishnu.santhosh@oss.qualcomm.com>; applies unchanged on q92g]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/rpmsg/qcom_glink_native.c | 14 ++++++++++++--
+ 1 file changed, 12 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+index 862565bf965d0..ea6601e219d70 100644
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -1332,9 +1332,14 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
+ 	int ret;
+ 	unsigned long flags;
+ 
++	/*
++	 * open_ack is never reinitialized, so a completed open_ack means a
++	 * previous local endpoint used this channel. Don't reuse it.
++	 */
+ 	spin_lock_irqsave(&glink->idr_lock, flags);
+ 	idr_for_each_entry(&glink->rcids, channel, cid) {
+-		if (!strcmp(channel->name, name))
++		if (!strcmp(channel->name, name) &&
++		    !completion_done(&channel->open_ack))
+ 			break;
+ 	}
+ 	spin_unlock_irqrestore(&glink->idr_lock, flags);
+@@ -1638,9 +1643,14 @@ static int qcom_glink_rx_open(struct qcom_glink *glink, unsigned int rcid,
+ 	int ret;
+ 	unsigned long flags;
+ 
++	/*
++	 * open_req is never reinitialized, so a completed open_req means this
++	 * channel was already paired with a remote open. Don't reuse it.
++	 */
+ 	spin_lock_irqsave(&glink->idr_lock, flags);
+ 	idr_for_each_entry(&glink->lcids, channel, lcid) {
+-		if (!strcmp(channel->name, name))
++		if (!strcmp(channel->name, name) &&
++		    !completion_done(&channel->open_req))
+ 			break;
+ 	}
+ 	spin_unlock_irqrestore(&glink->idr_lock, flags);
+-- 
+2.43.0
+
