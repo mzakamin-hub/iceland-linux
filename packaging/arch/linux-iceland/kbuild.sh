@@ -4,7 +4,7 @@
 # Build the kernel and stage the linux-iceland package tree.
 #   packaging/arch/linux-iceland/kbuild.sh SRC_DIR OUT_DIR TARBALL
 # SRC_DIR is a tree made by scripts/prepare.sh. The script runs scripts/build.sh (the configured build), checks the
-# result against the package config (config-q92d), builds the optional device trees (optional/*/), stages
+# result against the package config (config-q92n), builds the optional device trees (optional/*/), stages
 # usr/lib/modules/<release>/ and packs it into TARBALL (.tar.zst), the input of the PKGBUILD.
 # Works on an x86-64 PC (cross build: ARCH=arm64 LLVM=1 with any recent clang / lld) and on aarch64.
 # KBUILD_BUILD_USER / KBUILD_BUILD_HOST default to iceland / iceland-builder.
@@ -20,8 +20,8 @@ mk() { make -C "$src" O="$out" ARCH=arm64 LLVM=1 -j"$jobs" "$@"; }
 # the configured .config must equal the package config (toolchain version lines aside)
 norm() { grep -E '^CONFIG_|^# CONFIG_.* is not set' "$1" |
 	grep -vE '^(# )?CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|BINDGEN|PAHOLE|GCC_VERSION|CC_IS|LD_IS|AS_IS|CC_HAS|TOOLS_SUPPORT)' | sort; }
-if ! diff <(norm "$here/config-q92d") <(norm "$out/.config") > "$out/config-vs-package.diff"; then
-	echo "the configured kernel differs from config-q92d (see $out/config-vs-package.diff)"
+if ! diff <(norm "$here/config-q92n") <(norm "$out/.config") > "$out/config-vs-package.diff"; then
+	echo "the configured kernel differs from config-q92n (see $out/config-vs-package.diff)"
 	[ "${ALLOW_CONFIG_DRIFT:-0}" = 1 ] || exit 1
 fi
 
