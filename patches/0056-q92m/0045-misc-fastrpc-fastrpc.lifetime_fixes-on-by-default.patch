@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:26:06 +0200
+Subject: [PATCH 45/48] misc: fastrpc: fastrpc.lifetime_fixes on by default
+
+7ebc62efd36b ported two list series behind fastrpc.lifetime_fixes
+(default off): pw 1213668 v4 2/3 + 3/3 (Anandu Krishnan E, Srinivas
+Kandagatla: a signal-interrupted invoke is parked and resumed instead of
+being sent to the DSP twice, contexts released on channel removal / fd
+close, no context leak or hang) and pw 1212782 v3 (Vinayak Katoch:
+device nodes deregistered before rpdev is cleared, channel context
+initialised before the first node appears).
+
+Both are merged: linux-next 20261207 has fl->interrupted with
+fastrpc_context_save_interrupted() / _restore_interrupted() and the
+deregister-then-clear order in remove, with no switch. On the tablet the
+ADSP sensor path (hexagonrpcd, iio-sensor-proxy) and the CDSP users are
+FastRPC clients; a signal during a sensor invoke today can resend the
+call or leak its context.
+
+Default on. The 7.5 rebase replaces our port with the upstream code;
+fastrpc.lifetime_fixes=0 keeps the previous paths until then.
+---
+ drivers/misc/fastrpc.c | 8 +++++---
+ 1 file changed, 5 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 6262d01fab203..55a4eb664f2a0 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -262,12 +262,14 @@ struct fastrpc_map {
+  * Context lifetime fixes from the list (pw 1213668 v4 2/3 + 3/3: resume a
+  * signal-interrupted invoke instead of resending it, drop the DSP-response
+  * reference on channel removal; pw 1212782 v3: probe and remove ordering).
+- * Read once at load; off keeps the previous code paths.
++ * Read once at load; off keeps the previous code paths. On by default: both
++ * series are merged (linux-next 20261207), so at the next rebase their
++ * upstream form replaces this switch.
+  */
+-static bool lifetime_fixes;
++static bool lifetime_fixes = true;
+ module_param(lifetime_fixes, bool, 0444);
+ MODULE_PARM_DESC(lifetime_fixes,
+-		 "Resume interrupted invokes, release contexts on channel removal, ordered probe / remove (default off)");
++		 "Resume interrupted invokes, release contexts on channel removal, ordered probe / remove (default on)");
+ 
+ struct fastrpc_invoke_ctx {
+ 	int nscalars;
+-- 
+2.43.0
+

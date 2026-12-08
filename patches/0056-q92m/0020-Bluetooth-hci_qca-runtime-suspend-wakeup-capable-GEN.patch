@@ -1,0 +1,293 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Fri, 4 Dec 2026 12:58:22 +0100
+Subject: [PATCH 20/48] Bluetooth: hci_qca: runtime-suspend wakeup-capable GENI
+ UART during IBS sleep
+
+On Qualcomm GENI UARTs with a dedicated RX wakeup IRQ, allow
+qcom_geni_serial to cleanly stop/restart RX and gate IRQ across runtime
+suspend while open (with a 300 ms autosuspend delay and ignored children
+so serdev does not pin the parent active), and wire hci_qca's IBS
+__serial_clock_on/__serial_clock_off hooks to resume/put the UART platform
+device.
+
+This drops the BT UART clocks and active NoC interconnect bandwidth votes
+whenever Qualcomm IBS puts the link to sleep, while waking on host TX or
+incoming RX wakeup IRQ.
+(ported from denialwm/linux-perpetua d8d71db0d8c7ab05bae32e71254a242db9cae6f4)
+[ported to q92m: behind the new switch qcom_geni_serial.rpm_while_open (bool, 0444, default on since the owner's 8 Dec order that owner-tested items be active; the driver is built in): only with it does probe set ignore_children + a 300 ms autosuspend on wakeup-capable ports and do the runtime callbacks stop / restart RX and the IRQ of an open port; hci_qca's IBS clock votes act only on a wakeup-capable UART platform device that uses autosuspend (qca_uart_dev), so with the switch off they do nothing, as before. Hunks re-placed onto q92m's geni (startup / shutdown hold their own runtime-PM reference, sleep_irq_masked) and hci_qca (power-off IBS reset); the original carries no Signed-off-by]
+---
+ drivers/bluetooth/hci_qca.c           | 86 +++++++++++++++++++++++----
+ drivers/tty/serial/qcom_geni_serial.c | 55 +++++++++++++++--
+ 2 files changed, 125 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 9b241f8652eaa..f42306a53c8a2 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -27,6 +27,7 @@
+ #include <linux/of.h>
+ #include <linux/acpi.h>
+ #include <linux/platform_device.h>
++#include <linux/pm_runtime.h>
+ #include <linux/pwrseq/consumer.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/serdev.h>
+@@ -149,6 +150,8 @@ struct qca_data {
+ 	u8 rx_ibs_state;	/* HCI_IBS receive side power state */
+ 	bool tx_vote;		/* Clock must be on for TX */
+ 	bool rx_vote;		/* Clock must be on for RX */
++	struct mutex clk_vote_lock;
++	bool uart_clk_off;
+ 	struct timer_list tx_idle_timer;
+ 	u32 tx_idle_delay;
+ 	struct timer_list wake_retrans_timer;
+@@ -277,20 +280,72 @@ static const char *qca_get_rampatch_name(struct hci_uart *hu)
+ 	}
+ }
+ 
+-static void __serial_clock_on(struct tty_struct *tty)
++/*
++ * The UART's platform device, if its driver runtime-suspends it while open:
++ * a wakeup-capable port that uses autosuspend (qcom_geni_serial sets that up
++ * only with qcom_geni_serial.rpm_while_open=1, default off). Otherwise the
++ * IBS clock votes do nothing, as before.
++ */
++static struct device *qca_uart_dev(struct hci_uart *hu)
+ {
+-	/* TODO: Some chipset requires to enable UART clock on client
+-	 * side to save power consumption or manual work is required.
+-	 * Please put your code to control UART clock here if needed
+-	 */
++	struct device *dev;
++
++	if (!hu->serdev || !hu->serdev->ctrl)
++		return NULL;
++
++	for (dev = hu->serdev->ctrl->dev.parent; dev; dev = dev->parent) {
++		if (dev_is_platform(dev))
++			return device_can_wakeup(dev) &&
++			       dev->power.use_autosuspend ? dev : NULL;
++	}
++
++	return NULL;
+ }
+ 
+-static void __serial_clock_off(struct tty_struct *tty)
++static void qca_uart_clock_on(struct hci_uart *hu)
+ {
+-	/* TODO: Some chipset requires to disable UART clock on client
+-	 * side to save power consumption or manual work is required.
+-	 * Please put your code to control UART clock off here if needed
+-	 */
++	struct qca_data *qca = hu->priv;
++	struct device *dev = qca_uart_dev(hu);
++
++	if (!dev)
++		return;
++
++	mutex_lock(&qca->clk_vote_lock);
++	if (qca->uart_clk_off) {
++		pm_runtime_resume_and_get(dev);
++		qca->uart_clk_off = false;
++	}
++	mutex_unlock(&qca->clk_vote_lock);
++}
++
++static void qca_uart_clock_off(struct hci_uart *hu)
++{
++	struct qca_data *qca = hu->priv;
++	struct device *dev = qca_uart_dev(hu);
++
++	if (!dev || test_bit(QCA_SUSPENDING, &qca->flags))
++		return;
++
++	serdev_device_wait_until_sent(hu->serdev, CMD_TRANS_TIMEOUT);
++
++	mutex_lock(&qca->clk_vote_lock);
++	if (!qca->uart_clk_off && !(qca->rx_vote | qca->tx_vote) &&
++	    !test_bit(QCA_SUSPENDING, &qca->flags)) {
++		qca->uart_clk_off = true;
++		pm_runtime_mark_last_busy(dev);
++		pm_runtime_put_autosuspend(dev);
++	}
++	mutex_unlock(&qca->clk_vote_lock);
++}
++
++static void __serial_clock_on(struct hci_uart *hu)
++{
++	qca_uart_clock_on(hu);
++}
++
++static void __serial_clock_off(struct hci_uart *hu)
++{
++	qca_uart_clock_off(hu);
+ }
+ 
+ /* serial_clock_vote needs to be called with the ibs lock held */
+@@ -341,9 +396,9 @@ static void serial_clock_vote(unsigned long vote, struct hci_uart *hu)
+ 
+ 	if (new_vote != old_vote) {
+ 		if (new_vote)
+-			__serial_clock_on(hu->tty);
++			__serial_clock_on(hu);
+ 		else
+-			__serial_clock_off(hu->tty);
++			__serial_clock_off(hu);
+ 
+ 		BT_DBG("Vote serial clock %s(%s)", str_true_false(new_vote),
+ 		       str_true_false(vote));
+@@ -592,6 +647,7 @@ static int qca_open(struct hci_uart *hu)
+ 	skb_queue_head_init(&qca->tx_wait_q);
+ 	skb_queue_head_init(&qca->rx_memdump_q);
+ 	spin_lock_init(&qca->hci_ibs_lock);
++	mutex_init(&qca->clk_vote_lock);
+ 	mutex_init(&qca->hci_memdump_lock);
+ 	qca->workqueue = alloc_ordered_workqueue("qca_wq", 0);
+ 	if (!qca->workqueue) {
+@@ -741,6 +797,7 @@ static int qca_close(struct hci_uart *hu)
+ 	timer_shutdown_sync(&qca->tx_idle_timer);
+ 	timer_shutdown_sync(&qca->wake_retrans_timer);
+ 	destroy_workqueue(qca->workqueue);
++	qca_uart_clock_on(hu);
+ 	qca->hu = NULL;
+ 
+ 	kfree_skb(qca->rx_skb);
+@@ -2021,6 +2078,7 @@ static int qca_setup(struct hci_uart *hu)
+ 	clear_bit(QCA_ROM_FW, &qca->flags);
+ 	/* Patch downloading has to be done without IBS mode */
+ 	set_bit(QCA_IBS_DISABLED, &qca->flags);
++	qca_uart_clock_on(hu);
+ 
+ 	/* Enable controller to do both LE scan and BR/EDR inquiry
+ 	 * simultaneously.
+@@ -2374,6 +2432,8 @@ static void qca_power_off(struct hci_uart *hu)
+ 	if (!hu->serdev)
+ 		return;
+ 
++	qca_uart_clock_on(hu);
++
+ 	qcadev = serdev_device_get_drvdata(hu->serdev);
+ 	power = qcadev->bt_power;
+ 
+@@ -2896,6 +2956,8 @@ static int __maybe_unused qca_suspend(struct device *dev)
+ 		goto error;
+ 	}
+ 
++	qca_uart_clock_on(hu);
++
+ 	return 0;
+ 
+ error:
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index 0f45ffd91c616..f0d655303916f 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -32,6 +32,17 @@
+ #include <linux/tty_flip.h>
+ #include <dt-bindings/interconnect/qcom,icc.h>
+ 
++/*
++ * iceland switch (default on): runtime-suspend open wakeup-capable ports (the
++ * Bluetooth HCI UART during Qualcomm IBS sleep, through hci_qca's clock votes)
++ * with a 300 ms autosuspend delay, as perpetua does. Off = such a port stays
++ * runtime-active while it is open, as before.
++ */
++static bool rpm_while_open = true;
++module_param(rpm_while_open, bool, 0444);
++MODULE_PARM_DESC(rpm_while_open,
++		 "iceland: runtime-suspend open wakeup-capable ports (BT UART in IBS sleep) (0=off, 1=on (default))");
++
+ /* UART specific GENI registers */
+ #define SE_UART_LOOPBACK_CFG		0x22c
+ #define SE_UART_IO_MACRO_CTRL		0x240
+@@ -139,6 +150,7 @@ struct qcom_geni_serial_port {
+ 	dma_addr_t tx_dma_addr;
+ 	dma_addr_t rx_dma_addr;
+ 	bool setup;
++	bool open;
+ 	/* the port IRQ is masked for a system sleep transition */
+ 	bool sleep_irq_masked;
+ 	unsigned long poll_timeout_us;
+@@ -1311,6 +1323,7 @@ static void qcom_geni_serial_shutdown(struct uart_port *uport)
+ 	/* Atomic console output queues tx_kick without taking the port lock. */
+ 	WRITE_ONCE(port->tx_kick_enabled, false);
+ 	irq_work_sync(&port->tx_kick);
++	port->open = false;
+ 	disable_irq(uport->irq);
+ 
+ 	uart_port_lock_irq(uport);
+@@ -1419,6 +1432,7 @@ static int qcom_geni_serial_startup(struct uart_port *uport)
+ 	qcom_geni_serial_start_rx(uport);
+ 	uart_port_unlock_irq(uport);
+ 
++	port->open = true;
+ 	enable_irq(uport->irq);
+ 	WRITE_ONCE(port->tx_kick_enabled, true);
+ 
+@@ -2002,6 +2016,11 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
+ 			device_init_wakeup(&pdev->dev, false);
+ 			goto error;
+ 		}
++		if (rpm_while_open) {
++			pm_suspend_ignore_children(&pdev->dev, true);
++			pm_runtime_set_autosuspend_delay(&pdev->dev, 300);
++			pm_runtime_use_autosuspend(&pdev->dev);
++		}
+ 	}
+ 
+ 	devm_pm_runtime_enable(port->se.dev);
+@@ -2059,9 +2078,27 @@ static void qcom_geni_serial_remove(struct platform_device *pdev)
+ static int __maybe_unused qcom_geni_serial_runtime_suspend(struct device *dev)
+ {
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
++	struct uart_port *uport = &port->uport;
++	bool open = rpm_while_open && port->open;
++	int ret;
++
++	if (open) {
++		disable_irq(uport->irq);
++		uart_port_lock_irq(uport);
++		qcom_geni_serial_stop_rx(uport);
++		uart_port_unlock_irq(uport);
++	}
+ 
+-	return port->dev_data->power_off ?
+-	       port->dev_data->power_off(&port->se) : 0;
++	ret = port->dev_data->power_off ?
++	      port->dev_data->power_off(&port->se) : 0;
++	if (ret && open) {
++		uart_port_lock_irq(uport);
++		qcom_geni_serial_start_rx(uport);
++		uart_port_unlock_irq(uport);
++		enable_irq(uport->irq);
++	}
++
++	return ret;
+ }
+ 
+ static int __maybe_unused qcom_geni_serial_runtime_resume(struct device *dev)
+@@ -2076,8 +2113,18 @@ static int __maybe_unused qcom_geni_serial_runtime_resume(struct device *dev)
+ 			return ret;
+ 	}
+ 
+-	if (port->se.has_opp && port->clk_rate)
+-		return dev_pm_opp_set_rate(uport->dev, port->clk_rate);
++	if (port->se.has_opp && port->clk_rate) {
++		ret = dev_pm_opp_set_rate(uport->dev, port->clk_rate);
++		if (ret)
++			return ret;
++	}
++
++	if (rpm_while_open && port->open) {
++		uart_port_lock_irq(uport);
++		qcom_geni_serial_start_rx(uport);
++		uart_port_unlock_irq(uport);
++		enable_irq(uport->irq);
++	}
+ 
+ 	return 0;
+ }
+-- 
+2.43.0
+

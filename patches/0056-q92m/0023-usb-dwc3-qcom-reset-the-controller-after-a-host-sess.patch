@@ -1,0 +1,259 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Sat, 5 Dec 2026 00:54:03 +0100
+Subject: [PATCH 23/48] usb: dwc3: qcom: reset the controller after a host
+ session
+
+On the OnePlus Pad 4, connecting a four-lane DisplayPort monitor and then
+a computer left the tablet without its USB network, or on USB 2 only: the
+controller had lost the SuperSpeed PHY while it was a host, and a soft
+reset does not recover it.
+
+Restart the whole controller, with its clocks and resets, at the first
+attachment after a host session. A running host is never restarted.
+(ported from denialwm/linux-perpetua ed507248176868fd141ebcb01c8fcfec337d6856)
+[ported to q92m: behind the new switch dwc3_qcom.core_reset_after_host (bool, 0444, default on since the owner's 8 Dec order that owner-tested items be active): the glue sets .core_reset only with it, and dwc3 core does no full restart without .core_reset, so off = q92l's behaviour (core.c only records host_ran / role_attached). q92m's glue already had ignore_pipe_clk in struct dwc3_qcom and a select_utmi_clk(qcom, utmi) that also follows a DP-only session: the duplicate member is dropped, probe keeps q92m's call, and the reset restores UTMI when the port is UTMI-only or was on UTMI (utmi_pipe_clk). keep_icc_runtime and its lines are untouched. The original carries no Signed-off-by]
+---
+ drivers/usb/dwc3/core.c      | 63 ++++++++++++++++++++++++++++++++++--
+ drivers/usb/dwc3/core.h      | 10 ++++++
+ drivers/usb/dwc3/drd.c       |  1 +
+ drivers/usb/dwc3/dwc3-qcom.c | 49 ++++++++++++++++++++++++++++
+ 4 files changed, 121 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index 1881869530131..3886fe9472678 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -162,6 +162,51 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
+ }
+ EXPORT_SYMBOL_GPL(dwc3_set_prtcap);
+ 
++/*
++ * A four-lane DisplayPort session takes the SuperSpeed PHY, and its PIPE
++ * clock, away from a running controller. The SuperSpeed side does not recover
++ * from that by itself, nor with a device soft reset, so start over from a full
++ * reset, as after a probe.
++ */
++static int dwc3_core_restart(struct dwc3 *dwc)
++{
++	int ret;
++
++	if (!dwc->core_down)
++		dwc3_core_exit(dwc);
++	dwc->core_down = true;
++
++	ret = dwc->glue_ops->core_reset(dwc);
++	if (ret)
++		return ret;
++
++	/* The glue owns the clocks and resets, and has them back on. */
++	ret = dwc3_core_init(dwc);
++	if (ret)
++		return ret;
++
++	dwc->core_down = false;
++	dwc->host_ran = false;
++
++	return 0;
++}
++
++static bool dwc3_needs_restart(struct dwc3 *dwc, u32 desired_dr_role)
++{
++	if (!dwc->glue_ops || !dwc->glue_ops->core_reset)
++		return false;
++
++	if (dwc->core_down)
++		return true;
++
++	/* Never under a running host: the partner is in use. */
++	if (desired_dr_role == DWC3_GCTL_PRTCAP_HOST &&
++	    dwc->current_dr_role == DWC3_GCTL_PRTCAP_HOST)
++		return false;
++
++	return dwc->host_ran && READ_ONCE(dwc->role_attached);
++}
++
+ static void __dwc3_set_mode(struct work_struct *work)
+ {
+ 	struct dwc3 *dwc = work_to_dwc(work);
+@@ -169,6 +214,7 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 	int ret;
+ 	u32 reg;
+ 	u32 desired_dr_role;
++	bool restart;
+ 	int i;
+ 
+ 	mutex_lock(&dwc->mutex);
+@@ -184,7 +230,8 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 	if (!desired_dr_role)
+ 		goto out;
+ 
+-	if (desired_dr_role == dwc->current_dr_role)
++	restart = dwc3_needs_restart(dwc, desired_dr_role);
++	if (desired_dr_role == dwc->current_dr_role && !restart)
+ 		goto out;
+ 
+ 	if (desired_dr_role == DWC3_GCTL_PRTCAP_OTG && dwc->edev)
+@@ -209,6 +256,16 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 		break;
+ 	}
+ 
++	if (restart) {
++		ret = dwc3_core_restart(dwc);
++		if (ret) {
++			dev_err(dwc->dev, "failed to restart the controller: %d\n", ret);
++			/* No role, so power management leaves the core alone. */
++			dwc->current_dr_role = 0;
++			goto out;
++		}
++	}
++
+ 	/*
+ 	 * When current_dr_role is not set, there's no role switching.
+ 	 * Only perform GCTL.CoreSoftReset when there's DRD role switching.
+@@ -241,6 +298,7 @@ static void __dwc3_set_mode(struct work_struct *work)
+ 
+ 	switch (desired_dr_role) {
+ 	case DWC3_GCTL_PRTCAP_HOST:
++		dwc->host_ran = true;
+ 		ret = dwc3_host_init(dwc);
+ 		if (ret) {
+ 			dev_err(dwc->dev, "failed to initialize host\n");
+@@ -2481,7 +2539,8 @@ void dwc3_core_remove(struct dwc3 *dwc)
+ 	dwc3_core_exit_mode(dwc);
+ 	dwc3_debugfs_exit(dwc);
+ 
+-	dwc3_core_exit(dwc);
++	if (!dwc->core_down)
++		dwc3_core_exit(dwc);
+ 	dwc3_ulpi_exit(dwc);
+ 
+ 	pm_runtime_allow(dwc->dev);
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index 888c1e79e970b..2c4c69457ec27 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -1003,10 +1003,14 @@ struct dwc3_scratchpad_array {
+  *				need to be passed on to glue layer
+  * @pre_set_role: Notify glue of role switch notifications
+  * @pre_run_stop: Notify run stop enable/disable information to glue
++ * @core_reset: Reset the whole controller while its core and PHYs are shut
++ *		down. Glues that set it get a fresh controller on the first
++ *		attachment after a host session.
+  */
+ struct dwc3_glue_ops {
+ 	void	(*pre_set_role)(struct dwc3 *dwc, enum usb_role role);
+ 	void	(*pre_run_stop)(struct dwc3 *dwc, bool is_on);
++	int	(*core_reset)(struct dwc3 *dwc);
+ };
+ 
+ /**
+@@ -1059,6 +1063,9 @@ struct dwc3_glue_ops {
+  * @dr_mode: requested mode of operation
+  * @current_dr_role: current role of operation when in dual-role mode
+  * @desired_dr_role: desired role of operation when in dual-role mode
++ * @role_attached: the last role set came from an attached partner
++ * @host_ran: the controller was a host since its last full reset
++ * @core_down: a full reset failed and left the core shut down
+  * @edev: extcon handle
+  * @edev_nb: extcon notifier
+  * @hsphy_mode: UTMI phy mode, one of following:
+@@ -1264,6 +1271,9 @@ struct dwc3 {
+ 	enum usb_dr_mode	dr_mode;
+ 	u32			current_dr_role;
+ 	u32			desired_dr_role;
++	bool			role_attached;
++	bool			host_ran;
++	bool			core_down;
+ 	struct extcon_dev	*edev;
+ 	struct notifier_block	edev_nb;
+ 	enum usb_phy_interface	hsphy_mode;
+diff --git a/drivers/usb/dwc3/drd.c b/drivers/usb/dwc3/drd.c
+index f3e37d383627a..b252319e92fe4 100644
+--- a/drivers/usb/dwc3/drd.c
++++ b/drivers/usb/dwc3/drd.c
+@@ -469,6 +469,7 @@ static int dwc3_usb_role_switch_set(struct usb_role_switch *sw,
+ 	}
+ 
+ 	dwc3_pre_set_role(dwc, role);
++	WRITE_ONCE(dwc->role_attached, role != USB_ROLE_NONE);
+ 	dwc3_set_mode(dwc, mode);
+ 	return 0;
+ }
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index 0a76678a8450e..f44a1fa281773 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -97,6 +97,17 @@ module_param(rpm_icc_peak_kbps, uint, 0644);
+ MODULE_PARM_DESC(rpm_icc_peak_kbps,
+ 		 "usb-ddr peak vote (kBps) kept during runtime suspend with keep_icc_runtime (0 with rpm_icc_avg_kbps 0: the full vote)");
+ 
++/*
++ * iceland switch (default on): restart the whole controller, clocks and
++ * resets included, at the first attachment after a host session (perpetua:
++ * a four-lane DisplayPort session left the SuperSpeed side dead). Off = no
++ * full restart, as before.
++ */
++static bool core_reset_after_host = true;
++module_param(core_reset_after_host, bool, 0444);
++MODULE_PARM_DESC(core_reset_after_host,
++		 "iceland: full controller reset at the first attachment after a host session (0=off, 1=on (default))");
++
+ /* Qualcomm SoCs with multiport support has up to 4 ports */
+ #define DWC3_QCOM_MAX_PORTS	4
+ 
+@@ -1010,6 +1021,42 @@ static void dwc3_qcom_run_stop_notifier(struct dwc3 *dwc, bool is_on)
+ 	pm_runtime_mark_last_busy(qcom->dev);
+ }
+ 
++static int dwc3_qcom_core_reset(struct dwc3 *dwc)
++{
++	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
++	int ret;
++
++	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
++
++	ret = reset_control_assert(qcom->resets);
++	if (ret)
++		dev_err(qcom->dev, "failed to assert resets, err=%d\n", ret);
++
++	usleep_range(10, 1000);
++
++	ret = reset_control_deassert(qcom->resets);
++	if (ret)
++		dev_err(qcom->dev, "failed to deassert resets, err=%d\n", ret);
++
++	/* Leave the clocks as they were, whatever the resets did. */
++	ret = clk_bulk_prepare_enable(qcom->num_clocks, qcom->clks) ?: ret;
++	if (ret)
++		return ret;
++
++	/*
++	 * The reset cleared the glue's registers too: select the clock the
++	 * core ran on again (UTMI for a UTMI-only port or while DisplayPort
++	 * has every lane).
++	 */
++	if (qcom->ignore_pipe_clk || READ_ONCE(qcom->utmi_pipe_clk))
++		dwc3_qcom_select_utmi_clk(qcom, true);
++	dwc3_qcom_vbus_override_enable(qcom,
++				       READ_ONCE(qcom->current_role) == USB_ROLE_DEVICE);
++
++	return 0;
++}
++
++/* .core_reset is set at probe with core_reset_after_host only */
+ static struct dwc3_glue_ops dwc3_qcom_glue_ops = {
+ 	.pre_set_role	= dwc3_qcom_set_role_notifier,
+ 	.pre_run_stop	= dwc3_qcom_run_stop_notifier,
+@@ -1112,6 +1159,8 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
+ 	}
+ 
+ 	mutex_init(&qcom->pipe_clk_lock);
++	if (core_reset_after_host)
++		dwc3_qcom_glue_ops.core_reset = dwc3_qcom_core_reset;
+ 	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
+ 
+ 	qcom->dwc.dev = dev;
+-- 
+2.43.0
+

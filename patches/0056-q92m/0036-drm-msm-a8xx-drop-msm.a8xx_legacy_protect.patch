@@ -1,0 +1,99 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:22:48 +0200
+Subject: [PATCH 36/48] drm/msm/a8xx: drop msm.a8xx_legacy_protect
+
+1a01d3b90228 ("drm/msm/a8xx: Use the Kaanapali protect table on A840")
+moved A840 from pakala_protect to kaanapali_protect and kept the old
+table behind msm.a8xx_legacy_protect (default off) in case a protect
+fault showed up. None did: the tablet has run the Kaanapali table since
+q90f (22 Oct) with 0 CP protect faults (G0 rows, CP protect 63 on q92c /
+q92d). Upstream made the same fix: linux-next 20261207 and drm/msm
+msm-next (6 Dec) program kaanapali_protect for chip id 0x44050a01.
+
+Remove the switch and the protect_legacy pointer. The CP protect log
+line stays.
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.h      | 2 --
+ drivers/gpu/drm/msm/adreno/a8xx_catalog.c  | 1 -
+ drivers/gpu/drm/msm/adreno/a8xx_gpu.c      | 8 ++------
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 5 -----
+ drivers/gpu/drm/msm/adreno/adreno_gpu.h    | 1 -
+ 5 files changed, 2 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+index 62dfe75e1c76d..3cb78eeabda33 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+@@ -60,8 +60,6 @@ static const struct a6xx_limits_tbl name = {	\
+ struct a6xx_info {
+ 	const struct adreno_reglist *hwcg;
+ 	const struct adreno_protect *protect;
+-	/* the table used before, with msm.a8xx_legacy_protect=1 (A840 only) */
+-	const struct adreno_protect *protect_legacy;
+ 	const struct adreno_reglist_list *pwrup_reglist;
+ 	const struct adreno_reglist_pipe_list *dyn_pwrup_reglist;
+ 	const struct adreno_reglist_list *ifpc_reglist;
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+index 43dc7d2c38d1b..3391e907d9c86 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+@@ -1193,7 +1193,6 @@ static const struct adreno_info a8xx_gpus[] = {
+ 		.funcs = &a8xx_gpu_funcs,
+ 		.a6xx = &(const struct a6xx_info) {
+ 			.protect = &kaanapali_protect,
+-			.protect_legacy = &pakala_protect,
+ 			.nonctxt_reglist = kaanapali_nonctxt_regs,
+ 			.nonctxt_kgsl_eco = a840_kgsl_eco_regs,
+ 			.nonctxt_kgsl_eco_drop = a840_kgsl_eco_drop,
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+index 873d8e648e5a2..4dc698cf1e274 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+@@ -254,13 +254,9 @@ static void a8xx_set_cp_protect(struct msm_gpu *gpu)
+ 	u32 cntl, final_cfg;
+ 	unsigned int i;
+ 
+-	if (a8xx_legacy_protect && info->protect_legacy)
+-		protect = info->protect_legacy;
+-
+ 	dev_info_once(&gpu->pdev->dev,
+-		      "CP protect: %s table, %u entries, last span from 0x%05x\n",
+-		      protect == info->protect ? "SoC" : "legacy", protect->count,
+-		      protect->regs[protect->count - 1] & 0x3ffff);
++		      "CP protect: SoC table, %u entries, last span from 0x%05x\n",
++		      protect->count, protect->regs[protect->count - 1] & 0x3ffff);
+ 
+ 	cntl = A8XX_CP_PROTECT_CNTL_PIPE_ACCESS_PROT_EN |
+ 		A8XX_CP_PROTECT_CNTL_PIPE_ACCESS_FAULT_ON_VIOL_EN |
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index fd692f7fd5d61..5ac57719ca7b9 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -36,11 +36,6 @@ MODULE_PARM_DESC(a8xx_crashstate,
+ 		 "A8xx: capture the GPU crash state (devcoredump) at a GPU fault / hang (0=off (default), 1=on)");
+ module_param(a8xx_crashstate, bool, 0600);
+ 
+-bool a8xx_legacy_protect;
+-MODULE_PARM_DESC(a8xx_legacy_protect,
+-		 "A840: program the CP protect table used before the SoC's own one (0=SoC table (default), 1=legacy)");
+-module_param(a8xx_legacy_protect, bool, 0444);
+-
+ bool a8xx_kgsl_eco;
+ MODULE_PARM_DESC(a8xx_kgsl_eco,
+ 		 "A840: program Qualcomm KGSL's hardware workaround values for PC_CHICKEN_BITS_3, SP_CHICKEN_BITS_2, TPL1_DBG_ECO_CNTL(1) and RB_CCU_DBG_ECO_CNTL (0=off (default), 1=on)");
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+index 0d2a368d94f31..2bb02cb991fed 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+@@ -33,7 +33,6 @@ extern bool a8xx_crashstate;
+ extern bool a8xx_safe_recover;
+ extern bool a8xx_preempt_init_reset;
+ extern bool a8xx_irq_fence_wait;
+-extern bool a8xx_legacy_protect;
+ extern bool a8xx_kgsl_eco;
+ extern bool a8xx_eco_msmnext;
+ extern bool a8xx_kgsl_bcl;
+-- 
+2.43.0
+

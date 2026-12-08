@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Wed, 2 Dec 2026 23:04:08 +0100
+Subject: [PATCH 04/48] drm/msm/a6xx: drop the host's bus vote once the GMU
+ votes bandwidth
+
+With GMU bandwidth voting, a6xx_gmu_set_initial_bw() votes the bus at
+resume for the level the GPU woke at, and a6xx_gmu_set_freq() then skips
+the OPP for every level, since the GMU's bandwidth table starts with an
+"off" entry and no real level gets index 0. The host's vote stays until
+the GPU suspends, and while the GPU is in use it never does.
+
+On the A840 the GPU woke at 1050 MHz or above and kept a 20.8 GB/s peak
+vote on DDR while running at 160 MHz: DDR stayed at 5333 MHz with the
+desktop idle. Drop the host's vote once the GMU holds its own; the
+suspend path already drops it the same way.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(cherry picked from commit 0e3959ed9318c611ad85d7804dd4eb8fe1c753cc)
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 12 ++++++++++--
+ 1 file changed, 10 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index b026a7c875275..f4a3dcd7da6be 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -294,10 +294,18 @@ void a6xx_gmu_set_freq(struct msm_gpu *gpu, struct dev_pm_opp *opp,
+ 		return;
+ 
+ 	if (!gmu->legacy) {
+-		a6xx_hfi_set_freq(gmu, perf_index, bw_index);
+-		/* With Bandwidth voting, we now vote for all resources, so skip OPP set */
++		ret = a6xx_hfi_set_freq(gmu, perf_index, bw_index);
++		/*
++		 * With bandwidth voting the GMU votes for every resource, the
++		 * bus included. Once it holds a vote, drop the host's own:
++		 * a6xx_gmu_set_initial_bw() made it at resume for the level
++		 * the GPU woke at, and nothing else lowers it before the GPU
++		 * suspends, so it would hold DDR at that level's bandwidth.
++		 */
+ 		if (!bw_index)
+ 			dev_pm_opp_set_opp(&gpu->pdev->dev, opp);
++		else if (!ret)
++			dev_pm_opp_set_opp(&gpu->pdev->dev, NULL);
+ 		return;
+ 	}
+ 
+-- 
+2.43.0
+

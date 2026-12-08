@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:25:36 +0200
+Subject: [PATCH 43/48] PCI: qcom: run the shutdown() action unconditionally,
+ as upstream
+
+9e930c80ecc0 gated the shutdown() callback of pw 1211123 v9 4/4 ("PCI:
+qcom: Implement shutdown() callback") behind pcie_qcom.shutdown_l2
+(default 0): mask the global and chained MSI IRQs and force the link
+into L2 before reboot / power-off cut the controller's clocks, against
+SMMU translation faults and NoC errors from transactions in flight.
+
+The series is merged: linux-next 20261207 has qcom_pcie_shutdown()
+with exactly this body and no switch. The series we reverted on 2 Nov
+(pw 1195891 v7) changed the s2idle D3cold decision; this one forces L2
+only at shutdown (dw_pcie_suspend_noirq(pci, true)) and leaves the
+s2idle path alone. On this link L2 may not be reached (LTSSM stays at
+L1 idle, as the s2idle "Timeout waiting for L2 entry" lines show); the
+wait is then bounded and the shutdown continues.
+
+Drop the switch; the callback runs on every shutdown / reboot.
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 9 +--------
+ 1 file changed, 1 insertion(+), 8 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index 2e47de4b26e30..cfa0bed9ebc5b 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -310,13 +310,6 @@ struct qcom_pcie_cfg {
+ static bool suspend_linkoff;
+ module_param(suspend_linkoff, bool, 0444);
+ MODULE_PARM_DESC(suspend_linkoff, "iceland: 1 = Kaanapali link to L2 and off in system suspend (default 0; not with WoWLAN)");
+-/*
+- * shutdown_l2 - mask the controller IRQs and force the link to L2 at shutdown / reboot (pw 1211123 v9 4/4);
+- *               0 keeps the driver without a shutdown action, as before
+- */
+-static bool shutdown_l2;
+-module_param(shutdown_l2, bool, 0444);
+-MODULE_PARM_DESC(shutdown_l2, "iceland: 1 = link to L2 and controller IRQs masked at shutdown / reboot (default 0)");
+ /*
+  * kaanapali_sm_override - Kaanapali PCIe0 (WLAN): set the PCIe state manager's
+  *     (pcie_sm / CESTA) PWR_CTRL and PWR_CTRL_MASK to 1 just before the controller
+@@ -2557,7 +2550,7 @@ static void qcom_pcie_shutdown(struct platform_device *pdev)
+ 	struct qcom_pcie *pcie = platform_get_drvdata(pdev);
+ 	struct dw_pcie *pci;
+ 
+-	if (!shutdown_l2 || !pcie)
++	if (!pcie)
+ 		return;
+ 
+ 	pci = pcie->pci;
+-- 
+2.43.0
+

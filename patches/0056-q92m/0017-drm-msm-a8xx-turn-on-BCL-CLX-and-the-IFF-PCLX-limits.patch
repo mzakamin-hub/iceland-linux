@@ -1,0 +1,172 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Tue, 1 Dec 2026 13:37:00 +0100
+Subject: [PATCH 17/48] drm/msm/a8xx: turn on BCL, CLX and the IFF/PCLX limits
+ on A840
+
+Stock Android on SM8850 sends the GMU more than ACD. Recorded from it:
+after the ACD table the driver turns on ACD's throttle event log, BCL
+(data 1), CLX with its table and the IFF/PCLX limits mitigation table,
+and its first GPU boot asks TrustZone for the ALWAYS_EN, BCL, CLX and
+TSENSE registers (0xf); its later boots ask for TSENSE only.
+
+Do the same on the A840 that ships in SM8850 phones, 0x44050a01 (the
+downstream gen8_2_0), with gen8_2_0's CLX values and stock's limits, the
+IFF MX SID 0x12 included. GPUs without a CLX table keep mainline's
+TrustZone request and send nothing more.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(ported from denialwm/linux-perpetua 3e84d122e3f0118239a4619bc7aeee5ac532db71)
+[ported to q92m: delta only. q92l already sends BCL, CLX + its A840 table (same GX / MxG values) and the IFF / PCLX limits table, in KGSL's order, each behind its own switch (msm.a8xx_kgsl_bcl, msm.enable_clx, TZ BCL_EN / CLX_EN through msm.a8xx_kgsl_bcl / msm.a8xx_clx_tz_flag: commits df45954d0223, f27bcd21ec24, d14ad21e4fe3); that part is not applied again. Owner 8 Dec (keep B4 on): q92l's msm.a8xx_kgsl_bcl now defaults to on (BCL with the TZ BCL request), so BCL runs as the original turns it on; CLX and IFF / PCLX keep q92l's iceland default (on with the vendor GMU 5.3.33 pair through adreno_iceland_gpu_defaults(), msm.a8xx_clx_tz_flag on), unchanged. What stock does differently is ported behind the new switch msm.a8xx_stock_limits (bool, 0400, A840 only; default on, owner 8 Dec: B4 active): ACD's throttle event log (HFI SET_VALUE 112 / 44) after the ACD table, BCL data 1 instead of KGSL's 62/75/83 % levels, IFF MX SID 0x12 instead of 9 (patched in the copy sent to the GMU); the message names ACD / CLX_TBL / SET_VALUE are added to the HFI log table]
+---
+ drivers/gpu/drm/msm/adreno/a6xx_hfi.c      | 40 ++++++++++++++++++++++
+ drivers/gpu/drm/msm/adreno/a6xx_hfi.h      | 12 +++++++
+ drivers/gpu/drm/msm/adreno/adreno_device.c |  9 +++--
+ drivers/gpu/drm/msm/adreno/adreno_gpu.h    |  1 +
+ 4 files changed, 60 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+index b7ceb60d7876e..aa9373498460f 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+@@ -20,6 +20,9 @@ static const char * const a6xx_hfi_msg_id[] = {
+ 	HFI_MSG_ID(HFI_H2F_MSG_BW_TABLE),
+ 	HFI_MSG_ID(HFI_H2F_MSG_PERF_TABLE),
+ 	HFI_MSG_ID(HFI_H2F_MSG_TEST),
++	HFI_MSG_ID(HFI_H2F_MSG_ACD),
++	HFI_MSG_ID(HFI_H2F_MSG_CLX_TBL),
++	HFI_MSG_ID(HFI_H2F_MSG_SET_VALUE),
+ 	HFI_MSG_ID(HFI_H2F_MSG_START),
+ 	HFI_MSG_ID(HFI_H2F_FEATURE_CTRL),
+ 	HFI_MSG_ID(HFI_H2F_MSG_CORE_FW_START),
+@@ -912,6 +915,17 @@ static int a6xx_hfi_enable_ifpc(struct a6xx_gmu *gmu)
+ 	return a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_IFPC, 1, IFPC_LONG_HYST);
+ }
+ 
++/*
++ * msm.a8xx_stock_limits (default on): on A840 use the values recorded from
++ * stock Android on SM8850 (perpetua 3e84d122e) where KGSL's differ.
++ */
++static bool a6xx_stock_limits(struct a6xx_gmu *gmu)
++{
++	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
++
++	return a8xx_stock_limits && adreno_is_a840(&a6xx_gpu->base);
++}
++
+ static int a6xx_hfi_enable_acd(struct a6xx_gmu *gmu)
+ {
+ 	struct a6xx_hfi_acd_table *acd_table = &gmu->acd_table;
+@@ -934,6 +948,18 @@ static int a6xx_hfi_enable_acd(struct a6xx_gmu *gmu)
+ 		return ret;
+ 	}
+ 
++	/* msm.a8xx_stock_limits: stock's A840 turns on ACD's throttle event log next */
++	if (a6xx_stock_limits(gmu)) {
++		struct a6xx_hfi_set_value msg = {
++			.type = HFI_VALUE_LOG_EVENT_ON,
++			.subtype = HFI_EVENT_PWR_ACD_THROTTLE_PROF,
++		};
++
++		ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_SET_VALUE, &msg, sizeof(msg), NULL, 0);
++		if (ret)
++			DRM_DEV_ERROR(gmu->dev, "Unable to log ACD throttling (%d)\n", ret);
++	}
++
+ 	return 0;
+ }
+ 
+@@ -946,6 +972,10 @@ static int a6xx_hfi_enable_bcl(struct a6xx_gmu *gmu)
+ 	if (!gmu->bcl_enabled)
+ 		return 0;
+ 
++	/* stock sends BCL with data 1 (response type 1, no KGSL levels) */
++	if (a6xx_stock_limits(gmu))
++		data = 1;
++
+ 	/* BIT(0) response type, BIT(1:7) / (8:14) / (15:21) throttle levels */
+ 	ret = a6xx_hfi_feature_ctrl_msg(gmu, HFI_FEATURE_BCL, 1, data);
+ 	if (ret) {
+@@ -989,6 +1019,16 @@ static int a6xx_hfi_enable_iff_pclx(struct a6xx_gmu *gmu, const struct a6xx_limi
+ 
+ 	memcpy(entry->data, limits->tbl, entry_size);
+ 
++	/* stock's IFF entry for the MX domain throttles to SID 0x12 */
++	if (a6xx_stock_limits(gmu)) {
++		struct a6xx_hfi_limits_tbl *t = (struct a6xx_hfi_limits_tbl *)entry->data;
++		u32 i;
++
++		for (i = 0; i < limits->count; i++)
++			if (t[i].feature_id == GMU_MIT_IFF && t[i].domain == GMU_MX_DOMAIN)
++				t[i].cfg.sid = 0x12;
++	}
++
+ 	ret = a6xx_hfi_send_msg(gmu, HFI_H2F_MSG_TABLE, tbl, size, NULL, 0);
+ 	if (ret)
+ 		DRM_DEV_ERROR(gmu->dev, "Unable to send PCLX table (%d)\n", ret);
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.h b/drivers/gpu/drm/msm/adreno/a6xx_hfi.h
+index c779c2589045f..c6ebb415d8fce 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.h
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.h
+@@ -204,6 +204,18 @@ struct a6xx_hfi_clx_table_v2_cmd {
+ 	struct a6xx_hfi_clx_domain_v2 domain[MAX_CLX_DOMAINS];
+ } __packed;
+ 
++#define HFI_H2F_MSG_SET_VALUE 13
++
++struct a6xx_hfi_set_value {
++	u32 header;
++	u32 type;
++	u32 subtype;
++	u32 data;
++} __packed;
++
++#define HFI_VALUE_LOG_EVENT_ON		112
++#define HFI_EVENT_PWR_ACD_THROTTLE_PROF	44
++
+ #define HFI_H2F_MSG_START 10
+ 
+ struct a6xx_hfi_msg_start {
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index f3f054c2a254e..be82073232c57 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -51,9 +51,9 @@ MODULE_PARM_DESC(a8xx_eco_msmnext,
+ 		 "A840: program the hardware workaround values of msm-next's a840_nonctxt_regs (incl. RB_RBP_CNTL bit 6, RB_DBG_ECO_CNTL bit 17, SP_CHICKEN_BITS_4) instead of KGSL's; wins over a8xx_kgsl_eco (0=off (default), 1=on)");
+ module_param(a8xx_eco_msmnext, bool, 0444);
+ 
+-bool a8xx_kgsl_bcl;
++bool a8xx_kgsl_bcl = true;
+ MODULE_PARM_DESC(a8xx_kgsl_bcl,
+-		 "A840: enable the GMU battery current limiter (BCL) as KGSL does: TZ BCL request, then HFI_FEATURE_BCL with 62/75/83 % throttle levels (0=off (default), 1=on)");
++		 "A840: enable the GMU battery current limiter (BCL) as KGSL does: TZ BCL request, then HFI_FEATURE_BCL with 62/75/83 % throttle levels (0=off, 1=on (default))");
+ module_param(a8xx_kgsl_bcl, bool, 0400);
+ 
+ bool a8xx_clx_tz_flag = true;
+@@ -61,6 +61,11 @@ MODULE_PARM_DESC(a8xx_clx_tz_flag,
+ 		 "A8xx: with msm.enable_clx=1 also set GPU_CLX_EN_REQ in the TZ GPU init request, as KGSL does (0=off, 1=on (default))");
+ module_param(a8xx_clx_tz_flag, bool, 0400);
+ 
++bool a8xx_stock_limits = true;
++MODULE_PARM_DESC(a8xx_stock_limits,
++		 "A840: the limits values recorded from stock Android (perpetua): ACD throttle event log on, BCL data 1 instead of KGSL's levels, IFF MX SID 0x12; BCL / CLX / IFF-PCLX still need msm.a8xx_kgsl_bcl / msm.enable_clx (0=off, 1=on (default))");
++module_param(a8xx_stock_limits, bool, 0400);
++
+ bool a8xx_preempt_init_reset;
+ MODULE_PARM_DESC(a8xx_preempt_init_reset,
+ 		 "A8xx: at GPU init drop the timer and GMU keepalive vote of a preemption that was in flight when the GPU went down (0=off (default), 1=on)");
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.h b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+index 607c6174a1ecb..ae567c88dcdec 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.h
+@@ -38,6 +38,7 @@ extern bool a8xx_kgsl_eco;
+ extern bool a8xx_eco_msmnext;
+ extern bool a8xx_kgsl_bcl;
+ extern bool a8xx_clx_tz_flag;
++extern bool a8xx_stock_limits;
+ 
+ enum {
+ 	ADRENO_FW_PM4 = 0,
+-- 
+2.43.0
+

@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:27:31 +0200
+Subject: [PATCH 48/48] ASoC: qcom: sc8280xp: sdw_resume_restart on by default
+
+07ef45fdda19 added sc8280xp.sdw_resume_restart (default off): disable
+the prepared SoundWire streams before system suspend and enable them
+again on resume, as the armada port does. Without it a stream left
+prepared across s2idle can come back silent or with SoundWire bus
+errors until it is reopened.
+
+Default on. Owner decision: listen to playback after a suspend before
+keeping it; sc8280xp.sdw_resume_restart=0 restores the previous
+behaviour.
+---
+ sound/soc/qcom/sc8280xp.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index 7ad5a40bbe21a..0eaee8a1f1157 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -102,10 +102,10 @@ struct qcom_snd_soc_common {
+ 	int (*snd_prepare)(struct snd_pcm_substream *substream);
+ };
+ 
+-static bool sdw_resume_restart;
++static bool sdw_resume_restart = true;
+ module_param(sdw_resume_restart, bool, 0444);
+ MODULE_PARM_DESC(sdw_resume_restart,
+-		 "Disable the prepared SoundWire streams before system suspend and enable them again on resume (default off)");
++		 "Disable the prepared SoundWire streams before system suspend and enable them again on resume (default on)");
+ 
+ struct sc8280xp_snd_data {
+ 	bool stream_prepared[AFE_PORT_MAX];
+-- 
+2.43.0
+

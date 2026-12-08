@@ -1,0 +1,93 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Tue, 8 Dec 2026 03:01:06 +0200
+Subject: [PATCH 01/48] drm/msm/a8xx: survive A840's GMU failing its first
+ calibration
+
+After power-on, A840's GMU fails the DCVS calibration (error 115, line
+1713, ResMgrCalibrateDcvsLvl) of the first GPU level msm's first open
+asks for, and stops answering; every later level calibrates. A level
+whose calibration failed keeps its ACD dividing the clock by two.
+Booting the GMU again inside the same open fails the same way: tried at
+once, after waits up to 1.6 s, after LLC activation, bus halt, and full
+runtime power-downs of the GPU (CX included) of up to 1.6 s. The next
+open succeeds, and every level then scales with ACD on.
+
+Ask for the lowest level first, which has no ACD, so the failure costs
+nothing, and have hw_init return -EAGAIN while the GMU is hung instead
+of waiting for a GPU_SET OOB that cannot come. The first load costs
+about 10 ms and the next open loads the GPU.
+
+Stock's first boot does not fail; why ours does is not known yet.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(cherry picked from commit a439c11b17be6a7d70312feeb968175f21a11730)
+[ported to the iceland queue: the A840 marker field is clx_tbl here, not clx_table]
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 10 +++++++++-
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.c | 12 ++++++++++++
+ drivers/gpu/drm/msm/adreno/a8xx_gpu.c |  4 ++++
+ 3 files changed, 25 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index b85734e5ac0ff..b026a7c875275 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -2155,7 +2155,15 @@ static int a6xx_gmu_pwrlevels_probe(struct a6xx_gmu *gmu)
+ 	gmu->nr_gpu_freqs = a6xx_gmu_build_freq_table(&gpu->pdev->dev,
+ 		gmu->gpu_freqs, ARRAY_SIZE(gmu->gpu_freqs));
+ 
+-	gmu->current_perf_index = gmu->nr_gpu_freqs - 1;
++	/*
++	 * A840's GMU fails to calibrate the first level it is asked for after
++	 * power-on (see a6xx_gmu_pm_resume()). Ask for the lowest, which has
++	 * no ACD, so that failure costs nothing.
++	 */
++	if (info->clx_tbl && gmu->nr_gpu_freqs > 1)
++		gmu->current_perf_index = 1;
++	else
++		gmu->current_perf_index = gmu->nr_gpu_freqs - 1;
+ 
+ 	/*
+ 	 * The GMU also handles GPU Interconnect Votes so build a list
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index 918c1451c28f1..80f1b5fe07bd4 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -2240,6 +2240,18 @@ static int a6xx_gmu_pm_resume(struct msm_gpu *gpu)
+ 
+ 	mutex_lock(&a6xx_gpu->gmu.lock);
+ 	ret = a6xx_gmu_resume(a6xx_gpu);
++	if (!ret && a6xx_gpu->gmu.hung) {
++		/*
++		 * A840's GMU fails the DCVS calibration of the first GPU level
++		 * it is asked for when msm's first open brings it up, and then
++		 * stops answering. Booting it again in the same open fails the
++		 * same way, however long the GPU is powered down in between;
++		 * the next open succeeds. Leave the GMU hung so that hw_init
++		 * gives up at once and the next open loads the GPU.
++		 */
++		dev_warn(a6xx_gpu->gmu.dev,
++			 "GMU failed while coming up; the GPU comes up on the next open\n");
++	}
+ 	mutex_unlock(&a6xx_gpu->gmu.lock);
+ 	if (ret)
+ 		return ret;
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+index 182667ccaa190..873d8e648e5a2 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+@@ -714,6 +714,10 @@ static int hw_init(struct msm_gpu *gpu)
+ 	u64 gmem_range_min;
+ 	int ret;
+ 
++	/* The GMU failed while coming up: nothing below can work */
++	if (gmu->hung)
++		return -EAGAIN;
++
+ 	ret = a6xx_gmu_set_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET);
+ 	if (ret)
+ 		return ret;
+-- 
+2.43.0
+

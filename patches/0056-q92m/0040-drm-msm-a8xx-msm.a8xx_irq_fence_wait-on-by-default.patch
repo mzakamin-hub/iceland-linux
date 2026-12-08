@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:24:32 +0200
+Subject: [PATCH 40/48] drm/msm/a8xx: msm.a8xx_irq_fence_wait on by default
+
+With IFPC on, an RBBM interrupt can arrive while the GMU is collapsing
+GX: the AHB fence is not in ALLOW mode and the handler's status read /
+clear either reads garbage or is dropped, and the pending interrupt
+aborts the collapse. The switch makes the handler hold a GX keepalive
+vote and wait (up to 100 us) for the fence before it touches RBBM, as
+Qualcomm's gen8 driver and denialwm/linux-perpetua do unconditionally
+(a8xx_gpu.c a8xx_irq_poll_fence() / a8xx_gpu_keepalive_vote(), tip
+f1a9549, 7 Dec).
+
+The tablet runs IFPC with the vendor GMU 5.3.33 + preemption (owner
+rule, unchanged). No fenced-write failures have been logged lately, so
+the gain is robustness: no lost or misread GPU interrupt at an IFPC
+edge. Cost: one keepalive write pair per GPU interrupt.
+
+Default on; msm.a8xx_irq_fence_wait=0 runs the handler body directly as
+before.
+---
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index de92ada37a774..9446b8a97428e 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -66,9 +66,9 @@ MODULE_PARM_DESC(a8xx_preempt_init_reset,
+ 		 "A8xx: at GPU init drop the timer and GMU keepalive vote of a preemption that was in flight when the GPU went down (0=off, 1=on (default))");
+ module_param(a8xx_preempt_init_reset, bool, 0400);
+ 
+-bool a8xx_irq_fence_wait;
++bool a8xx_irq_fence_wait = true;
+ MODULE_PARM_DESC(a8xx_irq_fence_wait,
+-		 "A8xx: hold a GX keepalive vote in the IRQ handler and wait for the AHB fence to allow access before reading the IRQ status (0=off (default), 1=on)");
++		 "A8xx: hold a GX keepalive vote in the IRQ handler and wait for the AHB fence to allow access before reading the IRQ status (0=off, 1=on (default))");
+ module_param(a8xx_irq_fence_wait, bool, 0400);
+ 
+ bool a8xx_safe_recover = true;
+-- 
+2.43.0
+

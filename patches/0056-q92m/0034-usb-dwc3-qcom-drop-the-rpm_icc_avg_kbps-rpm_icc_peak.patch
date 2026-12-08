@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:21:50 +0200
+Subject: [PATCH 34/48] usb: dwc3: qcom: drop the rpm_icc_avg_kbps /
+ rpm_icc_peak_kbps votes
+
+dwc3_qcom.rpm_icc_avg_kbps / rpm_icc_peak_kbps (default 0 = the full
+vote kept by keep_icc_runtime) let runtime suspend keep a smaller
+usb-ddr vote. The owner's wake test on 7 Nov tried every smaller value:
+1 / 1 kBps (V1) and the stock nominal 1000000 / 1250000 (V3) both brought
+the wake glitch back, and 240000 / 700000 (V2) had 12 more underruns
+than the full vote. Every value below the full vote is unusable, and the
+owner rule keeps keep_icc_runtime's full vote.
+
+Remove both parameters and the reduce / restore helpers. keep_icc_runtime
+and its full usb-ddr / apps-usb votes across runtime suspend are
+unchanged; system suspend still drops all votes.
+---
+ drivers/usb/dwc3/dwc3-qcom.c | 58 ------------------------------------
+ 1 file changed, 58 deletions(-)
+
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index f44a1fa281773..37135dddd88d3 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -81,22 +81,6 @@ module_param(keep_icc_runtime, bool, 0644);
+ MODULE_PARM_DESC(keep_icc_runtime,
+ 		 "Keep the interconnect votes during runtime suspend on SoCs that need it (default on)");
+ 
+-/*
+- * With keep_icc_runtime set, the usb-ddr vote that runtime suspend keeps.
+- * 0 / 0 keeps the full active vote. Any non-zero value sets the usb-ddr path
+- * to (avg, peak) instead, which keeps the path enabled at a lower level; the
+- * apps-usb path is left alone. Read at each runtime suspend.
+- */
+-static unsigned int rpm_icc_avg_kbps;
+-module_param(rpm_icc_avg_kbps, uint, 0644);
+-MODULE_PARM_DESC(rpm_icc_avg_kbps,
+-		 "usb-ddr average vote (kBps) kept during runtime suspend with keep_icc_runtime (0 with rpm_icc_peak_kbps 0: the full vote)");
+-
+-static unsigned int rpm_icc_peak_kbps;
+-module_param(rpm_icc_peak_kbps, uint, 0644);
+-MODULE_PARM_DESC(rpm_icc_peak_kbps,
+-		 "usb-ddr peak vote (kBps) kept during runtime suspend with keep_icc_runtime (0 with rpm_icc_avg_kbps 0: the full vote)");
+-
+ /*
+  * iceland switch (default on): restart the whole controller, clocks and
+  * resets included, at the first attachment after a host session (perpetua:
+@@ -139,7 +123,6 @@ struct dwc3_qcom {
+ 	bool			has_eusb2_phy;
+ 	bool			runtime_keeps_icc;
+ 	bool			icc_off;
+-	bool			icc_ddr_reduced;
+ 	u8			num_ports;
+ 	u32			icc_ddr_avg;
+ 	u32			icc_ddr_peak;
+@@ -564,44 +547,6 @@ static void dwc3_qcom_icc_on(struct dwc3_qcom *qcom)
+ 		qcom->icc_off = false;
+ }
+ 
+-/* Runtime suspend with the votes kept: lower usb-ddr if the params ask for it */
+-static void dwc3_qcom_icc_ddr_reduce(struct dwc3_qcom *qcom)
+-{
+-	u32 avg = READ_ONCE(rpm_icc_avg_kbps);
+-	u32 peak = READ_ONCE(rpm_icc_peak_kbps);
+-	int ret;
+-
+-	if (!avg && !peak)
+-		return;
+-
+-	ret = icc_set_bw(qcom->icc_path_ddr, avg, peak);
+-	if (ret) {
+-		dev_warn(qcom->dev, "failed to lower the usb-ddr vote: %d\n", ret);
+-		return;
+-	}
+-
+-	qcom->icc_ddr_reduced = true;
+-	dev_dbg(qcom->dev, "usb-ddr vote %u / %u kBps during runtime suspend\n", avg, peak);
+-}
+-
+-static void dwc3_qcom_icc_ddr_restore(struct dwc3_qcom *qcom)
+-{
+-	int ret;
+-
+-	if (!qcom->icc_ddr_reduced)
+-		return;
+-
+-	ret = icc_set_bw(qcom->icc_path_ddr, qcom->icc_ddr_avg, qcom->icc_ddr_peak);
+-	if (ret) {
+-		dev_warn(qcom->dev, "failed to restore the usb-ddr vote: %d\n", ret);
+-		return;
+-	}
+-
+-	qcom->icc_ddr_reduced = false;
+-	dev_dbg(qcom->dev, "usb-ddr vote back to %u / %u kBps\n",
+-		qcom->icc_ddr_avg, qcom->icc_ddr_peak);
+-}
+-
+ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup, bool runtime)
+ {
+ 	u32 val;
+@@ -627,8 +572,6 @@ static int dwc3_qcom_suspend(struct dwc3_qcom *qcom, bool wakeup, bool runtime)
+ 
+ 	if (!runtime || !qcom->runtime_keeps_icc || !READ_ONCE(keep_icc_runtime))
+ 		dwc3_qcom_icc_off(qcom);
+-	else
+-		dwc3_qcom_icc_ddr_reduce(qcom);
+ 
+ 	/*
+ 	 * The role is stable during suspend as role switching is done from a
+@@ -664,7 +607,6 @@ static int dwc3_qcom_resume(struct dwc3_qcom *qcom, bool wakeup)
+ 		return ret;
+ 
+ 	dwc3_qcom_icc_on(qcom);
+-	dwc3_qcom_icc_ddr_restore(qcom);
+ 
+ 	/*
+ 	 * QSCRATCH_GENERAL_CFG loses its contents when the controller's power
+-- 
+2.43.0
+

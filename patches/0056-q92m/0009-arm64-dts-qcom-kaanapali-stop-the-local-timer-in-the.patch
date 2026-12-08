@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Wed, 2 Dec 2026 21:21:32 +0100
+Subject: [PATCH 09/48] arm64: dts: qcom: kaanapali: stop the local timer in
+ the deep CPU idle states
+
+A CPU idle in cpu-sleep-0/1, or in the cluster and system states entered
+from them, does not wake for its own timer: on the RedMagic 11 Pro idle
+timer-wheel timers fired 100 to 220 ms late (RCU's 3 ms force-quiescent
+wait took 200 ms), and on time once cpu-sleep was disabled. RCU grace
+periods then lasted 200 to 400 ms, the CPUs holding callbacks kept the
+tick at 1 kHz for that time, and the system domain was entered 0.7 times
+a second.
+
+Mark both states local-timer-stop so the tick broadcast timer
+(arch_mem_timer) carries the next wakeup while a CPU sleeps in them.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(cherry picked from commit 4055ae616b0f041067402da1821ef9b8551cd7aa)
+---
+ arch/arm64/boot/dts/qcom/kaanapali.dtsi | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali.dtsi b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+index 0ff3c5aaa7e88..55aff1ad8ef29 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali.dtsi
++++ b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+@@ -259,6 +259,7 @@ cluster0_c4: cpu-sleep-0 {
+ 				entry-latency-us = <93>;
+ 				exit-latency-us = <129>;
+ 				min-residency-us = <560>;
++				local-timer-stop;
+ 			};
+ 
+ 			cluster1_c4: cpu-sleep-1 {
+@@ -268,6 +269,7 @@ cluster1_c4: cpu-sleep-1 {
+ 				entry-latency-us = <172>;
+ 				exit-latency-us = <130>;
+ 				min-residency-us = <686>;
++				local-timer-stop;
+ 			};
+ 		};
+ 
+-- 
+2.43.0
+

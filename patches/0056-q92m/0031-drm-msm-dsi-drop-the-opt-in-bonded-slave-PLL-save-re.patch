@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:21:05 +0200
+Subject: [PATCH 31/48] drm/msm/dsi: drop the opt-in bonded slave PLL save /
+ restore
+
+msm.dsi_slave_pll_restore (default off) imported SunUEFI / yzddmr6's
+SM8750 slave PLL save and restore as a Kaanapali opt-in, to be shipped
+only if the slave's CMN_CLK_CFG0 / DECIMAL_DIV_START_1 changed over a
+modeset or DPMS cycle on the OnePlus Pad 4. The read-only probe (q89u,
+19 Oct) read the same slave values at boot, over 120 / 60 Hz changes and
+over DPMS: there is no drift to restore on this panel. The slave muxes
+the q92m PHY change programs (perpetua "program slave PLL_SYSTEM_MUXES
+on bonded PHY") do not depend on it.
+
+Revert 7ade6852bf02 ("drm/msm/dsi: restore SM8750 bonded slave clock
+state").
+---
+ drivers/gpu/drm/msm/dsi/dsi.h             |  1 -
+ drivers/gpu/drm/msm/dsi/dsi_manager.c     |  3 --
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy.c     | 40 ++---------------------
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy.h     |  4 ---
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c |  1 -
+ 5 files changed, 2 insertions(+), 47 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi.h b/drivers/gpu/drm/msm/dsi/dsi.h
+index 91aa1cfdaeb55..a409627c0598f 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi.h
++++ b/drivers/gpu/drm/msm/dsi/dsi.h
+@@ -151,7 +151,6 @@ void msm_dsi_phy_disable(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_set_usecase(struct msm_dsi_phy *phy,
+ 			     enum msm_dsi_phy_usecase uc);
+ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy);
+-void msm_dsi_phy_slave_pll_save_state(struct msm_dsi_phy *phy);
+ int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy);
+ void msm_dsi_phy_snapshot(struct msm_disp_state *disp_state, struct msm_dsi_phy *phy);
+ bool msm_dsi_phy_set_continuous_clock(struct msm_dsi_phy *phy, bool enable);
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_manager.c b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+index c23ab2f881459..531d4ff78f56a 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_manager.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_manager.c
+@@ -368,9 +368,6 @@ static void dsi_mgr_bridge_post_disable(struct drm_bridge *bridge,
+ 
+ 	/* Save PHY status if it is a clock source */
+ 	msm_dsi_phy_pll_save_state(msm_dsi->phy);
+-	/* and the bonded slave's dividers, where its PHY needs them back */
+-	if (is_bonded_dsi && msm_dsi1)
+-		msm_dsi_phy_slave_pll_save_state(msm_dsi1->phy);
+ 
+ 	ret = msm_dsi_host_power_off(host);
+ 	if (ret)
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+index 6373e76b7ca13..7c3c2c85f02fe 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.c
+@@ -4,24 +4,12 @@
+  */
+ 
+ #include <linux/clk-provider.h>
+-#include <linux/moduleparam.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+ #include <dt-bindings/phy/phy.h>
+ 
+ #include "dsi_phy.h"
+ 
+-/*
+- * For PHYs whose bonded slave loses its own divider / mux state over a power
+- * off (restore_slave_pll): save it at the disable and restore it at the next
+- * enable, as for the clock master. Read at the save; a restore only follows a
+- * save of the same disable.
+- */
+-static bool dsi_slave_pll_restore;
+-module_param(dsi_slave_pll_restore, bool, 0644);
+-MODULE_PARM_DESC(dsi_slave_pll_restore,
+-		 "Save and restore the PLL / divider state of a bonded slave DSI PHY where the PHY needs it (default: off)");
+-
+ #define S_DIV_ROUND_UP(n, d)	\
+ 	(((n) >= 0) ? (((n) + (d) - 1) / (d)) : (((n) - (d) + 1) / (d)))
+ 
+@@ -802,12 +790,9 @@ int msm_dsi_phy_enable(struct msm_dsi_phy *phy,
+ 	 * Resetting DSI PHY silently changes its PLL registers to reset status,
+ 	 * which will confuse clock driver and result in wrong output rate of
+ 	 * link clocks. Restore PLL status if its PLL is being used as clock
+-	 * source, or if it is a bonded slave whose own dividers were saved
+-	 * (msm_dsi_phy_slave_pll_save_state()).
++	 * source.
+ 	 */
+-	if (phy->usecase != MSM_DSI_PHY_SLAVE ||
+-	    (phy->cfg->restore_slave_pll && phy->slave_state_saved)) {
+-		phy->slave_state_saved = false;
++	if (phy->usecase != MSM_DSI_PHY_SLAVE) {
+ 		ret = msm_dsi_phy_pll_restore_state(phy);
+ 		if (ret) {
+ 			DRM_DEV_ERROR(dev, "%s: failed to restore phy state, %d\n",
+@@ -864,27 +849,6 @@ void msm_dsi_phy_pll_save_state(struct msm_dsi_phy *phy)
+ 	}
+ }
+ 
+-/**
+- * msm_dsi_phy_slave_pll_save_state() - save the dividers of a bonded slave PHY
+- * @phy: the slave PHY, still enabled
+- *
+- * The slave runs on the master's bit clock, but its own divider and mux
+- * registers still matter on some PHYs and a PHY reset clears them, while the
+- * clock framework keeps its cached rates. For those (restore_slave_pll) save
+- * the state like the master's, so that the next msm_dsi_phy_enable() writes
+- * it back. No-op for other PHYs, for a PHY that is not a slave, or with
+- * msm.dsi_slave_pll_restore=0.
+- */
+-void msm_dsi_phy_slave_pll_save_state(struct msm_dsi_phy *phy)
+-{
+-	if (!phy || phy->usecase != MSM_DSI_PHY_SLAVE ||
+-	    !phy->cfg->restore_slave_pll || !READ_ONCE(dsi_slave_pll_restore))
+-		return;
+-
+-	msm_dsi_phy_pll_save_state(phy);
+-	phy->slave_state_saved = phy->state_saved;
+-}
+-
+ int msm_dsi_phy_pll_restore_state(struct msm_dsi_phy *phy)
+ {
+ 	int ret;
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+index ad5f32d686d37..e658dd283be8c 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy.h
+@@ -37,8 +37,6 @@ struct msm_dsi_phy_cfg {
+ 	const int quirks;
+ 	bool has_phy_regulator;
+ 	bool has_phy_lane;
+-	/* Bonded slave has independently reset divider/mux registers. */
+-	bool restore_slave_pll;
+ };
+ 
+ extern const struct msm_dsi_phy_cfg dsi_phy_28nm_hpm_cfgs;
+@@ -126,8 +124,6 @@ struct msm_dsi_phy {
+ 	struct clk_hw_onecell_data *provided_clocks;
+ 
+ 	bool state_saved;
+-	/* msm_dsi_phy_slave_pll_save_state() saved this slave at its disable */
+-	bool slave_state_saved;
+ };
+ 
+ /*
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index fbc41724af866..f68d59762b360 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -1592,7 +1592,6 @@ const struct msm_dsi_phy_cfg dsi_phy_3nm_8750_cfgs = {
+ 
+ const struct msm_dsi_phy_cfg dsi_phy_3nm_kaanapali_cfgs = {
+ 	.has_phy_lane = true,
+-	.restore_slave_pll = true,
+ 	.regulator_data = dsi_phy_7nm_98000uA_regulators,
+ 	.num_regulators = ARRAY_SIZE(dsi_phy_7nm_98000uA_regulators),
+ 	.ops = {
+-- 
+2.43.0
+

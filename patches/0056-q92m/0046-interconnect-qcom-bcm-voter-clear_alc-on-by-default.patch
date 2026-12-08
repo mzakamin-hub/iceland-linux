@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:27:31 +0200
+Subject: [PATCH 46/48] interconnect: qcom: bcm-voter: clear_alc on by default
+
+07cc9cef6170 put the ALC clear behind icc_bcm_voter.clear_alc (default off).
+The boot loader leaves the ALC BCM voted; no icc node models it, so no
+Linux client ever drops it, and the vote keeps the SoC out of CX
+collapse and AOSS shutdown during s2idle. The stock (downstream)
+bcm-voter clears it at probe, and the list patch (pw 1217311) does the
+same unconditionally.
+
+Default on. The gain is a deeper s2idle state (cxsd / aosd counts in
+qcom_stats rising on suspend). Owner decision: the owner kept this off
+for q92m; icc_bcm_voter.clear_alc=0 restores the previous behaviour.
+---
+ drivers/interconnect/qcom/bcm-voter.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/interconnect/qcom/bcm-voter.c b/drivers/interconnect/qcom/bcm-voter.c
+index d45b9650431d8..a8b7d360f4a08 100644
+--- a/drivers/interconnect/qcom/bcm-voter.c
++++ b/drivers/interconnect/qcom/bcm-voter.c
+@@ -394,10 +394,10 @@ EXPORT_SYMBOL_GPL(qcom_icc_bcm_voter_commit);
+  * ALC is not modeled by any icc node, but the bootloader may leave it voted,
+  * which prevents the SoC from reaching CX collapse and AOSS shutdown.
+  */
+-static bool clear_alc;
++static bool clear_alc = true;
+ module_param(clear_alc, bool, 0444);
+ MODULE_PARM_DESC(clear_alc,
+-		 "Clear the ALC BCM vote left by the boot loader (default off)");
++		 "Clear the ALC BCM vote left by the boot loader (default on)");
+ 
+ static void bcm_voter_clear_alc(struct bcm_voter *voter)
+ {
+-- 
+2.43.0
+

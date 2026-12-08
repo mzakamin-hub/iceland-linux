@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:23:56 +0200
+Subject: [PATCH 38/48] drm/msm/a8xx: msm.a8xx_eco_msmnext on by default
+
+msm-next's a840_nonctxt_regs is the A840 table upstream programs
+(linux-next 20261207, drm/msm msm-next 6 Dec): the hardware workaround
+bits Qualcomm settled on for this GPU. KGSL's subset of it ran on the
+tablet in the q90k one-shot (read-back as written, 10 screen-saver
+cycles, 0 GMU / HFI errors, hangs, faults or vblank timeouts, vkmark
+28321 vs 28440 default = noise). The remaining bits (RB_RBP_CNTL BIT(6),
+RB_DBG_ECO_CNTL BIT(17), SP_CHICKEN_BITS_4 0x2, SP_HLSQ_DBG_ECO_CNTL
+BIT(14), TPL1_DBG_ECO_CNTL1 BIT(25)) are upstream's.
+
+Default the switch to on, so the A840 runs upstream's workaround values
+now rather than at the 7.5 rebase; msm.a8xx_eco_msmnext=0 on the command
+line restores the generated table alone. The values are logged once at
+GPU init.
+---
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index 5349fa206393b..cfa710cfedb62 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -36,9 +36,9 @@ MODULE_PARM_DESC(a8xx_crashstate,
+ 		 "A8xx: capture the GPU crash state (devcoredump) at a GPU fault / hang (0=off (default), 1=on)");
+ module_param(a8xx_crashstate, bool, 0600);
+ 
+-bool a8xx_eco_msmnext;
++bool a8xx_eco_msmnext = true;
+ MODULE_PARM_DESC(a8xx_eco_msmnext,
+-		 "A840: program the hardware workaround values of msm-next's a840_nonctxt_regs (incl. RB_RBP_CNTL bit 6, RB_DBG_ECO_CNTL bit 17, SP_CHICKEN_BITS_4) (0=off (default), 1=on)");
++		 "A840: program the hardware workaround values of msm-next's a840_nonctxt_regs (incl. RB_RBP_CNTL bit 6, RB_DBG_ECO_CNTL bit 17, SP_CHICKEN_BITS_4) (0=off, 1=on (default))");
+ module_param(a8xx_eco_msmnext, bool, 0444);
+ 
+ bool a8xx_kgsl_bcl = true;
+-- 
+2.43.0
+

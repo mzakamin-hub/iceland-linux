@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Sat, 5 Dec 2026 00:54:03 +0100
+Subject: [PATCH 24/48] phy: qcom: qmp-combo: keep the USB user count across
+ DisplayPort
+
+A four-lane DisplayPort session lowered the USB user count and its end
+raised it again, so the count was wrong once the USB controller called
+phy_init() or phy_exit() in between. Let only those two calls change it,
+and leave USB3 off while DisplayPort has every lane.
+(ported from denialwm/linux-perpetua 7185c9177010e732ced17ce4a0e0f007ee1d497e)
+[ported to q92m: delta only, default on (bug fix). q92m already counts USB users in phy_init() / phy_exit() only (upstream qmp_combo_reconfigure_phy() refactor, no usb_init_count change on a mode switch) and skips the USB PCS in DP-only mode in qmp_combo_usb_init() and in the mode switch (Joonhoe Kim, 4d79e0188fea); the usb_init and typec_mux_set hunks are therefore not applied. What was missing is the orientation path: qmp_combo_typec_switch_set() powered the USB PCS on in DP-only mode; it now leaves it off there, in q92m's form (usb_init_count or usb4_init_count). The original carries no Signed-off-by]
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index c0ea1c597dd97..309682b1307ae 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -5212,7 +5212,9 @@ static int qmp_combo_typec_switch_set(struct typec_switch_dev *sw,
+ 		qmp_combo_com_exit(qmp, true);
+ 
+ 		qmp_combo_com_init(qmp, true);
+-		if (qmp->usb_init_count || qmp->usb4_init_count)
++		/* DisplayPort has every lane: USB3 starts when the mode changes. */
++		if ((qmp->usb_init_count || qmp->usb4_init_count) &&
++		    qmp->qmpphy_mode != QMPPHY_MODE_DP_ONLY)
+ 			qmp_combo_usb_power_on(qmp->usb_phy);
+ 		if (qmp->dp_init_count)
+ 			cfg->dp_aux_init(qmp);
+-- 
+2.43.0
+

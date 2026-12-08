@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:27:31 +0200
+Subject: [PATCH 47/48] PCI: qcom: kaanapali: pcie_sm override on by default
+
+f4a7ee296e29 added pcie_qcom.kaanapali_sm_override (default 0): program
+the PCIe0 pcie_sm PWR_CTRL / PWR_CTRL_MASK override so the link's power
+state machine does not hold its votes across system suspend. The
+downstream pci-msm driver sets this at init on Kaanapali, and the
+armada port (0566) and TheMojoMan's tree (c734b9671) carry it too.
+
+Default on; the parameter stays writable (0644) for runtime A/B. The
+expected gain is the s2idle CX / AOSS collapse together with clear_alc.
+Owner decision: the owner kept this off for q92m; the kit must show
+Wi-Fi back after every s2idle cycle.
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index cfa0bed9ebc5b..d7c009d4f69c8 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -328,10 +328,10 @@ MODULE_PARM_DESC(suspend_linkoff, "iceland: 1 = Kaanapali link to L2 and off in
+ #define KAANAPALI_PCIE_SM_SIZE			0x7000
+ #define KAANAPALI_PCIE_SM_PWR_CTRL		0x1040
+ #define KAANAPALI_PCIE_SM_PWR_CTRL_MASK		0x1048
+-static bool kaanapali_sm_override;
++static bool kaanapali_sm_override = true;
+ module_param(kaanapali_sm_override, bool, 0644);
+ MODULE_PARM_DESC(kaanapali_sm_override,
+-		 "iceland: 1 = Kaanapali PCIe0 pcie_sm override across suspend (default 0)");
++		 "iceland: 1 = Kaanapali PCIe0 pcie_sm override across suspend (default 1)");
+ 
+ struct qcom_pcie_perst {
+ 	struct list_head list;
+-- 
+2.43.0
+
