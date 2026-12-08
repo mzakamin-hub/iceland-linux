@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Mark Pearson <mpearson-lenovo@squebb.ca>
+Date: Wed, 4 Nov 2026 15:56:45 -0500
+Subject: [PATCH 06/50] usb: typec: ucsi: Retry if notification enable timesout
+
+Found on Thinkpad E14 G8.
+When UCSI notifications are enabled the FW does not ack the enablement
+itself. Future commands will be acked correctly.
+
+If this happens try enablement again and confirm acks are working
+correctly.
+
+Reviewed-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>
+Signed-off-by: Mark Pearson <mpearson-lenovo@squebb.ca>
+Link: https://lore.kernel.org/r/20261104205654.3518943-1-mpearson-lenovo@squebb.ca
+---
+ drivers/usb/typec/ucsi/ucsi.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+index 6aedf56d8f214..94b83f7ee4afa 100644
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -2194,6 +2194,12 @@ static int ucsi_init(struct ucsi *ucsi)
+ 	ntfy = UCSI_ENABLE_NTFY_CMD_COMPLETE | UCSI_ENABLE_NTFY_ERROR;
+ 	command = UCSI_SET_NOTIFICATION_ENABLE | ntfy;
+ 	ret = ucsi_send_command(ucsi, command, NULL, 0);
++	/*
++	 * Some FW may not ack the notification enable the first time.
++	 * If this happens, repeat to confirm it is actually working
++	 */
++	if (ret == -ETIMEDOUT)
++		ret = ucsi_send_command(ucsi, command, NULL, 0);
+ 	if (ret < 0)
+ 		goto err_reset;
+ 
+-- 
+2.43.0
+

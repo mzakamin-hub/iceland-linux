@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rob Clark <robin.clark@oss.qualcomm.com>
+Date: Mon, 23 Nov 2026 10:13:05 -0800
+Subject: [PATCH 04/50] drm/msm/a8xx: Add missing preempt_record_size
+
+Somehow this got overlooked, and Glymur/Mahua were falling back to the
+default 4MB.  Which is way too small for the amount of GMEM on these
+devices, causing faults in cases where preemption needs to save GMEM
+contents.
+
+Reported-by: Connor Abbott <cwabbott0@gmail.com>
+Fixes: 7fad33097e67 ("drm/msm/a6xx: Enable Preemption on X2-85")
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Reviewed-by: Akhil P Oommen <akhilpo@oss.qualcomm.com>
+Patchwork: https://patchwork.freedesktop.org/patch/772210/
+Message-ID: <20261123181306.420017-1-robin.clark@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261123181306.420017-1-robin.clark@oss.qualcomm.com
+Link: https://gitlab.freedesktop.org/drm/msm/-/commit/cdc466fd769b9f29887f5921d2db5b7205120973
+---
+ drivers/gpu/drm/msm/adreno/a8xx_catalog.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+index 8f9ba1491fbdb..f6df40ea754c0 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
+@@ -1121,6 +1121,7 @@ static const struct adreno_info a8xx_gpus[] = {
+ 			.clx_tbl = &x285_clx_tbl,
+ 			.limits_tbl = &x285_limits,
+ 		},
++		.preempt_record_size = 23088 * SZ_1K,
+ 		.speedbins = ADRENO_SPEEDBINS(
+ 			{ 0,   0 },
+ 			{ 388, 1 },
+@@ -1256,6 +1257,7 @@ static const struct adreno_info a8xx_gpus[] = {
+ 				{ /* sentinel */ },
+ 			},
+ 		},
++		.preempt_record_size = 17712 * SZ_1K,
+ 		.speedbins = ADRENO_SPEEDBINS(
+ 			{ 0,   0 },
+ 			{ 388, 1 },
+-- 
+2.43.0
+

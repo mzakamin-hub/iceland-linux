@@ -185,6 +185,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc4-iceland-00910-g29918b7e32bd.
 # q92m (8 Dec 2026) = q92l + 0056-q92m: peer GPU / display / sleep picks, switch review (removed, unconditional, on by default).
 # Kernel 7.4.0-rc4-iceland-00958-g673a9c28d20f.
+# q92n (8 Dec 2026) = q92m + 0057-q92n: SuperVOOC temperature limits, upstream fixes, DisplayPort MST.
+# Kernel 7.4.0-rc4-iceland-01008-g8132efa41eb1.
 
 # Tree hash expected after each series on v7.4-rc4 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=ab755f7a527baeef80e230d9552990af430016bb
@@ -243,3 +245,4 @@ TREE_AFTER_0053_q92j=ae58f139eee9d7e5107ab7933df133ab9ebf6e45
 TREE_AFTER_0054_q92k=0878e2fef260e2d68cf97e0e6cad9a7b74ddfb1d
 TREE_AFTER_0055_q92l=afc5a76d1053504c7ec821c96bc7a9954fd83eb3
 TREE_AFTER_0056_q92m=a5e10db58705c70060fd16047f0647331aeb9cac
+TREE_AFTER_0057_q92n=556aefa42852c58046b84f3f5adae4930780de8f

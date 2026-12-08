@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lorenzo Golluscio <gollusciolorenzo@gmail.com>
+Date: Mon, 7 Dec 2026 17:22:09 +0100
+Subject: [PATCH 10/50] ASoC: qcom: audioreach: Use the exact PCM media-format
+ payload size
+
+The shared-memory PCM media-format header derives its payload size
+from the aligned outer parameter. This includes the parameter header
+and alignment padding in the reported PCM payload length.
+
+Use struct_size() to count the PCM structure and channel map.
+
+Reviewed-by: Srinivas Kandagatla <srinivas.kandagatla@oss.qualcomm.com>
+Signed-off-by: Lorenzo Golluscio <gollusciolorenzo@gmail.com>
+Link: https://lore.kernel.org/r/20261207-audioreach-shmem-payload-size-v2-1-41cf1f5f6fd8@gmail.com
+---
+ sound/soc/qcom/qdsp6/audioreach.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+index 9abd3ed32056d..3768f9b387799 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -1406,12 +1406,12 @@ static int audioreach_shmem_set_media_format(struct q6apm_graph *graph,
+ 
+ 	header = p;
+ 	if (mcfg->fmt == SND_AUDIOCODEC_PCM) {
+-		header->data_format = DATA_FORMAT_FIXED_POINT;
+-		header->fmt_id =  MEDIA_FMT_ID_PCM;
+-		header->payload_size = payload_size - sizeof(*header);
+-
+ 		p = p + sizeof(*header);
+ 		cfg = p;
++
++		header->data_format = DATA_FORMAT_FIXED_POINT;
++		header->fmt_id = MEDIA_FMT_ID_PCM;
++		header->payload_size = struct_size(cfg, channel_mapping, num_channels);
+ 		cfg->sample_rate = mcfg->sample_rate;
+ 		cfg->bit_width = mcfg->bit_width;
+ 		cfg->alignment = PCM_LSB_ALIGNED;
+-- 
+2.43.0
+

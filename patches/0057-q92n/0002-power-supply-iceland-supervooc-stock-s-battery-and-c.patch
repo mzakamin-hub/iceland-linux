@@ -1,0 +1,2045 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 09:06:32 +0200
+Subject: [PATCH 02/50] power: supply: iceland-supervooc: stock's battery and
+ case temperature caps
+
+Stage 4 asks for its current by the state of charge alone. Stock also
+steps its current down with the case temperature, through its thermal
+configuration and its shell-temperature strategy, and picks a current
+curve by the battery's temperature range. Add these as caps that only
+lower the ask, as the owner decided (8 Dec 2026):
+
+- case temperature, every session: the higher of the horae-shell and
+  shell-thermal zones, through stock's cool-down levels (31 .. 51 C,
+  5.0 .. 1.2 A, cleared 2 C lower) and the cgcl rows (above 40 .. 43 C,
+  3.5 .. 1.5 A) on the higher of the battery and the case. The ask goes
+  back up when a level clears, at most to the driver's own ask, only
+  after the settle and only up to 75 % (stock does not raise its ask
+  above 75 %);
+- battery temperature, only for a session that starts outside the
+  driver's start window of 21.0 .. 35.0 C, where the driver did not
+  charge before: stock's svooc_charge_strategy (the SoC band at the
+  start, the temperature region now, the row at the battery voltage);
+  where stock would take the shell temperature (battery at 32.0 C or
+  more, the case within 15.0 C) the case's region too. It lowers the
+  running minimum and never raises it. A session that starts inside the
+  window keeps the driver's own asks;
+- a cap below 2.0 A, the lowest step of the taper, ends the session or
+  refuses the start; a missing case temperature refuses the start, and
+  ends the session on 3 reads in a row.
+
+The numbers and their sources are in iceland_vooctemp.h: OnePlusOSS
+oplus-chg-iceland-80w.dtsi / -common.dtsi, oplus_chg_vooc.c,
+oplus_chg_comm.c, oplus_strategy_cgcl.c at 07ca84e, and the stock
+charger_cool_down.conf. vl4_read() / vl4_init() keep their behaviour as
+vl4_read_t() / vl4_init_t() without caps.
+
+debugfs gets two test temperatures, fake_case_t and fake_bat_t (0.1 C,
+0 = off): the case value counts only above a real reading, the battery
+value only lowers the battery cap. Neither raises the ask; the start
+window and the battery limits keep the real readings.
+
+Tests: test_vooctemp.c (literal cases), and a table test: test_vooctable.c
+prints the ask at the start for battery -5 .. 55 C x case 25 .. 55 C x SoC
+x voltage and read by read in sessions with a moving case temperature;
+check-vooctable.py reads stock's rows from a verbatim excerpt of the dtsi
+and checks every ask: at or below the ask before this patch where that
+started, exactly that ask under the case caps inside 21.0 .. 35.0 C, at
+or below stock's curve outside it, at or below the case caps always
+(with stock's hysteresis in the sessions). check-construct.py and
+mutation-check.py cover the new code.
+---
+ .../power/supply/iceland-supervooc/README.md  |   7 +-
+ .../iceland-supervooc/iceland_supervooc.c     |  88 ++++-
+ .../iceland-supervooc/iceland_vooctemp.h      | 299 +++++++++++++++
+ .../supply/iceland-supervooc/tests/Makefile   |   9 +-
+ .../tests/check-construct.py                  |  17 +-
+ .../tests/check-vooctable.py                  | 208 +++++++++++
+ .../iceland-supervooc/tests/mutation-check.py | 185 ++++++++--
+ .../tests/stock_80w_strategy.dtsi             | 343 ++++++++++++++++++
+ .../iceland-supervooc/tests/test_vooctable.c  | 105 ++++++
+ .../iceland-supervooc/tests/test_vooctemp.c   | 311 ++++++++++++++++
+ .../supply/iceland-supervooc/vooc_logic.h     |  80 +++-
+ 11 files changed, 1601 insertions(+), 51 deletions(-)
+ create mode 100644 drivers/power/supply/iceland-supervooc/iceland_vooctemp.h
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/check-vooctable.py
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/stock_80w_strategy.dtsi
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/test_vooctable.c
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/test_vooctemp.c
+
+diff --git a/drivers/power/supply/iceland-supervooc/README.md b/drivers/power/supply/iceland-supervooc/README.md
+index 5b94e5b826935..0f42a892ca4b3 100644
+--- a/drivers/power/supply/iceland-supervooc/README.md
++++ b/drivers/power/supply/iceland-supervooc/README.md
+@@ -70,13 +70,17 @@ The kernel log gets the start, each change of the current and the end reason. Lo
+ - `start` and `stop`: write 1 to start a session by hand or to end the running one
+ - `release`: write 1 to end a charger hold that outlived its session
+ - `regs`: a register dump of the pumps
++- `fake_case_t`, `fake_bat_t`: test temperatures in 0.1 °C, 0 (off) by default. A case value counts only when it is above the real case temperature; a battery value only lowers the battery cap. Neither can raise the current, and the start window and the battery limits keep the real readings.
+ 
+ ## A session
+ 
+ 1. **Gate.** The driver starts with a DCP charger, a battery between 21 and 35 °C, at most 80 %, 3.45 to 4.45 V, and a connector below 60 °C. It reads a failed gate again each minute while the brick stays plugged in, so a battery at 0 % starts once normal charging has lifted it to 3.45 V.
+ 2. **Handshake.** D+/D- go to the VOOC PHY in the primary pump. The adapter identifies itself and raises VBUS to twice the battery voltage, and the primary pump starts. The secondary pump joins above 1.4 A.
+ 3. **Current.** The driver asks for 7.3 A below 40 %, 5.0 A below 55 % and 3.8 A from there. The stock firmware runs these currents at those states of charge.
+-4. **Heat.** The driver caps the ask at 6.0 A once a pump reaches 66 °C.
++4. **Heat.** The driver caps the ask at 6.0 A once a pump reaches 66 °C. It also applies the stock firmware's temperature rules, as caps that only lower the ask (`iceland_vooctemp.h` cites the source of each number):
++   - **Battery temperature.** Stock picks a current curve by the state of charge at the start and the battery's temperature range (below 5, 12, 16, 21, 35, 44 and 51 °C), and steps down the curve as the voltage rises. The ask stays at or below that curve's current, and never rises again in the session.
++   - **Case temperature.** The case temperature is the higher of the `horae-shell` and `shell-thermal` thermal zones. From 31 °C the ask steps down as stock's thermal configuration does, from 5.0 A at 31 °C to 1.2 A at 51 °C, and each step clears 2 °C lower. Above 40 to 43 °C stock's shell-temperature rule caps it at 3.5, 2.5, 2.0 and 1.5 A. When the case cools, the ask goes back up to the other caps' level, only up to 75 %.
++   - A cap below 2.0 A, the lowest step of the taper, ends the session, and the firmware's charger takes over. With no case temperature at the start the session does not start; with none on 3 reads in a row it ends.
+ 5. **Taper.** After three gauge reads at 4.45 V the driver lowers the ask one step: 6.0, 5.0, 3.8, 3.0, 2.5, 2.0 A.
+ 6. **End.** The session ends at 90 %, above 4.48 V, at 4.45 V on the 2.0 A step, or after 75 minutes. The driver switches the pumps off first, runs the stock exit sequence, and hands D+/D- and the charger back to the firmware.
+ 
+@@ -97,6 +101,7 @@ Each of these ends the session, pumps first. The ids name the limits in the test
+ | L4 | one pump above 5.3 A |
+ | | VBUS more than 500 mV + 0.3 mV per mA over 1 A above twice the battery voltage, on 3 reads |
+ | | battery outside 0 to 44 °C, below 3.45 V, or its readings older than 3 seconds |
++| | a stock temperature cap below 2.0 A, or no case temperature on 3 reads |
+ | | connector at `conn_max_c` on 3 reads |
+ | | no frame from the adapter for 200 ms, or two replies slower than 1.5 ms |
+ | | a protection register that differs from the image the driver wrote |
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+index 12641979e842e..b94dd3c2bd268 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
++++ b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+@@ -13,7 +13,8 @@
+  *   3  one capped run started by hand: pumps=1 the primary alone (cap_100ma <= 13, hold_s <= 300), pumps=2 both pumps
+  *      (cap_100ma <= 73, hold_s <= 600)
+  *   4  automatic: both pumps, the current follows the battery's state of charge as stock's does, steps down when a pump
+- *      reaches 66 C and tapers at 4.45 V; with autostart=1 one session per plug-in
++ *      reaches 66 C and tapers at 4.45 V; with autostart=1 one session per plug-in. iceland: stock's battery- and
++ *      case-temperature caps on top (iceland_vooctemp.h)
+  *
+  * vooc_logic.h holds the frame logic, the write tables and every limit without kernel dependencies, so the host tests run
+  * the same code. The charger's output is held through qcom_battmgr_oplus_pump_hold(), which a qcom_battmgr patch exports.
+@@ -49,6 +50,7 @@
+ #include "vooc_logic.h"
+ #include "iceland_bootlook.h"
+ #include "iceland_safety.h"
++#include "iceland_vooctemp.h"
+ 
+ #define PUMP_NODE_PARENT	"i2c@980000"	/* primary pump bus */
+ #define PUMP_NODE_PARENT2	"i2c@890000"	/* secondary pump bus, pumps=2 only */
+@@ -172,6 +174,12 @@ static struct {
+ 	struct mutex pw;	/* the primary's enable and its off write exclude each other */
+ 	struct mutex pws;	/* the same for the secondary; never held together with pw */
+ 	spinlock_t lk;		/* end reasons */
++	/*
++	 * iceland: test temperatures (debugfs fake_case_t / fake_bat_t, 0.1 C, 0 = off, the default), read by the monitor. They can only
++	 * lower the ask: the case temperature used is the higher of the real one and fake_case_t (only while a real one is read), and the
++	 * battery cap is the lower of the real temperature's and fake_bat_t's. The start window and the battery end keep the real ones.
++	 */
++	u32 fake_case_t, fake_bat_t;
+ } M;
+ 
+ /* one session; zeroed before every run */
+@@ -217,8 +225,11 @@ static struct {
+ 	struct {
+ 		u8 ask;
+ 		int ms;
+-	} asks[10];
++	} asks[24];
+ 	int nasks, soc0, mv0;
++	/* iceland: stock's temperature caps (iceland_vooctemp.h) */
++	struct ivt vt;
++	int case_t, case_t0, case_max;
+ 	char sum[8192];
+ } S;
+ 
+@@ -741,6 +752,8 @@ static int summary3(char *p, size_t sz)
+ 		for (i = 0; i < S.nasks; i++)
+ 			len += scnprintf(p + len, sz - len, "%s %u at +%d ms", i ? "," : "", S.asks[i].ask, S.asks[i].ms);
+ 		len += scnprintf(p + len, sz - len, "\n");
++		len += scnprintf(p + len, sz - len, "stage 4 temperature caps (stock's): SoC band %d, battery curve %s, case %d..%d (0.1 C, last %d), last caps battery %u case %u (255 = none), cool-down level %u, cgcl level %u; test temperatures case %u battery %u (0 = off)\n",
++				 S.vt.band, S.vt.curve ? "on (started outside 21.0 .. 35.0 C)" : "off", S.case_t0, S.case_max, S.case_t, S.vt.bcap, S.vt.ccap, S.vt.lvl_cd, S.vt.lvl_cg, READ_ONCE(M.fake_case_t), READ_ONCE(M.fake_bat_t));
+ 	}
+ 	len += scnprintf(p + len, sz - len, "end reasons that fired (first = the reason):");
+ 	for (i = 0; i < S.ncand; i++)
+@@ -916,6 +929,47 @@ static int conn_temp_c(void)
+ 	return best;
+ }
+ 
++/*
++ * iceland: the case temperature in 0.1 C for stock's temperature caps (iceland_vooctemp.h), IVT_NO_T = none: the higher of horae-shell
++ * (iceland_horae_shell.c, the hottest of stock's decoded shell models) and shell-thermal (the weighted steady-state estimate).
++ * ponytail: as in conn_temp_c(), no zone reference is held; horae-shell is a module's zone, so it must not be unloaded during a session.
++ */
++static int case_temp(void)
++{
++	static const char * const zone[] = { "horae-shell", "shell-thermal" };
++	int best = IVT_NO_T, mc;
++	unsigned int i;
++
++	for (i = 0; i < ARRAY_SIZE(zone); i++) {
++		struct thermal_zone_device *tz = thermal_zone_get_zone_by_name(zone[i]);
++
++		if (!IS_ERR(tz) && !thermal_zone_get_temp(tz, &mc))
++			best = max(best, mc / 100);
++	}
++	return best;
++}
++
++/* iceland: the case temperature the caps use: the real one, raised to the debugfs test value; none stays none */
++static int case_temp_used(void)
++{
++	int t = case_temp(), f = READ_ONCE(M.fake_case_t);
++
++	S.case_t = t;
++	if (t == IVT_NO_T)
++		return t;
++	if (!S.case_t0)
++		S.case_t0 = t;
++	S.case_max = max(S.case_max, t);
++	return f ? max(t, f) : t;
++}
++
++static int fake_bat_used(void)
++{
++	int f = READ_ONCE(M.fake_bat_t);
++
++	return f ? f : IVT_NO_T;
++}
++
+ /* the powered stages' start gates on top of the handshake's; reads only */
+ static int gates3(void)
+ {
+@@ -928,6 +982,16 @@ static int gates3(void)
+ 		fail("gate: %s", why);
+ 		return -EINVAL;
+ 	}
++	/* iceland: stock's temperature caps at the start: a cap below 2.0 A, or no case temperature, refuses it */
++	if (STAGE4) {
++		int tc = case_temp_used();
++
++		why = ivt_gate(&S.vt, S.bat_soc, S.bat_t, tc, S.bat_mv, fake_bat_used());
++		if (why) {
++			fail("gate: %s (battery %d.%d C, case %d (0.1 C), SoC %d %%, %d mV)", why, S.bat_t / 10, abs(S.bat_t % 10), tc, S.bat_soc, S.bat_mv);
++			return -EINVAL;
++		}
++	}
+ 	if (psv(S.usb, POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT, &icl) || psv(S.bat, POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR, &beh)) {
+ 		fail("gate: input_current_limit / charge_behaviour not readable");
+ 		return -EINVAL;
+@@ -952,16 +1016,26 @@ static int gates3(void)
+ static int ask_step(void)
+ {
+ 	int tdie = max(READ_ONCE(S.r3.tdie_max), READ_ONCE(S.r3.s.tdie_max)), rc, i;
++	int tc = case_temp_used();
+ 	u8 old = S.v4.ask;
+ 
+-	rc = vl4_read(&S.v4, S.bat_soc, S.bat_mv, tdie);
++	/* iceland: stock's temperature caps first (battery curve, case cool-down and cgcl); no case temperature on 3 reads ends */
++	if (ivt_read(&S.vt, S.bat_t, tc, S.bat_mv, fake_bat_used())) {
++		set_end("no case temperature reading (horae-shell / shell-thermal) on 3 reads");
++		return -ENODATA;
++	}
++	rc = vl4_read_t(&S.v4, S.bat_soc, S.bat_mv, tdie, S.vt.bcap, S.vt.ccap);
+ 	if (S.v4.lim != S.lim)
+ 		WRITE_ONCE(S.lim, S.v4.lim);
+ 	for (i = 0; i < S.v4.nchg; i++) {
+-		pr_info("ask %u -> %u x 100 mA (%s) at +%d ms: gauge SoC %d %% %d mV, TDIE max %d.%d C\n", old, S.v4.new_ask[i], vl4_ask_why(S.v4.why[i]),
+-			ms_since_t0(), S.bat_soc, S.bat_mv, tdie / 10, tdie % 10);
++		pr_info("ask %u -> %u x 100 mA (%s) at +%d ms: gauge SoC %d %% %d mV, TDIE max %d.%d C, battery %d.%d C, case %d (0.1 C), caps %u/%u\n", old,
++			S.v4.new_ask[i], vl4_ask_why(S.v4.why[i]), ms_since_t0(), S.bat_soc, S.bat_mv, tdie / 10, tdie % 10, S.bat_t / 10, abs(S.bat_t % 10),
++			tc, S.vt.bcap, S.vt.ccap);
+ 		old = S.v4.new_ask[i];
+ 	}
++	if (rc == V4E_TEMP)
++		pr_info("temperature cap below 2.0 A at +%d ms: battery %d.%d C, case %d (0.1 C), SoC %d %% %d mV, caps battery %u case %u\n", ms_since_t0(),
++			S.bat_t / 10, abs(S.bat_t % 10), tc, S.bat_soc, S.bat_mv, S.vt.bcap, S.vt.ccap);
+ 	if (S.v4.nchg) {
+ 		WRITE_ONCE(S.ask, S.v4.ask);
+ 		if (S.nasks < ARRAY_SIZE(S.asks)) {
+@@ -1214,7 +1288,7 @@ static void session(void)
+ 	if (gates())
+ 		goto out;
+ 	if (STAGE4) {
+-		vl4_init(&S.v4, cap_100ma, S.bat_soc);
++		vl4_init_t(&S.v4, cap_100ma, S.bat_soc, S.vt.bcap, S.vt.ccap);	/* iceland: the caps of the gate's read */
+ 		vl4_setup(&S.r3, S.v4.ask);
+ 		vl4_bs_setup(&S.bs);
+ 		WRITE_ONCE(S.ask, S.v4.ask);
+@@ -1677,6 +1751,8 @@ static int __init vooc_init(void)
+ 	debugfs_create_file("summary", 0444, M.dir, NULL, &summary_fops);
+ 	debugfs_create_file("regs", 0444, M.dir, NULL, &regs_fops);
+ 	debugfs_create_file("fi_hang", 0200, M.dir, NULL, &fi_hang_fops);	/* iceland: SV9 */
++	debugfs_create_u32("fake_case_t", 0600, M.dir, &M.fake_case_t);	/* iceland: test temperatures, lower the ask only */
++	debugfs_create_u32("fake_bat_t", 0600, M.dir, &M.fake_bat_t);
+ 	ret = power_supply_reg_notifier(&M.nb);
+ 	if (ret)
+ 		goto rm;
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_vooctemp.h b/drivers/power/supply/iceland-supervooc/iceland_vooctemp.h
+new file mode 100644
+index 0000000000000..a1b39000f68c2
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/iceland_vooctemp.h
+@@ -0,0 +1,299 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * iceland: stock's temperature rules for the SUPERVOOC ask, as caps on top of dappermint's state-of-charge envelope. Pure logic, shared
++ * with tests/test_vooctemp.c. No code is copied; the numbers are stock's, cited below. All currents are the bus ask in 100 mA units (the
++ * value of the ask-current reply); stock names its caps in battery current and halves them for the ask (oplus_vooc_level_to_current():
++ * cp_curr_table / SINGAL_BATT_FACTOR 2). Temperatures are in 0.1 C.
++ *
++ * Sources (OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8850 07ca84e, OPD2514 16.0.6.103; the 25978 EU overlay of the
++ * stock dtbo carries the same numbers):
++ *   DT80   kernel_platform/qcom/opensource/devicetree/oplus/oplus_chg/iceland_ivy/oplus-chg-iceland-80w.dtsi
++ *   DTC    the same directory, oplus-chg-iceland-common.dtsi
++ *   VC     vendor/oplus/kernel/charger/v2/oplus_chg_vooc.c
++ *   CO     vendor/oplus/kernel/charger/v2/oplus_chg_comm.c
++ *   CG     vendor/oplus/kernel/charger/v2/strategy/oplus_strategy_cgcl.c
++ *   AP     vendor/oplus/kernel/charger/v2/voocphy/oplus_ap_voocphy.c
++ *   COOL   TheMuppets proprietary_vendor_oneplus_iceland 2538a922bb, charger_cool_down.conf (stock's thermal configuration)
++ *
++ * 1. Battery temperature (the curve cap, never raised in a session). Stock picks its current curve once, at the plug-in, by the SoC band
++ *    (DTC 807 oplus_spec,soc_range 0 20 35 55 75 85 90; AP 1237-1245: SoC <= 20, <= 35, <= 55, <= 75, <= 85, <= 90) and the temperature
++ *    region (DTC 780-791; VC 2450-2495: < 5.0 little cold, < 12.0 cool, < 16.0 little cool, < 21.0 little cool high, < 35.0 normal low,
++ *    < 44.0 normal high, else warm up to 51.0), then walks the rows <VBAT, ask> of DT80 37-363 down as the battery voltage passes each row's
++ *    VBAT (AP: the first row with VBAT <= the row's at the start, the next row once VBAT is above it). ivt_rows is that table. The cap here
++ *    is the ask of the first row whose VBAT is at or above the battery's: never above stock's row (stock passes a row only once VBAT was
++ *    above it), and the driver keeps the running minimum, so a later lower VBAT does not raise it either. The region is that of the
++ *    present temperature, so a session that crosses into a region with a lower curve takes that curve's cap (stock: VC 2559-2694, a switch
++ *    of region in the session either ends it and starts a new one with the new region's curve, or keeps the plug-in curve; the minimum of
++ *    both is never above either).
++ *    Stock's VOOC temperature is the shell temperature (COMM_ITEM_SHELL_TEMP, VC 2846, 3146): the battery's, or shell_back's once the
++ *    battery is at 32.0 C or more and the two are less than 15.0 C apart (CO 6168-6178). The cap is the lower of the battery's region and,
++ *    in that case, the case temperature's region.
++ *    Owner's decision (8 Dec 2026): no session slower than before this cap. The curve applies only to a session that starts outside
++ *    dappermint's start window, 21.0 .. 35.0 C (IVT_TODAY_T_MIN .. _MAX), where the driver did not charge before; a session that starts
++ *    inside it keeps the driver's own asks (the curve cap is off for the whole session, as before). The case caps below apply to every
++ *    session.
++ * 2. Case temperature (released again with stock's hysteresis):
++ *    - the thermal cool-down (COOL: sensors shell_back shell_frame shell_front; thresholds 31 33 35 37 39 40 41 43 45 49 51 C, cleared at
++ *      29 31 33 35 37 39 40 41 43 47 49 C, levels 16 14 13 12 11 10 8 7 6 5 3). A level is a CP_CURR_LIMIT_7BIT code (VC 2404-2424, 2898-2906;
++ *      cp_curr_table VC 459-463): 10.0 8.0 7.4 7.0 6.4 6.0 5.0 4.4 4.0 3.4 2.4 A into the battery, asks 50 40 37 35 32 30 25 22 20 17 12;
++ *    - the shell-temperature strategy "cgcl" (DT80 5-11 general_strategy_data, CG 216-262: a row is left upwards above its upper bound
++ *      and downwards at or below its lower bound): above 40.0 C 7.0 A, above 41.0 C 5.0 A, above 42.0 C 4.0 A, above 43.0 C 3.0 A, back at
++ *      39.0 / 40.0 / 41.0 / 42.0 C; asks 35 25 20 15. Its temperature is stock's shell temperature as above; here the higher of the
++ *      battery's and the case's, which is never below it;
++ *    - above 75 % stock does not raise its ask again (VC 3476-3496: the ask is the minimum with the previous one, floored at 4.0 A /
++ *      2.0 A); vl4_read_t() releases a case cap only up to 75 % (V4_RAISE_SOC).
++ * 3. The floor: the driver's lowest ask is its ladder's 2.0 A (vl4_ladder). A cap below it (stock's rows of 1.0 .. 1.8 A, the cool-down's
++ *    3.4 / 2.4 A, the cgcl's 3.0 A) ends the session, or refuses the start: the firmware's charger takes over, which is below stock's
++ *    fast charge.
++ *
++ * The driver reads the case temperature from the kernel's horae-shell zone (iceland_horae_shell.c: the hottest of stock's decoded Horae
++ * shell models, the models of shell_back / shell_frame / shell_front) and the shell-thermal zone (the steady-state front estimate), the
++ * higher of the two. No reading for IVT_NONE_READS reads in a row ends the session; none at the start refuses it.
++ */
++#ifndef ICELAND_VOOCTEMP_H
++#define ICELAND_VOOCTEMP_H
++
++#define IVT_NO_CAP	0xff		/* no cap (V4_NO_CAP) */
++#define IVT_FLOOR	20		/* the driver's lowest ask (vl4_ladder's last level): a cap below it ends the session */
++#define IVT_NO_T	(-10000)	/* no reading */
++#define IVT_NONE_READS	3
++#define IVT_SHELL_MIN	320		/* CO 6175: below 32.0 C stock uses the battery's temperature */
++#define IVT_SHELL_DIFF	150		/* CO 6175: 15.0 C apart or more, the battery's */
++#define IVT_TODAY_T_MIN	210		/* dappermint's stage 4 start window: a start inside it keeps the driver's asks, no curve cap */
++#define IVT_TODAY_T_MAX	350
++
++enum { IVT_LCOLD, IVT_COOL, IVT_LCOOL, IVT_LCOOLH, IVT_NLOW, IVT_NHIGH, IVT_WARM, IVT_NR };
++#define IVT_NB		6
++#define IVT_MAXROWS	13
++
++/* DTC 807: the upper bound of each SoC band, inclusive */
++static const int ivt_band_soc[IVT_NB] = { 20, 35, 55, 75, 85, 90 };
++/* DTC 780-791 (vooc_little_cold_temp 50, cool 120, little_cool 160, little_cool_high 210, normal_low 350, normal_high 440,
++ * over_high 510), the upper bound of each region, exclusive; vooc_low_temp 0: no region below 0.0 C */
++static const int ivt_region_top[IVT_NR] = { 50, 120, 160, 210, 350, 440, 510 };
++
++struct ivt_row {
++	unsigned short mv;
++	unsigned char ask;
++};
++
++/* DT80 37-363, svooc_charge_strategy: [SoC band][region] rows <VBAT mV, ask>; the last row of each is stock's exit row */
++static const struct ivt_row ivt_rows[IVT_NB][IVT_NR][IVT_MAXROWS] = {
++	{	/* strategy_soc_0_to_50, SoC 0 .. 20 %, DT80 38-125 */
++		{ { 4150, 62 }, { 4150, 60 }, { 4150, 55 }, { 4150, 50 }, { 4150, 45 }, { 4500, 42 }, { 4500, 40 }, { 4500, 35 }, { 4500, 30 },
++		  { 4500, 25 }, { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },
++		{ { 4150, 62 }, { 4150, 60 }, { 4150, 55 }, { 4150, 50 }, { 4150, 45 }, { 4500, 42 }, { 4500, 40 }, { 4500, 35 }, { 4500, 30 },
++		  { 4500, 25 }, { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4540, 15 }, { 4550, 11 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4550, 18 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4550, 18 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4550, 32 }, { 4539, 30 },
++		  { 4523, 25 }, { 4507, 20 }, { 4491, 15 }, { 4475, 10 } },
++		{ { 4120, 33 }, { 4120, 30 }, { 4120, 25 }, { 4120, 20 }, { 4120, 15 }, { 4130, 10 } },
++	},
++	{	/* strategy_soc_0_to_50_mid, SoC 21 .. 35 %, DT80 126-213 */
++		{ { 4150, 62 }, { 4150, 60 }, { 4150, 55 }, { 4150, 50 }, { 4150, 45 }, { 4500, 42 }, { 4500, 40 }, { 4500, 35 }, { 4500, 30 },
++		  { 4500, 25 }, { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },
++		{ { 4150, 62 }, { 4150, 60 }, { 4150, 55 }, { 4150, 50 }, { 4150, 45 }, { 4500, 42 }, { 4500, 40 }, { 4500, 35 }, { 4500, 30 },
++		  { 4500, 25 }, { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4540, 15 }, { 4550, 11 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4550, 18 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4550, 18 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4550, 32 }, { 4539, 30 },
++		  { 4523, 25 }, { 4507, 20 }, { 4491, 15 }, { 4475, 10 } },
++		{ { 4120, 33 }, { 4120, 30 }, { 4120, 25 }, { 4120, 20 }, { 4120, 15 }, { 4130, 10 } },
++	},
++	{	/* strategy_soc_0_to_50_high, SoC 36 .. 55 %, DT80 215-273 */
++		{ { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },
++		{ { 4500, 25 }, { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },
++		{ { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 }, { 4540, 20 }, { 4540, 15 }, { 4550, 11 } },
++		{ { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 }, { 4540, 20 }, { 4550, 18 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4540, 30 }, { 4540, 25 },
++		  { 4540, 20 }, { 4550, 18 } },
++		{ { 4480, 73 }, { 4480, 60 }, { 4480, 50 }, { 4540, 49 }, { 4540, 45 }, { 4540, 40 }, { 4540, 35 }, { 4550, 32 }, { 4539, 30 },
++		  { 4523, 25 }, { 4507, 20 }, { 4491, 15 }, { 4475, 10 } },
++		{ { 4120, 33 }, { 4120, 30 }, { 4120, 25 }, { 4120, 20 }, { 4120, 15 }, { 4130, 10 } },
++	},
++	{	/* strategy_soc_50_to_75, SoC 56 .. 75 %, DT80 275-307 */
++		{ { 4500, 15 }, { 4510, 10 } },
++		{ { 4500, 15 }, { 4510, 10 } },
++		{ { 4540, 25 }, { 4540, 20 }, { 4540, 15 }, { 4550, 11 } },
++		{ { 4540, 30 }, { 4540, 25 }, { 4540, 20 }, { 4550, 18 } },
++		{ { 4540, 30 }, { 4540, 25 }, { 4540, 20 }, { 4550, 18 } },
++		{ { 4540, 35 }, { 4550, 32 }, { 4539, 30 }, { 4523, 25 }, { 4507, 20 }, { 4491, 15 }, { 4475, 10 } },
++		{ { 4130, 10 } },
++	},
++	{	/* strategy_soc_75_to_85, SoC 76 .. 85 %, DT80 309-337 */
++		{ { 4510, 10 } },
++		{ { 4500, 15 }, { 4510, 10 } },
++		{ { 4540, 20 }, { 4540, 15 }, { 4550, 11 } },
++		{ { 4540, 25 }, { 4540, 20 }, { 4550, 18 } },
++		{ { 4540, 30 }, { 4540, 25 }, { 4540, 20 }, { 4550, 18 } },
++		{ { 4550, 32 }, { 4539, 30 }, { 4523, 25 }, { 4507, 20 }, { 4491, 15 }, { 4475, 10 } },
++		{ { 4130, 10 } },
++	},
++	{	/* strategy_soc_85_to_90, SoC 86 .. 90 %, DT80 339-362 */
++		{ { 4510, 10 } },
++		{ { 4510, 10 } },
++		{ { 4540, 15 }, { 4550, 11 } },
++		{ { 4540, 20 }, { 4550, 18 } },
++		{ { 4540, 20 }, { 4550, 18 } },
++		{ { 4550, 32 }, { 4539, 30 }, { 4523, 25 }, { 4507, 20 }, { 4491, 15 }, { 4475, 10 } },
++		{ { 4130, 10 } },
++	},
++};
++
++/* COOL: trigger at or above, clear at or below; the ask of each level (CP_CURR_LIMIT_7BIT levels 16 14 13 12 11 10 8 7 6 5 3, halved) */
++#define IVT_CD_N	11
++static const int ivt_cd_on[IVT_CD_N] = { 310, 330, 350, 370, 390, 400, 410, 430, 450, 490, 510 };
++static const int ivt_cd_off[IVT_CD_N] = { 290, 310, 330, 350, 370, 390, 400, 410, 430, 470, 490 };
++static const unsigned char ivt_cd_ask[IVT_CD_N] = { 50, 40, 37, 35, 32, 30, 25, 22, 20, 17, 12 };
++/* DT80 5-11 / CG: up above the row's upper bound (40.0 41.0 42.0 43.0 C), down at or below the next row's lower bound (39.0 40.0 41.0
++ * 42.0 C); CP_CURR_LIMIT_7BIT 7.0 5.0 4.0 3.0 A halved (row 0, 15.0 A, is above every ask) */
++#define IVT_CG_N	4
++static const int ivt_cg_on[IVT_CG_N] = { 401, 411, 421, 431 };
++static const int ivt_cg_off[IVT_CG_N] = { 390, 400, 410, 420 };
++static const unsigned char ivt_cg_ask[IVT_CG_N] = { 35, 25, 20, 15 };
++
++static inline int ivt_band(int soc)
++{
++	int i;
++
++	for (i = 0; i < IVT_NB; i++)
++		if (soc <= ivt_band_soc[i])
++			return i;
++	return -1;
++}
++
++static inline int ivt_region(int t)
++{
++	int i;
++
++	if (t < 0)
++		return -1;
++	for (i = 0; i < IVT_NR; i++)
++		if (t < ivt_region_top[i])
++			return i;
++	return -1;
++}
++
++/* the ask of stock's first row whose VBAT is at or above mv; 0 = no row (stock does not fast-charge there) */
++static inline unsigned char ivt_curve(int band, int t, int mv)
++{
++	int r = ivt_region(t), i;
++
++	if (band < 0 || r < 0)
++		return 0;
++	for (i = 0; i < IVT_MAXROWS && ivt_rows[band][r][i].mv; i++)
++		if (mv <= ivt_rows[band][r][i].mv)
++			return ivt_rows[band][r][i].ask;
++	return 0;
++}
++
++static inline unsigned char ivt_min(unsigned char a, unsigned char b)
++{
++	return a < b ? a : b;
++}
++
++/* the battery-temperature cap: the battery's region, and the case's where stock would take the shell temperature (CO 6175) */
++static inline unsigned char ivt_bat_cap(int band, int t_bat, int t_case, int mv)
++{
++	unsigned char c = ivt_curve(band, t_bat, mv);
++	int d = t_case - t_bat;
++
++	if (t_case != IVT_NO_T && t_bat >= IVT_SHELL_MIN && d < IVT_SHELL_DIFF && -d < IVT_SHELL_DIFF)
++		c = ivt_min(c, ivt_curve(band, t_case, mv));
++	return c;
++}
++
++/* one hysteresis step of a level table: up while at or above the next trigger, down while at or below the level's own clear */
++static inline int ivt_step(int lvl, int t, const int *on, const int *off, int n)
++{
++	while (lvl < n && t >= on[lvl])
++		lvl++;
++	while (lvl > 0 && t <= off[lvl - 1])
++		lvl--;
++	return lvl;
++}
++
++struct ivt {
++	int band;			/* stock's SoC band at the start; -1 = above 90 % */
++	unsigned char lvl_cd, lvl_cg;	/* cool-down and cgcl levels, 0 = none */
++	unsigned char n_none;		/* reads in a row without a case temperature */
++	unsigned char bcap, ccap;	/* the caps of the last read */
++	int t_case;			/* the case temperature of the last read with one */
++	unsigned char curve;		/* 1 = the battery curve caps this session (it started outside IVT_TODAY_T_MIN .. _MAX) */
++};
++
++enum { IVT_OK, IVT_E_NOCASE };
++
++static inline void ivt_init(struct ivt *v, int soc0)
++{
++	v->band = ivt_band(soc0);
++	v->lvl_cd = v->lvl_cg = v->n_none = 0;
++	v->bcap = v->ccap = IVT_NO_CAP;
++	v->t_case = IVT_NO_T;
++	v->curve = 1;			/* ivt_gate() decides by the start temperature */
++}
++
++/* the owner's rule: inside dappermint's start window the driver's own asks stay, the battery curve does not cap them */
++static inline int ivt_curve_on(int t_bat0)
++{
++	return t_bat0 < IVT_TODAY_T_MIN || t_bat0 > IVT_TODAY_T_MAX;
++}
++
++/*
++ * One read: t_bat (the gauge), t_case (IVT_NO_T = none), mv (the gauge), t_fake (a debugfs test temperature for the battery cap only,
++ * IVT_NO_T = off: its cap can only lower the real one). Sets bcap and ccap; returns IVT_E_NOCASE once the case temperature has been
++ * missing on IVT_NONE_READS reads in a row (a missing read keeps the case levels: nothing is released without a reading).
++ */
++static inline int ivt_read(struct ivt *v, int t_bat, int t_case, int mv, int t_fake)
++{
++	unsigned char c;
++	int hot;
++
++	v->bcap = v->curve ? ivt_bat_cap(v->band, t_bat, t_case, mv) : IVT_NO_CAP;
++	if (t_fake != IVT_NO_T)
++		v->bcap = ivt_min(v->bcap, ivt_curve(v->band, t_fake, mv));
++	if (t_case == IVT_NO_T) {
++		if (++v->n_none >= IVT_NONE_READS)
++			return IVT_E_NOCASE;
++	} else {
++		v->n_none = 0;
++		v->t_case = t_case;
++		v->lvl_cd = ivt_step(v->lvl_cd, t_case, ivt_cd_on, ivt_cd_off, IVT_CD_N);
++	}
++	/* without a new case reading, the last one: the battery alone releases nothing */
++	hot = v->t_case > t_bat ? v->t_case : t_bat;
++	v->lvl_cg = ivt_step(v->lvl_cg, hot, ivt_cg_on, ivt_cg_off, IVT_CG_N);
++	c = v->lvl_cd ? ivt_cd_ask[v->lvl_cd - 1] : IVT_NO_CAP;
++	if (v->lvl_cg)
++		c = ivt_min(c, ivt_cg_ask[v->lvl_cg - 1]);
++	v->ccap = c;
++	return IVT_OK;
++}
++
++/* the start: 0 = go (bcap / ccap set), else the reason; the caller's start window (temp_min .. temp_max) is checked before */
++static inline const char *ivt_gate(struct ivt *v, int soc0, int t_bat, int t_case, int mv, int t_fake)
++{
++	ivt_init(v, soc0);
++	if (v->band < 0)
++		return "SoC above stock's 90 %";
++	if (t_case == IVT_NO_T)
++		return "no case temperature reading (horae-shell / shell-thermal)";
++	v->curve = ivt_curve_on(t_bat);
++	ivt_read(v, t_bat, t_case, mv, t_fake);
++	if (v->bcap < IVT_FLOOR)
++		return "stock's curve at this battery temperature and SoC is below 2.0 A";
++	if (v->ccap < IVT_FLOOR)
++		return "stock's case-temperature cap is below 2.0 A";
++	return 0;
++}
++
++#endif
+diff --git a/drivers/power/supply/iceland-supervooc/tests/Makefile b/drivers/power/supply/iceland-supervooc/tests/Makefile
+index 8cd99b5cdd1cf..26c875744f520 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/Makefile
++++ b/drivers/power/supply/iceland-supervooc/tests/Makefile
+@@ -1,8 +1,9 @@
+ # host tests: cc and python3, no kernel tree
+-#   make test       the frame logic against a trace of the stock firmware, every limit crossed, the write tables, the driver's construction rules
++#   make test       the frame logic against a trace of the stock firmware, every limit crossed, the write tables, the driver's construction rules,
++#                   stock's temperature caps (literal cases, and the table test against an independent reading of stock's tables)
+ #   make mutations  the same tests against deliberately broken copies of the logic and of the driver; each copy must fail (about 10 minutes)
+ CFLAGS ?= -Wall -Wextra -O1
+-TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook test_safety
++TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook test_safety test_vooctemp test_vooctable
+ 
+ test: $(TESTS)
+ 	./test_logic
+@@ -11,9 +12,11 @@ test: $(TESTS)
+ 	./test_stage4
+ 	./test_bootlook
+ 	./test_safety
++	./test_vooctemp
++	python3 check-vooctable.py ./test_vooctable
+ 	python3 check-construct.py
+ 
+-test_%: test_%.c ../vooc_logic.h $(wildcard capture_*.h)
++test_%: test_%.c ../vooc_logic.h ../iceland_vooctemp.h $(wildcard capture_*.h)
+ 	$(CC) $(CFLAGS) -I.. $< -o $@
+ 
+ mutations:
+diff --git a/drivers/power/supply/iceland-supervooc/tests/check-construct.py b/drivers/power/supply/iceland-supervooc/tests/check-construct.py
+index 0a654422dd56a..6ed01a40f84e5 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/check-construct.py
++++ b/drivers/power/supply/iceland-supervooc/tests/check-construct.py
+@@ -99,9 +99,22 @@ def check(src):
+     need(not any(re.search(r"S\.ask\s*=[^=]", b) for b in f.values()), "S.ask is written without WRITE_ONCE")
+     sm = f.get("s3_sample", "")
+     need(0 <= sm.find("vl3_bat(") < sm.find("ask_step()") and "POWER_SUPPLY_PROP_CAPACITY" in sm, "s3_sample: the SoC is read and ask_step() runs after vl3_bat()")
+-    need("vl4_read(&S.v4" in f.get("ask_step", "") and "WRITE_ONCE(S.ask, S.v4.ask)" in f.get("ask_step", "") and "pr_info(\"ask " in f.get("ask_step", ""), "ask_step: vl4_read, WRITE_ONCE, the log line")
++    ak = f.get("ask_step", "")
++    need("vl4_read_t(&S.v4, S.bat_soc, S.bat_mv, tdie, S.vt.bcap, S.vt.ccap)" in ak and "WRITE_ONCE(S.ask, S.v4.ask)" in ak and "pr_info(\"ask " in ak, "ask_step: vl4_read_t with the caps, WRITE_ONCE, the log line")
++    # iceland: stock's temperature caps (iceland_vooctemp.h)
++    need(0 <= ak.find("ivt_read(&S.vt, S.bat_t, tc, S.bat_mv, fake_bat_used())") < ak.find("vl4_read_t(") and "int tc = case_temp_used();" in ak and
++         re.search(r"if \(ivt_read\([^)]*\)\)\) \{\s+set_end\([^;]*\);\s+return -ENODATA;", ak), "ask_step: the caps are read first, a missing case temperature ends")
++    g3 = f.get("gates3", "")
++    need("why = ivt_gate(&S.vt, S.bat_soc, S.bat_t, tc, S.bat_mv, fake_bat_used());" in g3 and re.search(r"if \(STAGE4\) \{\s+int tc = case_temp_used\(\);", g3) and
++         g3.find("vl3_gate(&g)") < g3.find("ivt_gate(") < g3.find("qcom_battmgr_oplus_battery_authentic("), "gates3: stock's temperature caps gate stage 4")
++    ct = f.get("case_temp", "")
++    need('"horae-shell", "shell-thermal"' in ct and "best = max(best, mc / 100);" in ct and "int best = IVT_NO_T," in ct, "case_temp: both zones, the higher, 0.1 C")
++    cu = f.get("case_temp_used", "")
++    need("if (t == IVT_NO_T)\n\t\treturn t;" in cu and "return f ? max(t, f) : t;" in cu, "case_temp_used: the test value only raises a real reading")
++    need("return f ? f : IVT_NO_T;" in f.get("fake_bat_used", ""), "fake_bat_used: 0 = off")
++    need(not any(re.search(r"M\.fake_(case|bat)_t\s*=[^=]", b) for b in f.values()), "a test temperature is written by the driver")
+     se = f.get("session", "")
+-    need(all(x in se for x in ("vl4_init(&S.v4", "vl4_setup(&S.r3", "vl4_bs_setup(&S.bs)", "queue_work(M.q, &S.mon)", "arm = false;", "summary(log)")), "session: the stage 4 setup")
++    need(all(x in se for x in ("vl4_init_t(&S.v4, cap_100ma, S.bat_soc, S.vt.bcap, S.vt.ccap)", "vl4_setup(&S.r3", "vl4_bs_setup(&S.bs)", "queue_work(M.q, &S.mon)", "arm = false;", "summary(log)")), "session: the stage 4 setup")
+     need("vl4_next(S.pump_wr || S.sec_wr, S.sw_wr) == V4N_RECHECK" in se and "vl4_new_refusal(M.last_why" in se and "auto_start && M.from_arm" in se, "session: the refusal decision")
+     need(not re.search(r"system_\w*wq", src), "a system workqueue is used")
+     need("tick3" in f and "vl4_session_ms()" in f["tick3"] and "c.stage4 = STAGE4" in f["tick3"], "tick3: the stage 4 clock")
+diff --git a/drivers/power/supply/iceland-supervooc/tests/check-vooctable.py b/drivers/power/supply/iceland-supervooc/tests/check-vooctable.py
+new file mode 100644
+index 0000000000000..4cd23e94dcaa4
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/check-vooctable.py
+@@ -0,0 +1,208 @@
++#!/usr/bin/env python3
++"""The table test of stock's temperature caps: an independent reading of stock's tables against what the driver's logic asks.
++
++test_vooctable (built from the driver's headers) prints the ask at the start for battery -5.0 .. 55.0 C x case 25.0 .. 55.0 C x SoC x
++battery voltage, with and without this series, and read by read in sessions whose case temperature moves. This script reads stock's
++curves and the cgcl rows from tests/stock_80w_strategy.dtsi (verbatim excerpt of oplus-chg-iceland-80w.dtsi), takes the cool-down table
++and the current codes as literals from their sources (below), and checks the owner's rules (8 Dec 2026):
++  1. at the start, the new ask is at or below today's wherever today starts a session (no slower session from the battery curve);
++  2. a session that starts outside today's 21.0 .. 35.0 C window asks at or below stock's battery curve (and only from 16.0 to 44.0 C);
++  3. every ask is at or below the case caps: stock's cool-down on the case, the cgcl rows on the higher of battery and case;
++  4. read by read, with stock's own hysteresis (cool-down clear thresholds, the cgcl rows' next indices), 2 and 3 hold.
++usage: check-vooctable.py [path of test_vooctable]"""
++import os
++import re
++import subprocess
++import sys
++import tempfile
++
++HERE = os.path.dirname(os.path.abspath(__file__))
++
++# oplus-chg-iceland-common.dtsi 807 oplus_spec,soc_range; 779-794 the region bounds (0.1 C); oplus_chg_vooc.c 1413: start only above
++# vooc_low_temp 0 and below vooc_high_temp 500
++SOC_RANGE = [0, 20, 35, 55, 75, 85, 90]
++REGIONS = ["little_cold", "cool", "little_cool", "little_cool_high", "normal_low", "normal_high", "warm"]
++REGION_TOP = [50, 120, 160, 210, 350, 440, 510]
++LOW_T, HIGH_T = 0, 500
++# oplus_chg_vooc.c 459-463 cp_curr_table (CP_CURR_LIMIT_7BIT level -> battery mA), and include/oplus_chg_vooc.h 165-192 for the names
++CP_MA = {1: 2000, 2: 2000, 3: 2400, 4: 3000, 5: 3400, 6: 4000, 7: 4400, 8: 5000, 9: 5400, 10: 6000, 11: 6400, 12: 7000, 13: 7400, 14: 8000,
++         15: 9000, 16: 10000}
++NAME_MA = {"15_0A": 15000, "7_0A": 7000, "5_0A": 5000, "4_0A": 4000, "3_0A": 3000}
++# TheMuppets proprietary_vendor_oneplus_iceland 2538a922bb charger_cool_down.conf: thresholds / thresholds_clr (m C) / levels
++CD_ON = [31000, 33000, 35000, 37000, 39000, 40000, 41000, 43000, 45000, 49000, 51000]
++CD_CLR = [29000, 31000, 33000, 35000, 37000, 39000, 40000, 41000, 43000, 47000, 49000]
++CD_LEVEL = [16, 14, 13, 12, 11, 10, 8, 7, 6, 5, 3]
++# oplus_chg_comm.c 6168-6178: the shell temperature is the battery's unless it is at 32.0 C or more and the case is within 15.0 C
++SHELL_MIN, SHELL_DIFF = 320, 150
++# the owner's decisions (8 Dec 2026): today's start window keeps today's asks; the new window is 16.0 .. 44.0 C
++TODAY_MIN, TODAY_MAX = 210, 350
++NEW_MIN, NEW_MAX = 160, 440
++
++
++def ask_of_ma(ma):
++    """battery mA -> ask x 100 mA: oplus_vooc_level_to_current() halves it for the CP (SINGAL_BATT_FACTOR 2)"""
++    return ma // 2 // 100
++
++
++def read_dtsi():
++    s = open(os.path.join(HERE, "stock_80w_strategy.dtsi")).read()
++    strat = {}
++    for b in re.finditer(r"(strategy_soc_\w+) \{(.*?)\};", s, re.S):
++        rows = {}
++        for t in re.finditer(r"strategy_temp_(\w+) =\s*<([^>]*)>", b.group(2)):
++            v = [int(x) for x in t.group(2).split()]
++            rows[t.group(1)] = [(v[k], v[k + 1], v[k + 2]) for k in range(0, len(v), 5)]
++        strat[b.group(1)] = rows
++    order = ["strategy_soc_0_to_50", "strategy_soc_0_to_50_mid", "strategy_soc_0_to_50_high", "strategy_soc_50_to_75", "strategy_soc_75_to_85",
++             "strategy_soc_85_to_90"]
++    assert sorted(strat) == sorted(order), sorted(strat)
++    assert all(sorted(strat[o]) == sorted(REGIONS) for o in order)
++    cg = re.search(r"general_strategy_data = < OPLUS_STRATEGY_USE_SHELL_TEMP(.*?)>;", s, re.S).group(1)
++    cgcl = [(int(a), int(b), NAME_MA[c], int(u), int(d)) for a, b, c, u, d in re.findall(r"(\d+)\s+(\d+)\s+CP_CURR_LIMIT_7BIT_(\w+)\s+(\d+)\s+(\d+)", cg)]
++    assert len(cgcl) == 5, cgcl
++    return [strat[o] for o in order], cgcl
++
++
++CURVES, CGCL = read_dtsi()
++
++
++def band(soc):
++    for i in range(1, len(SOC_RANGE)):
++        if soc <= SOC_RANGE[i]:
++            return i - 1
++    return None
++
++
++def region(t):
++    if t < 0:
++        return None
++    for i, top in enumerate(REGION_TOP):
++        if t < top:
++            return REGIONS[i]
++    return None
++
++
++def shell(tb, tc):
++    return tc if tb >= SHELL_MIN and abs(tc - tb) < SHELL_DIFF else tb
++
++
++def curve(soc, t, mv):
++    """stock's row at this voltage: the first row whose VBAT is at or above it (ap_voocphy: the start row); none = no fast charge"""
++    b, r = band(soc), region(t)
++    if b is None or r is None:
++        return 0
++    for vb, ask, _ in CURVES[b][r]:
++        if mv <= vb:
++            return ask
++    return 0
++
++
++def cd_fresh(tc):
++    n = sum(1 for x in CD_ON if tc * 100 >= x)
++    return ask_of_ma(CP_MA[CD_LEVEL[n - 1]]) if n else 999
++
++
++def cg_fresh(t):
++    for lo, hi, ma, up, down in CGCL:
++        if t <= hi:
++            return ask_of_ma(ma)
++    return 0
++
++
++def curve_on(tb0):
++    """the owner's rule: the battery curve caps only a session that starts outside today's window"""
++    return not TODAY_MIN <= tb0 <= TODAY_MAX
++
++
++def curve_cap(soc, tb, tc, mv):
++    if not LOW_T < tb < HIGH_T:
++        return 0
++    return curve(soc, shell(tb, tc), mv)
++
++
++def case_cap(tb, tc):
++    """the cool-down on the case, the cgcl on the higher of battery and case (owner's decision 2)"""
++    return min(cd_fresh(tc), cg_fresh(max(tb, tc)))
++
++
++class CaseSession:
++    """the case caps read by read: the cool-down with its clear thresholds, the cgcl rows through their own next indices (oplus_strategy_cgcl.c)"""
++
++    def __init__(self, tb, tc):
++        self.cd = 0
++        self.cg = next(i for i, r in enumerate(CGCL) if max(tb, tc) <= r[1])
++        self.curve = curve_on(tb)
++
++    def read(self, soc, tb, tc, mv):
++        m = tc * 100
++        while self.cd < len(CD_ON) and m >= CD_ON[self.cd]:
++            self.cd += 1
++        while self.cd > 0 and m <= CD_CLR[self.cd - 1]:
++            self.cd -= 1
++        hot = max(tb, tc)
++        for _ in range(len(CGCL)):
++            lo, hi, ma, up, down = CGCL[self.cg]
++            if hot > hi and up != self.cg:
++                self.cg = up
++            elif hot <= lo and down != self.cg:
++                self.cg = down
++            else:
++                break
++        cd = ask_of_ma(CP_MA[CD_LEVEL[self.cd - 1]]) if self.cd else 999
++        c = min(cd, ask_of_ma(CGCL[self.cg][2]))
++        return min(c, curve_cap(soc, tb, tc, mv)) if self.curve else c
++
++
++def main():
++    exe = sys.argv[1] if len(sys.argv) > 1 else None
++    with tempfile.TemporaryDirectory() as d:
++        if not exe:
++            exe = os.path.join(d, "t")
++            subprocess.run(["cc", "-Wall", "-Wextra", "-O1", "-I" + os.path.join(HERE, ".."), os.path.join(HERE, "test_vooctable.c"), "-o", exe], check=True)
++        out = subprocess.run([exe], capture_output=True, text=True, check=True).stdout
++    bad = []
++    n = widened = lowered = same = ended = 0
++    sess = {}
++    nr = 0
++    for ln in out.splitlines():
++        f = ln.split()
++        if f[0] == "G":
++            soc, tb, tc, mv, new, today = map(int, f[1:])
++            n += 1
++            where = "start %d %% battery %d case %d %d mV: ask %d" % (soc, tb, tc, mv, new)
++            cc = case_cap(tb, tc)
++            if today and new > today:
++                bad.append("%s above today's %d" % (where, today))
++            if new > cc:
++                bad.append("%s above the case cap %d" % (where, cc))
++            if new and not NEW_MIN <= tb <= NEW_MAX:
++                bad.append("%s outside 16.0 .. 44.0 C" % where)
++            if curve_on(tb) and new > curve_cap(soc, tb, tc, mv):
++                bad.append("%s above stock's curve %d" % (where, curve_cap(soc, tb, tc, mv)))
++            if today and not curve_on(tb):
++                # inside today's window: today's ask, lowered by the case caps alone (ended below 2.0 A)
++                want = min(today, cc) if min(today, cc) >= 20 else 0
++                if new != want:
++                    bad.append("%s, want today's %d under the case cap %d: %d" % (where, today, cc, want))
++            widened += bool(new and not today)
++            lowered += bool(today and 0 < new < today)
++            ended += bool(today and not new)
++            same += bool(today and new == today)
++        elif f[0] == "R":
++            rid, k, soc, tb, tc, mv, ask = map(int, f[1:])
++            nr += 1
++            if rid not in sess:
++                sess[rid] = CaseSession(tb, tc)
++            st = sess[rid].read(soc, tb, tc, mv)
++            if ask > st:
++                bad.append("session %d read %d (%d %%, battery %d, case %d): ask %d above the cap %d" % (rid, k, soc, tb, tc, ask, st))
++    for b in bad[:20]:
++        print("FAIL", b)
++    print("start cells %d: where today starts, %d the same, %d lower and %d refused by the case caps; %d new starts (16.0 .. 21.0 and "
++          "35.0 .. 44.0 C, under stock's curve)" % (n, same, lowered, ended, widened))
++    print("%s: %d start cells and %d session reads in %d sessions checked, %d failed" % ("FAIL" if bad else "PASS", n, nr, len(sess), len(bad)))
++    return 1 if bad else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+diff --git a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+index 2bf6ab9656d78..5a7758766a6c8 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
++++ b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+@@ -1,7 +1,8 @@
+ #!/usr/bin/env python3
+ """Deliberate breakages of copies of vooc_logic.h; test_logic.c (stage 2), test_stage3.c (3a), test_stage3b.c (3b) and test_stage4.c (4) must, between them, FAIL
+-against every one (proves they are not blind). A mutation is a list of (old, new) pairs; each old text must occur exactly once. The last
+-section breaks copies of iceland_supervooc.c, which check-construct.py must reject."""
++against every one (proves they are not blind). A mutation is a list of (old, new) pairs; each old text must occur exactly once. iceland:
++VMUTS break copies of iceland_vooctemp.h (stock's temperature caps), which test_vooctemp.c or the table test (check-vooctable.py) must
++catch. The last section breaks copies of iceland_supervooc.c, which check-construct.py must reject."""
+ import os
+ import importlib.util
+ from concurrent.futures import ThreadPoolExecutor
+@@ -12,7 +13,8 @@ import tempfile
+ 
+ HERE = os.path.dirname(os.path.abspath(__file__))
+ SRC = open(os.path.join(HERE, "..", "vooc_logic.h")).read()
+-TESTS = ["test_stage4.c", "test_stage3b.c", "test_logic.c", "test_stage3.c"]  # fastest first; a mutation needs one failing test
++# fastest first; a mutation needs one failing test. iceland: vooctable = test_vooctable.c through check-vooctable.py
++TESTS = ["test_vooctemp.c", "test_stage4.c", "test_stage3b.c", "test_logic.c", "test_stage3.c", "vooctable"]
+ 
+ 
+ def one(what, a, b):
+@@ -260,9 +262,12 @@ MUTS = [
+     define("thermal threshold 66.0 -> 66.1 C", "V4_HOT_DC", "660", "661"),
+     define("thermal level 60 -> 59", "V4_HOT_ASK", "60", "59"),
+     define("thermal level 60 -> 61", "V4_HOT_ASK", "60", "61"),
+-    one("thermal cap raises a lower ask", "if (tdie >= V4_HOT_DC && V4_HOT_ASK < s->ask)", "if (tdie >= V4_HOT_DC)"),
+-    one("the ask is not a running minimum (envelope)", "if (a < s->ask)\n\t\tvl4_set(s, a, V4R_ENV);", "if (a != s->ask)\n\t\tvl4_set(s, a, V4R_ENV);"),
+-    one("the ask is not a running minimum (envelope, up only)", "if (a < s->ask)\n\t\tvl4_set(s, a, V4R_ENV);", "if (a > s->ask)\n\t\tvl4_set(s, a, V4R_ENV);"),
++    one("thermal cap ignored", "\tif (tdie >= V4_HOT_DC)\n\t\tvl4_lower(s, V4_HOT_ASK, V4R_HOT);\n", ""),
++    one("thermal cap on a cooler die", "if (tdie >= V4_HOT_DC)\n\t\tvl4_lower", "if (tdie >= V4_HOT_DC - 100)\n\t\tvl4_lower"),
++    one("the running minimum can be raised", "\tif (a >= s->base)\n\t\treturn;\n", ""),
++    one("the ask is not a running minimum", "\tif (a < s->ask)\n\t\tvl4_set(s, a, why);", "\tif (a != s->ask)\n\t\tvl4_set(s, a, why);"),
++    one("the ask is not a running minimum (up only)", "\tif (a < s->ask)\n\t\tvl4_set(s, a, why);", "\tif (a > s->ask)\n\t\tvl4_set(s, a, why);"),
++    one("the envelope is ignored", "\tvl4_lower(s, vl4_env_ask(soc), V4R_ENV);\n", ""),
+     # stage 4: the taper and the ends
+     define("taper on 2 reads", "V4_TAPER_READS", "3", "2"),
+     define("taper on 4 reads", "V4_TAPER_READS", "3", "4"),
+@@ -309,8 +314,33 @@ MUTS = [
+     one("the total limit uses the newest ask, not the one in force", "u8 c = r->stage4 && r->lim4 < r->cap ? r->lim4 : r->cap;", "u8 c = r->stage4 && r->ask4 < r->cap ? r->ask4 : r->cap;"),
+     one("the total limit may exceed the cap", "u8 c = r->stage4 && r->lim4 < r->cap ? r->lim4 : r->cap;", "u8 c = r->stage4 ? r->lim4 : r->cap;"),
+     one("vl4_setup does not set the limit's ask", "\tr->lim4 = ask;\n", ""),
+-    one("init ignores the cap", "\ts->ask = cap < e ? cap : e;\n", "\ts->ask = e;\n"),
+-    one("init ignores the envelope", "\ts->ask = cap < e ? cap : e;\n", "\ts->ask = cap;\n"),
++    one("init ignores the cap", "s->base = vl4_min(vl4_min(cap, vl4_env_ask(soc)), bcap);", "s->base = vl4_min(vl4_env_ask(soc), bcap);"),
++    one("init ignores the envelope", "s->base = vl4_min(vl4_min(cap, vl4_env_ask(soc)), bcap);", "s->base = vl4_min(cap, bcap);"),
++    # iceland: stock's temperature caps in vl4 (iceland_vooctemp.h gives bcap / ccap)
++    one("init ignores the battery cap", "s->base = vl4_min(vl4_min(cap, vl4_env_ask(soc)), bcap);", "s->base = vl4_min(cap, vl4_env_ask(soc));"),
++    one("init ignores the case cap", "\ts->ask = vl4_min(s->base, ccap);\n", "\ts->ask = s->base;\n"),
++    one("init limit from the base", "\ts->lim = s->ask;\n\ts->since = 0xff;", "\ts->lim = s->base;\n\ts->since = 0xff;"),
++    define("temperature floor 20 -> 19", "V4_FLOOR", "20", "19"),
++    define("temperature floor 20 -> 21", "V4_FLOOR", "20", "21"),
++    one("a temperature cap below the floor does not end", "if (bcap < V4_FLOOR || ccap < V4_FLOOR)\n\t\treturn V4E_TEMP;", "if (0)\n\t\treturn V4E_TEMP;"),
++    one("a case cap below the floor does not end", "if (bcap < V4_FLOOR || ccap < V4_FLOOR)", "if (bcap < V4_FLOOR)"),
++    one("a battery cap below the floor does not end", "if (bcap < V4_FLOOR || ccap < V4_FLOOR)", "if (ccap < V4_FLOOR)"),
++    one("the temperature end before the voltage end", "\tif (mv > V4_END_MV)\n\t\treturn V4E_VOLT;\n\tif (soc >= V4_END_SOC)\n\t\treturn V4E_SOC;\n\tif (bcap < V4_FLOOR || ccap < V4_FLOOR)\n\t\treturn V4E_TEMP;\n",
++        "\tif (bcap < V4_FLOOR || ccap < V4_FLOOR)\n\t\treturn V4E_TEMP;\n\tif (mv > V4_END_MV)\n\t\treturn V4E_VOLT;\n\tif (soc >= V4_END_SOC)\n\t\treturn V4E_SOC;\n"),
++    one("the battery cap is ignored", "\tvl4_lower(s, bcap, V4R_BATT);\n", ""),
++    one("the battery cap logged as the envelope", "vl4_lower(s, bcap, V4R_BATT);", "vl4_lower(s, bcap, V4R_ENV);"),
++    one("the case cap is ignored", "\ta = vl4_min(s->base, ccap);", "\ta = s->base;"),
++    one("the case cap logged as the envelope", "vl4_set(s, a, V4R_CASE);", "vl4_set(s, a, V4R_ENV);"),
++    one("the case cap lowers the running minimum", "\tif (a < s->ask)\n\t\tvl4_set(s, a, V4R_CASE);", "\tif (a < s->ask) {\n\t\ts->base = a;\n\t\tvl4_set(s, a, V4R_CASE);\n\t}"),
++    one("no release of a case cap", "if (a > s->ask && soc <= V4_RAISE_SOC) {", "if (0) {"),
++    one("the release ignores the SoC", "if (a > s->ask && soc <= V4_RAISE_SOC) {", "if (a > s->ask) {"),
++    define("release up to 74 %", "V4_RAISE_SOC", "75", "74"),
++    define("release up to 76 %", "V4_RAISE_SOC", "75", "76"),
++    one("release before the settle", "\tif (s->since < V4_SETTLE_READS) {\n\t\ts->n_hi = 0;\n\t\treturn 0;\n\t}\n\tif (a > s->ask",
++        "\tif (s->since < V4_SETTLE_READS && a <= s->ask) {\n\t\ts->n_hi = 0;\n\t\treturn 0;\n\t}\n\tif (a > s->ask"),
++    one("the release keeps the old limit", "\t\tvl4_set(s, a, V4R_REL);\n\t\ts->lim = a;\n", "\t\tvl4_set(s, a, V4R_REL);\n"),
++    one("the release logged as the case cap", "vl4_set(s, a, V4R_REL);", "vl4_set(s, a, V4R_CASE);"),
++    one("the taper does not lower the running minimum", "\t\t\ts->base = a;\n\t\t\tvl4_set(s, a, V4R_TAPER);", "\t\t\tvl4_set(s, a, V4R_TAPER);"),
+     # stage 4 in the shared logic
+     one("no change code", "\t\tif (r->sent && r->want != r->sent && r->chg) {", "\t\tif (0) {"),
+     one("change code before the first ask", "if (r->sent && r->want != r->sent && r->chg)", "if (r->want != r->sent && r->chg)"),
+@@ -389,27 +419,122 @@ NTH.update({m: 1 for m, _ in MUTS if m.startswith("secondary") and m in (
+     "secondary image 0x0d not judged", "secondary image 0x10 not judged", "secondary image 0x02 mask", "secondary hw row dropped",
+     "secondary hw row wrong", "secondary ladder: watchdog row written unconfirmed", "secondary enable without a fresh primary ADC")})
+ 
+-def run_one(i, what, edits):
+-    src = SRC
++# iceland: stock's temperature caps, iceland_vooctemp.h; test_vooctemp.c and the table test (check-vooctable.py) must catch each
++VSRC = open(os.path.join(HERE, "..", "iceland_vooctemp.h")).read()
++BANDS = "{ 20, 35, 55, 75, 85, 90 }"
++TOPS = "{ 50, 120, 160, 210, 350, 440, 510 }"
++CD_ON = "{ 310, 330, 350, 370, 390, 400, 410, 430, 450, 490, 510 }"
++CD_OFF = "{ 290, 310, 330, 350, 370, 390, 400, 410, 430, 470, 490 }"
++CD_ASK = "{ 50, 40, 37, 35, 32, 30, 25, 22, 20, 17, 12 }"
++
++
++def vdefine(what, name, old, new):
++    m = re.search(r"#define %s\s+%s(?=\s|$)" % (re.escape(name), re.escape(old)), VSRC, re.M)
++    assert m, (what, name, old)
++    return (what, [(m.group(0), m.group(0)[:-len(old)] + new)])
++
++
++def vlist(what, text, k, new):
++    """element k of a literal list replaced"""
++    v = text.strip("{} ").split(", ")
++    v[k] = new
++    return (what, [(text, "{ " + ", ".join(v) + " }")])
++
++
++VMUTS = [
++    vlist("band 0 .. 20 -> 21", BANDS, 0, "21"), vlist("band 0 .. 20 -> 19", BANDS, 0, "19"), vlist("band .. 35 -> 36", BANDS, 1, "36"),
++    vlist("band .. 55 -> 54", BANDS, 2, "54"), vlist("band .. 75 -> 76", BANDS, 3, "76"), vlist("band .. 85 -> 84", BANDS, 4, "84"),
++    vlist("band .. 90 -> 91", BANDS, 5, "91"),
++    vlist("little cold to 5.1 C", TOPS, 0, "51"), vlist("cool to 11.9 C", TOPS, 1, "119"), vlist("little cool to 16.1 C", TOPS, 2, "161"),
++    vlist("little cool high to 20.9 C", TOPS, 3, "209"), vlist("normal low to 35.1 C", TOPS, 4, "351"), vlist("normal high to 43.9 C", TOPS, 5, "439"),
++    vlist("warm to 51.1 C", TOPS, 6, "511"),
++    ("band bound exclusive", [("if (soc <= ivt_band_soc[i])", "if (soc < ivt_band_soc[i])")]),
++    ("region bound inclusive", [("if (t < ivt_region_top[i])", "if (t <= ivt_region_top[i])")]),
++    ("fast charge below 0.0 C", [("\tif (t < 0)\n\t\treturn -1;\n", "\tif (t < -10)\n\t\treturn -1;\n")]),
++    ("the row taken past its voltage", [("if (mv <= ivt_rows[band][r][i].mv)", "if (mv < ivt_rows[band][r][i].mv)")]),
++    ("the last row used above its voltage", [("\t\t\treturn ivt_rows[band][r][i].ask;\n\treturn 0;", "\t\t\treturn ivt_rows[band][r][i].ask;\n\treturn i ? ivt_rows[band][r][i - 1].ask : 0;")]),
++    ("row 36 .. 55 % little cold 2.0 -> 2.1 A", [("{ { 4500, 20 }, { 4500, 15 }, { 4510, 10 } },", "{ { 4500, 21 }, { 4500, 15 }, { 4510, 10 } },")]),
++    ("row 56 .. 75 % normal high 3.5 -> 3.6 A", [("{ { 4540, 35 }, { 4550, 32 }", "{ { 4540, 36 }, { 4550, 32 }")]),
++    ("row 0 .. 20 % cold step at 4151 mV", [("DT80 38-125 */\n\t\t{ { 4150, 62 }, { 4150, 60 }, { 4150, 55 }, { 4150, 50 }, { 4150, 45 }, { 4500, 42 }",
++                                             "DT80 38-125 */\n\t\t{ { 4151, 62 }, { 4151, 60 }, { 4151, 55 }, { 4151, 50 }, { 4151, 45 }, { 4500, 42 }")]),
++    ("row 0 .. 20 % warm 3.3 -> 3.4 A", [("{ { 4120, 33 }, { 4120, 30 }, { 4120, 25 }, { 4120, 20 }, { 4120, 15 }, { 4130, 10 } },\n\t},\n\t{\t/* strategy_soc_0_to_50_mid", "{ { 4120, 34 }, { 4120, 30 }, { 4120, 25 }, { 4120, 20 }, { 4120, 15 }, { 4130, 10 } },\n\t},\n\t{\t/* strategy_soc_0_to_50_mid")]),
++    vdefine("shell rule from 31.9 C", "IVT_SHELL_MIN", "320", "319"), vdefine("shell rule from 32.1 C", "IVT_SHELL_MIN", "320", "321"),
++    vdefine("shell rule to 14.9 C apart", "IVT_SHELL_DIFF", "150", "149"), vdefine("shell rule to 15.1 C apart", "IVT_SHELL_DIFF", "150", "151"),
++    ("shell rule one-sided", [(" && -d < IVT_SHELL_DIFF", "")]),
++    ("shell rule removed", [("\t\tc = ivt_min(c, ivt_curve(band, t_case, mv));\n", "")]),
++    ("shell rule replaces the battery's cap", [("c = ivt_min(c, ivt_curve(band, t_case, mv));", "c = ivt_curve(band, t_case, mv);")]),
++    # the owner's rule (8 Dec 2026): the battery curve only for a session that starts outside 21.0 .. 35.0 C
++    vdefine("today's window from 20.9 C", "IVT_TODAY_T_MIN", "210", "209"), vdefine("today's window from 21.1 C", "IVT_TODAY_T_MIN", "210", "211"),
++    vdefine("today's window to 34.9 C", "IVT_TODAY_T_MAX", "350", "349"), vdefine("today's window to 35.1 C", "IVT_TODAY_T_MAX", "350", "351"),
++    ("the battery curve in today's window too", [("\tv->curve = ivt_curve_on(t_bat);\n", "")]),
++    ("the battery curve never", [("v->bcap = v->curve ? ivt_bat_cap(v->band, t_bat, t_case, mv) : IVT_NO_CAP;", "v->bcap = IVT_NO_CAP;")]),
++    ("the battery curve by the live temperature", [("v->bcap = v->curve ? ", "v->bcap = ivt_curve_on(t_bat) ? ")]),
++    ("the battery curve only below the window", [("return t_bat0 < IVT_TODAY_T_MIN || t_bat0 > IVT_TODAY_T_MAX;", "return t_bat0 < IVT_TODAY_T_MIN;")]),
++    ("the battery curve only above the window", [("return t_bat0 < IVT_TODAY_T_MIN || t_bat0 > IVT_TODAY_T_MAX;", "return t_bat0 > IVT_TODAY_T_MAX;")]),
++    ("the test battery temperature ignored", [("\t\tv->bcap = ivt_min(v->bcap, ivt_curve(v->band, t_fake, mv));\n", "")]),
++    ("the test battery temperature can raise", [("v->bcap = ivt_min(v->bcap, ivt_curve(v->band, t_fake, mv));", "v->bcap = ivt_curve(v->band, t_fake, mv);")]),
++    vlist("cool-down 1 at 30.9 C", CD_ON, 0, "309"), vlist("cool-down 1 at 31.1 C", CD_ON, 0, "311"), vlist("cool-down 6 at 40.1 C", CD_ON, 5, "401"),
++    vlist("cool-down 11 at 50.9 C", CD_ON, 10, "509"), vlist("cool-down 1 clears at 29.1 C", CD_OFF, 0, "291"),
++    vlist("cool-down 4 clears at 34.9 C", CD_OFF, 3, "349"), vlist("cool-down 10 clears at 47.1 C", CD_OFF, 9, "471"),
++    vlist("cool-down 1: 5.1 A", CD_ASK, 0, "51"), vlist("cool-down 5: 3.3 A", CD_ASK, 4, "33"), vlist("cool-down 8: 2.3 A", CD_ASK, 7, "23"),
++    vlist("cool-down 9: 2.1 A", CD_ASK, 8, "21"), vlist("cool-down 11: 2.0 A", CD_ASK, 10, "20"),
++    ("cgcl 1 at 40.0 C", [("{ 401, 411, 421, 431 }", "{ 400, 411, 421, 431 }")]), ("cgcl 4 at 43.2 C", [("{ 401, 411, 421, 431 }", "{ 401, 411, 421, 432 }")]),
++    ("cgcl 1 clears at 39.1 C", [("{ 390, 400, 410, 420 }", "{ 391, 400, 410, 420 }")]), ("cgcl 3 clears at 40.9 C", [("{ 390, 400, 410, 420 }", "{ 390, 400, 409, 420 }")]),
++    ("cgcl 1: 3.6 A", [("{ 35, 25, 20, 15 }", "{ 36, 25, 20, 15 }")]), ("cgcl 4: 1.6 A", [("{ 35, 25, 20, 15 }", "{ 35, 25, 20, 16 }")]),
++    ("level up above the trigger only", [("while (lvl < n && t >= on[lvl])", "while (lvl < n && t > on[lvl])")]),
++    ("level down below the clear only", [("while (lvl > 0 && t <= off[lvl - 1])", "while (lvl > 0 && t < off[lvl - 1])")]),
++    ("level down at the trigger", [("while (lvl > 0 && t <= off[lvl - 1])", "while (lvl > 0 && t < on[lvl - 1])")]),
++    ("one level per read", [("\twhile (lvl < n && t >= on[lvl])\n\t\tlvl++;", "\tif (lvl < n && t >= on[lvl])\n\t\tlvl++;")]),
++    ("cool-down ignored", [("\tc = v->lvl_cd ? ivt_cd_ask[v->lvl_cd - 1] : IVT_NO_CAP;", "\tc = IVT_NO_CAP;")]),
++    ("cgcl ignored", [("\tif (v->lvl_cg)\n\t\tc = ivt_min(c, ivt_cg_ask[v->lvl_cg - 1]);\n", "")]),
++    ("cgcl from the case only", [("hot = v->t_case > t_bat ? v->t_case : t_bat;", "hot = v->t_case;")]),
++    ("cgcl released by the battery while the case is missing", [("hot = v->t_case > t_bat ? v->t_case : t_bat;", "hot = t_case > t_bat ? t_case : t_bat;")]),
++    vdefine("missing case ends after 2 reads", "IVT_NONE_READS", "3", "2"), vdefine("missing case ends after 4 reads", "IVT_NONE_READS", "3", "4"),
++    ("a missing case never ends", [("\t\tif (++v->n_none >= IVT_NONE_READS)\n\t\t\treturn IVT_E_NOCASE;\n", "\t\t++v->n_none;\n")]),
++    ("a reading does not reset the missing count", [("\t\tv->n_none = 0;\n\t\tv->t_case = t_case;", "\t\tv->t_case = t_case;")]),
++    # no "gate floor 19": no cap of stock's tables is 1.9 A, so that copy is the same program (vl4's V4_FLOOR 19 is tested directly)
++    vdefine("gate floor 21", "IVT_FLOOR", "20", "21"),
++    ("gate ignores the battery cap", [("\tif (v->bcap < IVT_FLOOR)\n", "\tif (0)\n")]),
++    ("gate ignores the case cap", [("\tif (v->ccap < IVT_FLOOR)\n", "\tif (0)\n")]),
++    ("gate above 90 %", [("\tif (v->band < 0)\n\t\treturn", "\tif (0)\n\t\treturn")]),
++    ("gate without a case temperature", [("\tif (t_case == IVT_NO_T)\n\t\treturn \"no case", "\tif (0)\n\t\treturn \"no case")]),
++]
++
++
++def compile_run(t, tf):
++    exe = os.path.join(t, "t_" + tf.replace(".", "_"))
++    src = "test_vooctable.c" if tf == "vooctable" else tf
++    c = subprocess.run(["cc", "-Wall", "-Wextra", "-O1", "-I" + t, "-I" + HERE, os.path.join(HERE, src), "-o", exe], capture_output=True, text=True)
++    if c.returncode:
++        return None, c.stderr[:400]
++    cmd = [sys.executable, os.path.join(HERE, "check-vooctable.py"), exe] if tf == "vooctable" else [exe]
++    try:
++        r = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
++        return r.returncode, r.stdout
++    except subprocess.TimeoutExpired:
++        return 1, "FAIL timeout"
++
++
++def run_one(i, what, edits, vt=False):
++    src, vsrc = SRC, VSRC
+     for a, b in edits:
++        if vt:
++            assert vsrc.count(a) == 1, (what, vsrc.count(a), a)
++            vsrc = vsrc.replace(a, b)
++            continue
+         k = NTH.get(what)
+         assert src.count(a) == (1 if k is None else 2), (what, src.count(a), a)
+         j = src.index(a)
+         if k:
+             j = src.index(a, j + 1)
+         src = src[:j] + b + src[j + len(a):]
+-    for tf in TESTS:
++    for tf in (["test_vooctemp.c", "vooctable"] if vt else TESTS):
+         with tempfile.TemporaryDirectory() as t:
+             open(os.path.join(t, "vooc_logic.h"), "w").write(src)
+-            exe = os.path.join(t, "t")
+-            c = subprocess.run(["cc", "-Wall", "-Wextra", "-O1", "-I" + t, "-I" + HERE, os.path.join(HERE, tf), "-o", exe], capture_output=True, text=True)
+-            if c.returncode:
+-                return "mutation %d (%s) does not compile with %s:\n%s" % (i, what, tf, c.stderr[:400]), 2
+-            try:
+-                r = subprocess.run([exe], capture_output=True, text=True, timeout=120)
+-                rc, out = r.returncode, r.stdout
+-            except subprocess.TimeoutExpired:
+-                rc, out = 1, "FAIL timeout"
++            open(os.path.join(t, "iceland_vooctemp.h"), "w").write(vsrc)
++            rc, out = compile_run(t, tf)
++        if rc is None:
++            return "mutation %d (%s) does not compile with %s:\n%s" % (i, what, tf, out), 2
+         if rc != 0:
+             fails = [l for l in out.splitlines() if l.startswith("FAIL")]
+             return "mutation %d (%s): caught by %s, %d failing checks, first: %s" % (i, what, tf, len(fails), fails[0][:90] if fails else out.strip()[:90]), 0
+@@ -417,8 +542,9 @@ def run_one(i, what, edits):
+ 
+ 
+ bad = 0
++JOBS = [(i, w, e, False) for i, (w, e) in enumerate(MUTS, 1)] + [(len(MUTS) + i, w, e, True) for i, (w, e) in enumerate(VMUTS, 1)]
+ with ThreadPoolExecutor(max_workers=os.cpu_count() - 2) as ex:
+-    for msg, st in ex.map(lambda x: run_one(x[0], *x[1]), enumerate(MUTS, 1)):
++    for msg, st in ex.map(lambda x: run_one(*x), JOBS):
+         print(msg, flush=True)
+         if st == 2:
+             sys.exit(2)
+@@ -493,6 +619,18 @@ CMUTS = [
+     ("stage 4: hold_s default not resolved", "\tif (hold_s == UNSET_U)\n\t\thold_s = vl4_default(stage, V4D_HOLD);\n", ""),
+     ("stage 4: soc_min default not resolved", "\tif (soc_min == UNSET_U)\n\t\tsoc_min = vl4_default(stage, V4D_SOC_MIN);\n", ""),
+     ("stage 4: auto without stage 4 is not refused", "\tif (!bad)\n\t\tbad = vl4_auto_params(stage, auto_start);\n", ""),
++    # iceland: stock's temperature caps
++    ("stage 4: the caps are not passed", "vl4_read_t(&S.v4, S.bat_soc, S.bat_mv, tdie, S.vt.bcap, S.vt.ccap)", "vl4_read_t(&S.v4, S.bat_soc, S.bat_mv, tdie, V4_NO_CAP, V4_NO_CAP)"),
++    ("stage 4: the session starts without the caps", "vl4_init_t(&S.v4, cap_100ma, S.bat_soc, S.vt.bcap, S.vt.ccap)", "vl4_init_t(&S.v4, cap_100ma, S.bat_soc, V4_NO_CAP, V4_NO_CAP)"),
++    ("stage 4: a missing case temperature does not end", "\t\tset_end(\"no case temperature reading (horae-shell / shell-thermal) on 3 reads\");\n\t\treturn -ENODATA;",
++     "\t\tset_end(\"no case temperature reading (horae-shell / shell-thermal) on 3 reads\");"),
++    ("stage 4: the start ignores the caps", "why = ivt_gate(&S.vt, S.bat_soc, S.bat_t, tc, S.bat_mv, fake_bat_used());", "why = 0;"),
++    ("stage 4: one case zone only", '"horae-shell", "shell-thermal"', '"horae-shell"'),
++    ("stage 4: the case temperature in whole C", "best = max(best, mc / 100);", "best = max(best, mc / 1000);"),
++    ("stage 4: the test case temperature can lower the reading", "return f ? max(t, f) : t;", "return f ? f : t;"),
++    ("stage 4: a test case temperature without a real one", "\tif (t == IVT_NO_T)\n\t\treturn t;\n", ""),
++    ("stage 4: the test battery temperature 0 is not off", "return f ? f : IVT_NO_T;", "return f;"),
++    ("stage 4: the driver writes a test temperature", "\tint tc = case_temp_used();\n\tu8 old", "\tint tc = case_temp_used();\n\tM.fake_case_t = 0;\n\tu8 old"),
+     ("the end reason does not reach the kernel log", "\tpr_info(\"end: %s\\n\", S.why ?: \"none\");\n", ""),
+     ("a failed D+/D- restore does not reach the kernel log", "(S.sw_wr && !S.mux_ok) || ", ""),
+ ]
+@@ -505,7 +643,8 @@ for i, (what, a, b) in enumerate(CMUTS, 1):
+     else:
+         cbad += 1
+         print("C mutation %d (%s): construction rules still PASS  <-- blind" % (i, what))
+-total = len(MUTS) + len(CMUTS)
++total = len(MUTS) + len(VMUTS) + len(CMUTS)
+ bad += cbad
+-print("all %d mutations caught (%d in vooc_logic.h, %d in iceland_supervooc.c)" % (total, len(MUTS), len(CMUTS)) if not bad else "%d of %d mutations NOT caught" % (bad, total))
++print("all %d mutations caught (%d in vooc_logic.h, %d in iceland_vooctemp.h, %d in iceland_supervooc.c)" % (total, len(MUTS), len(VMUTS), len(CMUTS)) if not bad else
++      "%d of %d mutations NOT caught" % (bad, total))
+ sys.exit(1 if bad else 0)
+diff --git a/drivers/power/supply/iceland-supervooc/tests/stock_80w_strategy.dtsi b/drivers/power/supply/iceland-supervooc/tests/stock_80w_strategy.dtsi
+new file mode 100644
+index 0000000000000..1aabe2ad6ccc4
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/stock_80w_strategy.dtsi
+@@ -0,0 +1,343 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Excerpt, verbatim, for check-vooctable.py (the independent reading of stock's tables): OnePlusOSS
++ * android_kernel_modules_and_devicetree_oneplus_sm8850 07ca84e (OPD2514 16.0.6.103),
++ * kernel_platform/qcom/opensource/devicetree/oplus/oplus_chg/iceland_ivy/oplus-chg-iceland-80w.dtsi
++ * lines 5-11 (general_strategy_data, cgcl) and 37-362 (svooc_charge_strategy). Rows: <VBAT mV, ask x 100 mA, exit, 0, 0>.
++ * Not compiled into anything.
++ */
++/* lines 5-11 */
++	oplus,general_strategy_name = "cgcl";
++	oplus,general_strategy_data = < OPLUS_STRATEGY_USE_SHELL_TEMP
++					0   400 CP_CURR_LIMIT_7BIT_15_0A 1 0
++					390 410 CP_CURR_LIMIT_7BIT_7_0A 2 0
++					400 420 CP_CURR_LIMIT_7BIT_5_0A 3 1
++					410 430 CP_CURR_LIMIT_7BIT_4_0A 4 2
++					420 440 CP_CURR_LIMIT_7BIT_3_0A 4 3 >;
++/* lines 37-362 */
++	svooc_charge_strategy {
++		strategy_soc_0_to_50 { /* 0 ~ 20 */
++			/* 0c ~ 5c */
++			strategy_temp_little_cold =	<4150 62 0 0 0
++							 4150 60 0 0 0
++							 4150 55 0 0 0
++							 4150 50 0 0 0
++							 4150 45 0 0 0
++							 4500 42 0 0 0
++							 4500 40 0 0 0
++							 4500 35 0 0 0
++							 4500 30 0 0 0
++							 4500 25 0 0 0
++							 4500 20 0 0 0
++							 4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 5c ~ 12c */
++			strategy_temp_cool =		<4150 62 0 0 0
++							 4150 60 0 0 0
++							 4150 55 0 0 0
++							 4150 50 0 0 0
++							 4150 45 0 0 0
++							 4500 42 0 0 0
++							 4500 40 0 0 0
++							 4500 35 0 0 0
++							 4500 30 0 0 0
++							 4500 25 0 0 0
++							 4500 20 0 0 0
++							 4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 12c ~ 16c */
++			strategy_temp_little_cool =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4540 15 0 0 0
++							 4550 11 1 0 0>;
++			/* 16c ~ 21c */
++			strategy_temp_little_cool_high = <4480 73 0 0 0
++							  4480 60 0 0 0
++							  4480 50 0 0 0
++							  4540 49 0 0 0
++							  4540 45 0 0 0
++							  4540 40 0 0 0
++							  4540 35 0 0 0
++							  4540 30 0 0 0
++							  4540 25 0 0 0
++							  4540 20 0 0 0
++							  4550 18 1 0 0>;
++			/* 21c ~ 35c */
++			strategy_temp_normal_low =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4550 18 1 0 0>;
++			/* 35c ~ 44c */
++			strategy_temp_normal_high =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4550 32 0 0 0
++							 4539 30 0 0 0
++							 4523 25 0 0 0
++							 4507 20 0 0 0
++							 4491 15 0 0 0
++							 4475 10 1 0 0>;
++			/* 44c ~ 51c */
++			strategy_temp_warm =		<4120 33 0 0 0
++							 4120 30 0 0 0
++							 4120 25 0 0 0
++							 4120 20 0 0 0
++							 4120 15 0 0 0
++							 4130 10 1 0 0>;
++		};
++		strategy_soc_0_to_50_mid { /* 21 ~ 35 */
++			/* 0c ~ 5c */
++			strategy_temp_little_cold =	<4150 62 0 0 0
++							 4150 60 0 0 0
++							 4150 55 0 0 0
++							 4150 50 0 0 0
++							 4150 45 0 0 0
++							 4500 42 0 0 0
++							 4500 40 0 0 0
++							 4500 35 0 0 0
++							 4500 30 0 0 0
++							 4500 25 0 0 0
++							 4500 20 0 0 0
++							 4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 5c ~ 12c */
++			strategy_temp_cool =		<4150 62 0 0 0
++							 4150 60 0 0 0
++							 4150 55 0 0 0
++							 4150 50 0 0 0
++							 4150 45 0 0 0
++							 4500 42 0 0 0
++							 4500 40 0 0 0
++							 4500 35 0 0 0
++							 4500 30 0 0 0
++							 4500 25 0 0 0
++							 4500 20 0 0 0
++							 4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 12c ~ 16c */
++			strategy_temp_little_cool =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4540 15 0 0 0
++							 4550 11 1 0 0>;
++			/* 16c ~ 21c */
++			strategy_temp_little_cool_high = <4480 73 0 0 0
++							  4480 60 0 0 0
++							  4480 50 0 0 0
++							  4540 49 0 0 0
++							  4540 45 0 0 0
++							  4540 40 0 0 0
++							  4540 35 0 0 0
++							  4540 30 0 0 0
++							  4540 25 0 0 0
++							  4540 20 0 0 0
++							  4550 18 1 0 0>;
++			/* 21c ~ 35c */
++			strategy_temp_normal_low =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4550 18 1 0 0>;
++			/* 35c ~ 44c */
++			strategy_temp_normal_high =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4550 32 0 0 0
++							 4539 30 0 0 0
++							 4523 25 0 0 0
++							 4507 20 0 0 0
++							 4491 15 0 0 0
++							 4475 10 1 0 0>;
++			/* 44c ~ 51c */
++			strategy_temp_warm =		<4120 33 0 0 0
++							 4120 30 0 0 0
++							 4120 25 0 0 0
++							 4120 20 0 0 0
++							 4120 15 0 0 0
++							 4130 10 1 0 0>;
++		};
++
++		strategy_soc_0_to_50_high { /* 36 ~ 55 */
++			/* 0c ~ 5c */
++			strategy_temp_little_cold =	<4500 20 0 0 0
++							 4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 5c ~ 12c */
++			strategy_temp_cool =		<4500 25 0 0 0
++							 4500 20 0 0 0
++							 4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 12c ~ 16c */
++			strategy_temp_little_cool =	<4540 40 0 0 0
++							 4540 35 0 0 0
++							 4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4540 15 0 0 0
++							 4550 11 1 0 0>;
++			/* 16c ~ 21c */
++			strategy_temp_little_cool_high = <4540 40 0 0 0
++							  4540 35 0 0 0
++							  4540 30 0 0 0
++							  4540 25 0 0 0
++							  4540 20 0 0 0
++							  4550 18 1 0 0>;
++			/* 21c ~ 35c */
++			strategy_temp_normal_low =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4550 18 1 0 0>;
++			/* 35c ~ 44c */
++			strategy_temp_normal_high =	<4480 73 0 0 0
++							 4480 60 0 0 0
++							 4480 50 0 0 0
++							 4540 49 0 0 0
++							 4540 45 0 0 0
++							 4540 40 0 0 0
++							 4540 35 0 0 0
++							 4550 32 0 0 0
++							 4539 30 0 0 0
++							 4523 25 0 0 0
++							 4507 20 0 0 0
++							 4491 15 0 0 0
++							 4475 10 1 0 0>;
++			/* 44c ~ 51c */
++			strategy_temp_warm =		<4120 33 0 0 0
++							 4120 30 0 0 0
++							 4120 25 0 0 0
++							 4120 20 0 0 0
++							 4120 15 0 0 0
++							 4130 10 1 0 0>;
++		};
++
++		strategy_soc_50_to_75 { /* 56 ~ 75 */
++			/* 0c ~ 5c */
++			strategy_temp_little_cold =	<4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 5c ~ 12c */
++			strategy_temp_cool =		<4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 12c ~ 16c */
++			strategy_temp_little_cool =	<4540 25 0 0 0
++							 4540 20 0 0 0
++							 4540 15 0 0 0
++							 4550 11 1 0 0>;
++			/* 16c ~ 21c */
++			strategy_temp_little_cool_high = <4540 30 0 0 0
++							  4540 25 0 0 0
++							  4540 20 0 0 0
++							  4550 18 1 0 0>;
++			/* 21c ~ 35c */
++			strategy_temp_normal_low =	<4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4550 18 1 0 0>;
++			/* 35c ~ 44c */
++			strategy_temp_normal_high =	<4540 35 0 0 0
++							 4550 32 0 0 0
++							 4539 30 0 0 0
++							 4523 25 0 0 0
++							 4507 20 0 0 0
++							 4491 15 0 0 0
++							 4475 10 1 0 0>;
++			/* 44c ~ 51c */
++			strategy_temp_warm =		<4130 10 1 0 0>;
++		};
++
++		strategy_soc_75_to_85 { /* 76 ~ 85 */
++			/* 0c ~ 5c */
++			strategy_temp_little_cold =	<4510 10 1 0 0>;
++			/* 5c ~ 12c */
++			strategy_temp_cool =		<4500 15 0 0 0
++							 4510 10 1 0 0>;
++			/* 12c ~ 16c */
++			strategy_temp_little_cool =	<4540 20 0 0 0
++							 4540 15 0 0 0
++							 4550 11 1 0 0>;
++			/* 16c ~ 21c */
++			strategy_temp_little_cool_high = <4540 25 0 0 0
++							  4540 20 0 0 0
++							  4550 18 1 0 0>;
++			/* 21c ~ 35c */
++			strategy_temp_normal_low =	<4540 30 0 0 0
++							 4540 25 0 0 0
++							 4540 20 0 0 0
++							 4550 18 1 0 0>;
++			/* 35c ~ 44c */
++			strategy_temp_normal_high =	<4550 32 0 0 0
++							 4539 30 0 0 0
++							 4523 25 0 0 0
++							 4507 20 0 0 0
++							 4491 15 0 0 0
++							 4475 10 1 0 0>;
++			/* 44c ~ 51c */
++			strategy_temp_warm =		<4130 10 1 0 0>;
++		};
++
++		strategy_soc_85_to_90 { /* 86 ~ 90 */
++			/* 0c ~ 5c */
++			strategy_temp_little_cold =	<4510 10 1 0 0>;
++			/* 5c ~ 12c */
++			strategy_temp_cool =		<4510 10 1 0 0>;
++			/* 12c ~ 16c */
++			strategy_temp_little_cool =	<4540 15 0 0 0
++							 4550 11 1 0 0>;
++			/* 16c ~ 21c */
++			strategy_temp_little_cool_high = <4540 20 0 0 0
++							  4550 18 1 0 0>;
++			/* 21c ~ 35c */
++			strategy_temp_normal_low =	<4540 20 0 0 0
++							 4550 18 1 0 0>;
++			/* 35c ~ 44c */
++			strategy_temp_normal_high =	<4550 32 0 0 0
++							 4539 30 0 0 0
++							 4523 25 0 0 0
++							 4507 20 0 0 0
++							 4491 15 0 0 0
++							 4475 10 1 0 0>;
++			/* 44c ~ 51c */
++			strategy_temp_warm =		<4130 10 1 0 0>;
++		};
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_vooctable.c b/drivers/power/supply/iceland-supervooc/tests/test_vooctable.c
+new file mode 100644
+index 0000000000000..e380568b200de
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/test_vooctable.c
+@@ -0,0 +1,105 @@
++/*
++ * The emitter of check-vooctable.py: the ask the driver's stage 4 logic gives, as text, for check-vooctable.py to hold against its own
++ * reading of stock's tables (tests/stock_80w_strategy.dtsi, charger_cool_down.conf). cc -I.. test_vooctable.c -o test_vooctable
++ *
++ *   G soc t_bat t_case mv new today	the start: the gates and the first read with this patch (new) and without its caps and window (today);
++ *					0 = no session
++ *   R ramp read soc t_bat t_case mv ask	a session read by read while the case temperature moves; 0 = ended
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <vooc_logic.h>
++#include <iceland_vooctemp.h>
++
++#define TODAY_T_MIN	210	/* the stage 4 start window before this series (vl4_default) */
++#define TODAY_T_MAX	350
++
++static int gate_ok(int soc, int t, int mv, int t_min, int t_max)
++{
++	struct vl3_g g = { soc, t, mv, 30, vl4_default(4, V4D_SOC_MIN), vl4_default(4, V4D_SOC_MAX), t_min, t_max, 60, 73, 1 };
++
++	return !vl3_gate(&g);
++}
++
++static int ask_new(int soc, int tb, int tc, int mv)
++{
++	struct ivt v;
++	struct vl4 s;
++
++	if (!gate_ok(soc, tb, mv, vl4_default(4, V4D_T_MIN), vl4_default(4, V4D_T_MAX)) || ivt_gate(&v, soc, tb, tc, mv, IVT_NO_T))
++		return 0;
++	vl4_init_t(&s, 73, soc, v.bcap, v.ccap);
++	if (ivt_read(&v, tb, tc, mv, IVT_NO_T) || vl4_read_t(&s, soc, mv, 0, v.bcap, v.ccap))
++		return 0;
++	return s.ask;
++}
++
++static int ask_today(int soc, int tb, int mv)
++{
++	struct vl4 s;
++
++	if (!gate_ok(soc, tb, mv, TODAY_T_MIN, TODAY_T_MAX))
++		return 0;
++	vl4_init(&s, 73, soc);
++	if (vl4_read(&s, soc, mv, 0))
++		return 0;
++	return s.ask;
++}
++
++static void grid(void)
++{
++	static const int socs[] = { 0, 10, 20, 21, 30, 35, 36, 40, 45, 54, 55, 56, 65, 75, 76, 80 };
++	static const int mvs[] = { 3500, 3800, 4100, 4150, 4151, 4300, 4449, 4450, 4480 };
++	unsigned int a, c;
++	int tb, tc;
++
++	for (a = 0; a < sizeof(socs) / sizeof(socs[0]); a++)
++		for (tb = -50; tb <= 550; tb += 5)
++			for (tc = 250; tc <= 550; tc += 5)
++				for (c = 0; c < sizeof(mvs) / sizeof(mvs[0]); c++)
++					printf("G %d %d %d %d %d %d\n", socs[a], tb, tc, mvs[c], ask_new(socs[a], tb, tc, mvs[c]), ask_today(socs[a], tb, mvs[c]));
++}
++
++/* one session: the case temperature follows the path, one read per step */
++static void ramp(int id, int soc, int tb, const int *path, int n)
++{
++	struct ivt v;
++	struct vl4 s;
++	int i, tc, k = 0, end = 0;
++
++	tc = path[0];
++	if (ivt_gate(&v, soc, tb, tc, 4000, IVT_NO_T))
++		end = 1;
++	else
++		vl4_init_t(&s, 73, soc, v.bcap, v.ccap);
++	for (i = 0; i + 1 < n; i++) {
++		int step = path[i + 1] > path[i] ? 1 : -1;
++
++		for (tc = path[i]; tc != path[i + 1]; tc += step, k++) {
++			if (!end && (ivt_read(&v, tb, tc, 4000, IVT_NO_T) || vl4_read_t(&s, soc, 4000, 0, v.bcap, v.ccap)))
++				end = 1;
++			printf("R %d %d %d %d %d %d %d\n", id, k, soc, tb, tc, 4000, end ? 0 : s.ask);
++		}
++	}
++}
++
++int main(void)
++{
++	static const int p1[] = { 300, 430, 280, 430, 280 };	/* up to 43.0 C and back, twice */
++	static const int p2[] = { 300, 520 };			/* on past the 2.0 A floor */
++	static const int p3[] = { 300, 405, 395, 405, 395, 300 };	/* around the 40 C levels */
++	static const int soc[] = { 30, 45, 65, 75, 80 };
++	static const int tb[] = { 180, 250, 330, 380, 420 };
++	unsigned int a, b;
++	int id = 0;
++
++	grid();
++	for (a = 0; a < sizeof(soc) / sizeof(soc[0]); a++)
++		for (b = 0; b < sizeof(tb) / sizeof(tb[0]); b++) {
++			ramp(id++, soc[a], tb[b], p1, 5);
++			ramp(id++, soc[a], tb[b], p2, 2);
++			ramp(id++, soc[a], tb[b], p3, 6);
++		}
++	return 0;
++}
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_vooctemp.c b/drivers/power/supply/iceland-supervooc/tests/test_vooctemp.c
+new file mode 100644
+index 0000000000000..51b220a579f12
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/test_vooctemp.c
+@@ -0,0 +1,311 @@
++/*
++ * Host test for iceland_vooctemp.h (stock's temperature caps) and the caps in vl4_read_t() / vl4_init_t(). cc -I.. test_vooctemp.c -o
++ * test_vooctemp && ./test_vooctemp. Every expected number is a literal, worked out by hand from stock's tables (the sources are cited in
++ * iceland_vooctemp.h); nothing is read from the headers' tables.
++ */
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <vooc_logic.h>
++#include <iceland_vooctemp.h>
++
++static int fails, checks;
++
++#define CHECK(c, ...) do { \
++	checks++; \
++	if (!(c)) { \
++		fails++; \
++		printf("FAIL %s:%d: %s  ", __FILE__, __LINE__, #c); \
++		printf(__VA_ARGS__); \
++		printf("\n"); \
++	} \
++} while (0)
++
++static void bands_regions(void)
++{
++	static const int band[][2] = { { 0, 0 }, { 20, 0 }, { 21, 1 }, { 35, 1 }, { 36, 2 }, { 55, 2 }, { 56, 3 }, { 75, 3 }, { 76, 4 }, { 85, 4 },
++				       { 86, 5 }, { 90, 5 }, { 91, -1 }, { 100, -1 } };
++	static const int reg[][2] = { { -50, -1 }, { -1, -1 }, { 0, 0 }, { 49, 0 }, { 50, 1 }, { 119, 1 }, { 120, 2 }, { 159, 2 }, { 160, 3 },
++				      { 209, 3 }, { 210, 4 }, { 349, 4 }, { 350, 5 }, { 439, 5 }, { 440, 6 }, { 509, 6 }, { 510, -1 }, { 600, -1 } };
++	unsigned int i;
++
++	for (i = 0; i < sizeof(band) / sizeof(band[0]); i++)
++		CHECK(ivt_band(band[i][0]) == band[i][1], "band of SoC %d: %d", band[i][0], ivt_band(band[i][0]));
++	for (i = 0; i < sizeof(reg) / sizeof(reg[0]); i++)
++		CHECK(ivt_region(reg[i][0]) == reg[i][1], "region of %d: %d", reg[i][0], ivt_region(reg[i][0]));
++}
++
++/* the first row of each curve (stock's ask at a 4000 mV start), oplus-chg-iceland-80w.dtsi 37-361 */
++static void first_rows(void)
++{
++	static const int soc[6] = { 10, 30, 45, 65, 80, 88 };
++	static const int t[7] = { 20, 80, 140, 180, 250, 400, 470 };
++	static const int ask[7][6] = {
++		{ 62, 62, 20, 15, 10, 10 },	/* little cold */
++		{ 62, 62, 25, 15, 15, 10 },	/* cool */
++		{ 73, 73, 40, 25, 20, 15 },	/* little cool */
++		{ 73, 73, 40, 30, 25, 20 },	/* little cool high */
++		{ 73, 73, 73, 30, 30, 20 },	/* normal low */
++		{ 73, 73, 73, 35, 32, 32 },	/* normal high */
++		{ 33, 33, 33, 10, 10, 10 },	/* warm */
++	};
++	int r, b;
++
++	for (r = 0; r < 7; r++)
++		for (b = 0; b < 6; b++)
++			CHECK(ivt_curve(ivt_band(soc[b]), t[r], 4000) == ask[r][b], "first row, %d %% at %d: %u, stock %d", soc[b], t[r],
++			      ivt_curve(ivt_band(soc[b]), t[r], 4000), ask[r][b]);
++}
++
++static void rows(void)
++{
++	static const int c[][4] = {	/* SoC, 0.1 C, mV, ask */
++		{ 10, 20, 4150, 62 }, { 10, 20, 4151, 42 }, { 10, 20, 4500, 42 }, { 10, 20, 4501, 10 }, { 10, 20, 4510, 10 }, { 10, 20, 4511, 0 },
++		{ 10, 250, 4480, 73 }, { 10, 250, 4481, 49 }, { 10, 250, 4540, 49 }, { 10, 250, 4541, 18 }, { 10, 250, 4550, 18 }, { 10, 250, 4551, 0 },
++		{ 10, 400, 4545, 32 }, { 10, 400, 4551, 0 }, { 10, 470, 4120, 33 }, { 10, 470, 4121, 10 }, { 10, 470, 4130, 10 }, { 10, 470, 4131, 0 },
++		{ 45, 20, 4000, 20 }, { 45, 20, 4501, 10 }, { 45, 80, 4500, 25 }, { 65, 470, 4000, 10 }, { 65, 400, 4541, 32 },
++		{ 10, -1, 4000, 0 }, { 10, 510, 4000, 0 }, { 91, 250, 4000, 0 },
++	};
++	unsigned int i;
++
++	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
++		CHECK(ivt_curve(ivt_band(c[i][0]), c[i][1], c[i][2]) == c[i][3], "%d %% %d (0.1 C) %d mV: %u, stock %d", c[i][0], c[i][1], c[i][2],
++		      ivt_curve(ivt_band(c[i][0]), c[i][1], c[i][2]), c[i][3]);
++}
++
++/* the shell temperature rule: the case's region too once the battery is at 32.0 C and the two are less than 15.0 C apart */
++static void shell(void)
++{
++	static const int c[][3] = {	/* battery, case, cap at 65 % 4000 mV */
++		{ 330, 360, 30 }, { 360, 250, 30 }, { 360, 360, 35 }, { 330, 460, 10 }, { 330, 480, 30 }, { 310, 460, 30 }, { 330, IVT_NO_T, 30 },
++		{ 470, 330, 10 }, { 320, 469, 10 }, { 319, 460, 30 }, { 360, 211, 30 }, { 360, 210, 35 },
++	};
++	unsigned int i;
++
++	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++)
++		CHECK(ivt_bat_cap(3, c[i][0], c[i][1], 4000) == c[i][2], "battery %d case %d: %u, want %d", c[i][0], c[i][1], ivt_bat_cap(3, c[i][0], c[i][1], 4000),
++		      c[i][2]);
++}
++
++/* the case caps, one session's case temperature up to 51 C and back (battery 25.0 C: the cgcl follows the case) */
++static void case_steps(void)
++{
++	static const int c[][2] = {
++		{ 300, 255 }, { 309, 255 }, { 310, 50 }, { 329, 50 }, { 330, 40 }, { 349, 40 }, { 350, 37 }, { 370, 35 }, { 390, 32 }, { 400, 30 },
++		{ 401, 30 }, { 410, 25 }, { 411, 25 }, { 421, 20 }, { 430, 20 }, { 431, 15 }, { 450, 15 }, { 490, 15 }, { 509, 15 }, { 510, 12 },
++		/* back down: each level clears 2 C lower (cool-down) or at the row's lower bound (cgcl) */
++		{ 500, 12 }, { 490, 15 }, { 470, 15 }, { 421, 15 }, { 420, 20 }, { 411, 20 }, { 410, 25 }, { 401, 25 }, { 400, 30 }, { 391, 30 },
++		{ 390, 32 }, { 380, 32 }, { 370, 35 }, { 351, 35 }, { 350, 37 }, { 331, 37 }, { 330, 40 }, { 311, 40 }, { 310, 50 }, { 291, 50 },
++		{ 290, 255 }, { 250, 255 },
++		/* and up again from there */
++		{ 330, 40 }, { 290, 255 }, { 399, 32 }, { 390, 32 }, { 389, 32 }, { 370, 35 },
++	};
++	struct ivt v;
++	unsigned int i;
++
++	ivt_init(&v, 45);
++	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
++		CHECK(ivt_read(&v, 250, c[i][0], 4000, IVT_NO_T) == IVT_OK, "read %u", i);
++		CHECK(v.ccap == c[i][1], "step %u, case %d: cap %u, want %d (levels %u / %u)", i, c[i][0], v.ccap, c[i][1], v.lvl_cd, v.lvl_cg);
++		CHECK(v.bcap == 73, "step %u: battery cap %u", i, v.bcap);
++	}
++}
++
++/*
++ * The cool-down levels alone (above 43 C the cgcl's 1.5 A hides them in the case cap): the ask of the level in force, rising to 51 C and
++ * back, the case read only (battery 25.0 C).
++ */
++static void cooldown_alone(void)
++{
++	static const int c[][2] = {
++		{ 309, 255 }, { 310, 50 }, { 330, 40 }, { 350, 37 }, { 370, 35 }, { 390, 32 }, { 400, 30 }, { 409, 30 }, { 410, 25 }, { 429, 25 },
++		{ 430, 22 }, { 449, 22 }, { 450, 20 }, { 489, 20 }, { 490, 17 }, { 509, 17 }, { 510, 12 }, { 520, 12 },
++		{ 491, 12 }, { 490, 17 }, { 471, 17 }, { 470, 20 }, { 431, 20 }, { 430, 22 }, { 411, 22 }, { 410, 25 }, { 401, 25 }, { 400, 30 },
++	};
++	struct ivt v;
++	unsigned int i;
++
++	ivt_init(&v, 45);
++	for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
++		ivt_read(&v, 250, c[i][0], 4000, IVT_NO_T);
++		CHECK((v.lvl_cd ? ivt_cd_ask[v.lvl_cd - 1] : 255) == c[i][1], "cool-down alone, case %d: level %u", c[i][0], v.lvl_cd);
++	}
++}
++
++static void cgcl_battery(void)
++{
++	struct ivt v;
++
++	ivt_init(&v, 45);
++	ivt_read(&v, 400, 300, 4000, IVT_NO_T);
++	CHECK(v.ccap == 255 && v.lvl_cg == 0, "battery 40.0 C: no cgcl yet, %u", v.ccap);
++
++	/* the battery alone above 40.0 C (a cool case): 7.0 A */
++	ivt_init(&v, 45);
++	ivt_read(&v, 405, 300, 4000, IVT_NO_T);
++	CHECK(v.ccap == 35 && v.lvl_cd == 0 && v.lvl_cg == 1, "battery 40.5 C case 30.0 C: %u (%u / %u)", v.ccap, v.lvl_cd, v.lvl_cg);
++	ivt_read(&v, 391, 300, 4000, IVT_NO_T);
++	CHECK(v.ccap == 35, "battery 39.1 C: still %u", v.ccap);
++	ivt_read(&v, 390, 300, 4000, IVT_NO_T);
++	CHECK(v.ccap == 255, "battery 39.0 C: released, %u", v.ccap);
++}
++
++static void missing(void)
++{
++	struct ivt v;
++
++	ivt_init(&v, 45);
++	CHECK(ivt_read(&v, 250, 450, 4000, IVT_NO_T) == IVT_OK && v.ccap == 15, "45 C: %u", v.ccap);
++	CHECK(ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T) == IVT_OK && v.ccap == 15, "1st missing keeps the cap: %u", v.ccap);
++	CHECK(ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T) == IVT_OK && v.ccap == 15, "2nd missing keeps the cap: %u", v.ccap);
++	CHECK(ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T) == IVT_E_NOCASE, "3rd missing ends");
++	ivt_init(&v, 45);
++	ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T);
++	ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T);
++	CHECK(ivt_read(&v, 250, 300, 4000, IVT_NO_T) == IVT_OK, "a reading resets the count");
++	CHECK(ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T) == IVT_OK && ivt_read(&v, 250, IVT_NO_T, 4000, IVT_NO_T) == IVT_OK, "two more missing");
++}
++
++static void gate(void)
++{
++	struct ivt v;
++
++	const char *w;
++
++	w = ivt_gate(&v, 91, 250, 300, 4000, IVT_NO_T);
++	CHECK(w && !strcmp(w, "SoC above stock's 90 %"), "91 %% refused: %s", w ? w : "go");
++	w = ivt_gate(&v, 45, 250, IVT_NO_T, 4000, IVT_NO_T);
++	CHECK(w && !strcmp(w, "no case temperature reading (horae-shell / shell-thermal)"), "no case temperature refused: %s", w ? w : "go");
++	CHECK(!ivt_gate(&v, 45, 100, 300, 4000, IVT_NO_T) && v.bcap == 25 && v.ccap == 255, "10.0 C at 45 %%: go at %u", v.bcap);
++	CHECK(!ivt_gate(&v, 45, 40, 300, 4000, IVT_NO_T) && v.bcap == 20, "4.0 C at 45 %%: go at %u", v.bcap);
++	CHECK(ivt_gate(&v, 65, 40, 300, 4000, IVT_NO_T) != 0, "4.0 C at 65 %%: 1.5 A, refused");
++	CHECK(ivt_gate(&v, 45, -5, 300, 4000, IVT_NO_T) != 0, "-0.5 C refused");
++	CHECK(ivt_gate(&v, 45, 250, 431, 4000, IVT_NO_T) != 0, "case 43.1 C refused (cgcl 3.0 A)");
++	CHECK(!ivt_gate(&v, 45, 250, 430, 4000, IVT_NO_T) && v.ccap == 20, "case 43.0 C: go at %u", v.ccap);
++	CHECK(!ivt_gate(&v, 10, 250, 300, 4000, 100) && v.bcap == 62, "test battery temperature 10.0 C: %u", v.bcap);
++	CHECK(ivt_gate(&v, 10, 250, 300, 4000, 600) != 0, "test battery temperature 60.0 C refused");
++	CHECK(!ivt_gate(&v, 10, 250, 300, 4000, 300) && v.bcap == 73, "test battery temperature 30.0 C: %u", v.bcap);
++	ivt_init(&v, 10);
++	ivt_read(&v, 460, 300, 4000, 250);
++	CHECK(v.bcap == 33, "test battery temperature 25.0 C on a warm battery: %u, not raised", v.bcap);
++	CHECK(ivt_gate(&v, 45, 200, 300, 4600, IVT_NO_T) != 0, "20.0 C, 4600 mV: no row, refused");
++	/* the owner's rule: a start inside 21.0 .. 35.0 C keeps the driver's asks for the whole session, the curve only outside it */
++	CHECK(!ivt_gate(&v, 65, 250, 300, 4000, IVT_NO_T) && !v.curve && v.bcap == 255, "25.0 C at 65 %%: no curve cap, %u", v.bcap);
++	CHECK(!ivt_gate(&v, 65, 210, 300, 4000, IVT_NO_T) && !v.curve && v.bcap == 255, "21.0 C: no curve cap, %u", v.bcap);
++	CHECK(!ivt_gate(&v, 65, 350, 300, 4000, IVT_NO_T) && !v.curve && v.bcap == 255, "35.0 C: no curve cap, %u", v.bcap);
++	CHECK(!ivt_gate(&v, 65, 209, 300, 4000, IVT_NO_T) && v.curve && v.bcap == 30, "20.9 C at 65 %%: stock's 3.0 A, %u", v.bcap);
++	CHECK(!ivt_gate(&v, 65, 351, 360, 4000, IVT_NO_T) && v.curve && v.bcap == 35, "35.1 C at 65 %%: stock's 3.5 A, %u", v.bcap);
++	CHECK(!ivt_gate(&v, 45, 180, 300, 4000, IVT_NO_T) && v.bcap == 40, "18.0 C at 45 %%: stock's 4.0 A, %u", v.bcap);
++	ivt_gate(&v, 65, 300, 300, 4000, IVT_NO_T);
++	ivt_read(&v, 400, 300, 4000, IVT_NO_T);
++	CHECK(v.bcap == 255, "started at 30.0 C, battery 40.0 C later: still no curve cap, %u", v.bcap);
++	ivt_gate(&v, 65, 200, 300, 4000, IVT_NO_T);
++	ivt_read(&v, 300, 300, 4000, IVT_NO_T);
++	CHECK(v.bcap == 30, "started at 20.0 C, battery 30.0 C later: the curve stays, %u", v.bcap);
++	ivt_gate(&v, 45, 250, 440, 4000, IVT_NO_T);
++	CHECK(v.ccap == 15, "the case caps apply inside the window too: %u", v.ccap);
++}
++
++static void vl4_caps(void)
++{
++	struct vl4 s;
++	int i, rc;
++
++	vl4_init_t(&s, 73, 30, 62, 50);
++	CHECK(s.base == 62 && s.ask == 50 && s.lim == 50, "init: base %u ask %u lim %u", s.base, s.ask, s.lim);
++	for (i = 0; i < 40; i++)
++		CHECK(!vl4_read_t(&s, 30, 4000, 0, 62, 50) && !s.nchg && s.ask == 50, "held at 50: %u", s.ask);
++	rc = vl4_read_t(&s, 30, 4000, 0, 62, 255);
++	CHECK(!rc && s.nchg == 1 && s.why[0] == V4R_REL && s.ask == 62 && s.lim == 62, "released to the base: %u %u lim %u", s.nchg, s.ask, s.lim);
++	rc = vl4_read_t(&s, 30, 4000, 0, 62, 40);
++	CHECK(!rc && s.nchg == 1 && s.why[0] == V4R_CASE && s.ask == 40 && s.lim == 62, "case cap: ask %u, lim %u (until settled)", s.ask, s.lim);
++	for (i = 0; i < 29; i++)
++		vl4_read_t(&s, 30, 4000, 0, 62, 255);
++	CHECK(s.ask == 40 && s.lim == 62, "no release before the settle: %u lim %u", s.ask, s.lim);
++	vl4_read_t(&s, 30, 4000, 0, 62, 255);
++	CHECK(s.ask == 62 && s.why[0] == V4R_REL && s.lim == 62, "release after the settle: %u", s.ask);
++	vl4_read_t(&s, 30, 4000, 0, 62, 40);
++	for (i = 0; i < 30; i++)
++		vl4_read_t(&s, 30, 4000, 0, 62, 40);
++	CHECK(s.ask == 40 && s.lim == 40, "lim follows the lower ask once settled: %u", s.lim);
++
++	/* above 75 % nothing is released */
++	vl4_init_t(&s, 73, 76, 255, 30);
++	CHECK(s.base == 38 && s.ask == 30, "76 %%: base %u ask %u", s.base, s.ask);
++	vl4_read_t(&s, 76, 4000, 0, 255, 255);
++	CHECK(s.ask == 30 && !s.nchg, "76 %%: no release, %u", s.ask);
++	vl4_init_t(&s, 73, 75, 255, 30);
++	vl4_read_t(&s, 75, 4000, 0, 255, 255);
++	CHECK(s.ask == 38 && s.why[0] == V4R_REL, "75 %%: released to %u", s.ask);
++
++	/* the battery cap lowers the running minimum; a higher one later does not raise it */
++	vl4_init_t(&s, 73, 30, 255, 255);
++	vl4_read_t(&s, 30, 4000, 0, 62, 255);
++	CHECK(s.ask == 62 && s.base == 62 && s.why[0] == V4R_BATT, "battery cap: %u", s.ask);
++	for (i = 0; i < 40; i++)
++		vl4_read_t(&s, 30, 4000, 0, 73, 255);
++	CHECK(s.ask == 62 && s.base == 62, "not raised: %u", s.ask);
++	vl4_read_t(&s, 30, 4000, 0, 20, 255);
++	CHECK(s.ask == 20, "battery cap 2.0 A: %u", s.ask);
++	CHECK(vl4_read_t(&s, 30, 4000, 0, 19, 255) == V4E_TEMP, "battery cap 1.9 A ends");
++	vl4_init_t(&s, 73, 30, 255, 255);
++	CHECK(vl4_read_t(&s, 30, 4000, 0, 255, 19) == V4E_TEMP, "case cap 1.9 A ends");
++	CHECK(vl4_read_t(&s, 30, 4481, 0, 0, 0) == V4E_VOLT && vl4_read_t(&s, 85, 4000, 0, 0, 0) == V4E_SOC, "the voltage and SoC ends first");
++	CHECK(!strcmp(vl4_why(V4E_TEMP), "stock's temperature cap below 2.0 A"), "end text");
++
++	/* the taper under a case cap lowers the base to the ladder level below the ask */
++	vl4_init_t(&s, 73, 30, 255, 32);
++	for (i = 0; i < 3; i++)
++		rc = vl4_read_t(&s, 30, 4450, 0, 255, 32);
++	CHECK(!rc && s.ask == 30 && s.base == 30 && s.why[0] == V4R_TAPER, "taper from 32: ask %u base %u", s.ask, s.base);
++	for (i = 0; i < 40; i++)
++		vl4_read_t(&s, 30, 4000, 0, 255, 255);
++	CHECK(s.ask == 30, "the released cap gives back no more than the base: %u", s.ask);
++
++	/* several changes in one read */
++	vl4_init_t(&s, 73, 30, 255, 255);
++	vl4_read_t(&s, 30, 4000, 660, 50, 40);
++	CHECK(s.nchg == 3 && s.why[0] == V4R_HOT && s.new_ask[0] == 60 && s.why[1] == V4R_BATT && s.new_ask[1] == 50 && s.why[2] == V4R_CASE &&
++	      s.new_ask[2] == 40, "hot, battery, case: %u changes", s.nchg);
++	vl4_init_t(&s, 73, 30, 255, 255);
++	vl4_read_t(&s, 41, 4000, 0, 255, 255);
++	CHECK(s.nchg == 1 && s.why[0] == V4R_ENV && s.ask == 50, "envelope alone: %u", s.ask);
++	/* a lower running minimum still above a case-capped ask changes nothing the adapter sees */
++	vl4_init_t(&s, 73, 30, 62, 40);
++	vl4_read_t(&s, 41, 4000, 0, 62, 40);
++	CHECK(!s.nchg && s.ask == 40 && s.base == 50, "envelope above the case cap: %u changes, ask %u, base %u", s.nchg, s.ask, s.base);
++
++	/* no caps: vl4_read() and vl4_init() are the same */
++	{
++		struct vl4 a, b;
++		int soc, mv, k;
++
++		vl4_init(&a, 73, 10);
++		vl4_init_t(&b, 73, 10, V4_NO_CAP, V4_NO_CAP);
++		for (k = 0, soc = 10, mv = 3900; k < 3000 && !memcmp(&a, &b, sizeof(a)); k++) {
++			soc = 10 + k / 40;
++			mv = 3900 + (k * 37) % 600;
++			if (vl4_read(&a, soc, mv, (k % 97) * 7) != vl4_read_t(&b, soc, mv, (k % 97) * 7, V4_NO_CAP, V4_NO_CAP))
++				break;
++		}
++		CHECK(!memcmp(&a, &b, sizeof(a)), "vl4_read and vl4_read_t without caps differ at read %d", k);
++	}
++	CHECK(!strcmp(vl4_ask_why(V4R_BATT), "battery temperature") && !strcmp(vl4_ask_why(V4R_CASE), "case temperature") &&
++	      !strcmp(vl4_ask_why(V4R_REL), "case cooled"), "reason texts");
++}
++
++int main(void)
++{
++	bands_regions();
++	first_rows();
++	rows();
++	shell();
++	case_steps();
++	cooldown_alone();
++	cgcl_battery();
++	missing();
++	gate();
++	vl4_caps();
++	printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
++	return fails ? 1 : 0;
++}
+diff --git a/drivers/power/supply/iceland-supervooc/vooc_logic.h b/drivers/power/supply/iceland-supervooc/vooc_logic.h
+index 3926f6c08d9c9..3550f2a217177 100644
+--- a/drivers/power/supply/iceland-supervooc/vooc_logic.h
++++ b/drivers/power/supply/iceland-supervooc/vooc_logic.h
+@@ -1183,19 +1183,25 @@ static inline void vl3_ladder_pump(const struct vl3_io *io, struct vl3_lad *l, i
+ #define V4_REARM_MS		30000		/* offline is believed this long after a session's end (the firmware's own unsuspend dips VBUS) */
+ #define V4_RECHECK_MS		60000		/* a start refused before any write: the gates are read again this long after the refusal */
+ #define V4_NO_LIMIT		0x7fffffff
++#define V4_NO_CAP		0xff		/* iceland: no temperature cap (iceland_vooctemp.h IVT_NO_CAP) */
++#define V4_FLOOR		20		/* iceland: the ladder's last level; a temperature cap below it ends the session */
++#define V4_RAISE_SOC		75		/* iceland: above it stock never raises its ask again (oplus_chg_vooc.c 3476-3496): no case-cap release */
+ 
+ enum { V4N_RECHECK = 1, V4N_UNPLUG };		/* what an auto start that ended does to the plug-in: not used up / used up */
+ 
+-enum { V4R_NONE, V4R_ENV, V4R_HOT, V4R_TAPER };	/* why the ask changed */
+-enum { V4E_NONE, V4E_VOLT, V4E_SOC, V4E_FLOOR };	/* ends decided by vl4_read() */
++/* why the ask changed; iceland: BATT = stock's curve at the battery temperature, CASE = a case-temperature cap, REL = that cap released */
++enum { V4R_NONE, V4R_ENV, V4R_HOT, V4R_TAPER, V4R_BATT, V4R_CASE, V4R_REL };
++enum { V4E_NONE, V4E_VOLT, V4E_SOC, V4E_FLOOR, V4E_TEMP };	/* ends decided by vl4_read(); iceland: TEMP = a temperature cap below 2.0 A */
+ 
+ struct vl4 {
+-	u8 ask;					/* the running minimum, 100 mA units; only the monitor changes it */
++	u8 ask;					/* the ask, 100 mA units; only the monitor changes it. iceland: min(base, the case cap) */
+ 	u8 n_hi;
+ 	u8 lim;					/* the ask the total-current limit uses: the ask once V4_SETTLE_READS reads passed without a change */
+ 	u8 since;				/* reads since the last ask change, 255 = none yet */
+ 	u8 nchg;				/* changes made by the last vl4_read(): new ask and reason per change */
+-	u8 new_ask[3], why[3];
++	u8 new_ask[5], why[5];
++	u8 base;				/* iceland: the running minimum of the envelope, the thermal cap, the battery-temperature cap and the
++						 * taper: never raised. A case cap holds the ask below it and, once released, gives back at most it */
+ };
+ 
+ static inline u8 vl4_env_ask(int soc)
+@@ -1216,16 +1222,27 @@ static inline u8 vl4_below(u8 ask)
+ 	return 0;
+ }
+ 
+-static inline void vl4_init(struct vl4 *s, u8 cap, int soc)
++static inline u8 vl4_min(u8 a, u8 b)
+ {
+-	u8 e = vl4_env_ask(soc);
++	return a < b ? a : b;
++}
+ 
++/* iceland: bcap = stock's curve at the battery temperature, ccap = the case-temperature cap (V4_NO_CAP = none); the gate refuses a cap
++ * below V4_FLOOR before this */
++static inline void vl4_init_t(struct vl4 *s, u8 cap, int soc, u8 bcap, u8 ccap)
++{
+ 	*s = (struct vl4){ 0 };
+-	s->ask = cap < e ? cap : e;
++	s->base = vl4_min(vl4_min(cap, vl4_env_ask(soc)), bcap);
++	s->ask = vl4_min(s->base, ccap);
+ 	s->lim = s->ask;
+ 	s->since = 0xff;
+ }
+ 
++static inline void vl4_init(struct vl4 *s, u8 cap, int soc)
++{
++	vl4_init_t(s, cap, soc, V4_NO_CAP, V4_NO_CAP);
++}
++
+ static inline void vl4_set(struct vl4 *s, u8 ask, u8 why)
+ {
+ 	s->ask = ask;
+@@ -1234,13 +1251,26 @@ static inline void vl4_set(struct vl4 *s, u8 ask, u8 why)
+ 	s->why[s->nchg++] = why;
+ }
+ 
++/* iceland: lower the running minimum; the ask follows where it is above it */
++static inline void vl4_lower(struct vl4 *s, u8 a, u8 why)
++{
++	if (a >= s->base)
++		return;
++	s->base = a;
++	if (a < s->ask)
++		vl4_set(s, a, why);
++}
++
+ /*
+  * One gauge battery read (the monitor, once a second): soc %, mv, tdie = the higher of the two pumps' TDIE maxima in 0.1 C. Returns 0 or a
+- * V4E_*. The ask only goes down: the envelope, the thermal cap and the taper each lower it, none raises it. After any change the taper
+- * waits V4_SETTLE_READS reads (the adapter has not taken the new ask yet, so the voltage still shows the old one: without the wait one
+- * stretch above 4450 mV would walk the ladder to the floor in 18 reads), and lim, the total-current limit's ask, follows only then.
++ * V4E_*. The envelope, the thermal cap, the battery-temperature cap (bcap) and the taper each lower the running minimum (base), none
++ * raises it. iceland: the ask is min(base, ccap), the case-temperature cap; when ccap rises again (stock's cleared cool-down level) the
++ * ask goes back up, at most to base, only after the settle and only up to V4_RAISE_SOC. After any change the taper waits V4_SETTLE_READS
++ * reads (the adapter has not taken the new ask yet, so the voltage still shows the old one: without the wait one stretch above 4450 mV
++ * would walk the ladder to the floor in 18 reads), and lim, the total-current limit's ask, follows a lower ask only then (a higher one at
++ * once: the current reaches it only after the adapter took it). A cap below V4_FLOOR ends the session.
+  */
+-static inline int vl4_read(struct vl4 *s, int soc, int mv, int tdie)
++static inline int vl4_read_t(struct vl4 *s, int soc, int mv, int tdie, u8 bcap, u8 ccap)
+ {
+ 	u8 a;
+ 
+@@ -1249,17 +1279,27 @@ static inline int vl4_read(struct vl4 *s, int soc, int mv, int tdie)
+ 		return V4E_VOLT;
+ 	if (soc >= V4_END_SOC)
+ 		return V4E_SOC;
++	if (bcap < V4_FLOOR || ccap < V4_FLOOR)
++		return V4E_TEMP;
+ 	if (s->since < 0xff)
+ 		s->since++;
+-	a = vl4_env_ask(soc);
++	vl4_lower(s, vl4_env_ask(soc), V4R_ENV);
++	if (tdie >= V4_HOT_DC)
++		vl4_lower(s, V4_HOT_ASK, V4R_HOT);
++	vl4_lower(s, bcap, V4R_BATT);
++	a = vl4_min(s->base, ccap);
+ 	if (a < s->ask)
+-		vl4_set(s, a, V4R_ENV);
+-	if (tdie >= V4_HOT_DC && V4_HOT_ASK < s->ask)
+-		vl4_set(s, V4_HOT_ASK, V4R_HOT);
++		vl4_set(s, a, V4R_CASE);
+ 	if (s->since < V4_SETTLE_READS) {
+ 		s->n_hi = 0;
+ 		return 0;
+ 	}
++	if (a > s->ask && soc <= V4_RAISE_SOC) {
++		vl4_set(s, a, V4R_REL);
++		s->lim = a;
++		s->n_hi = 0;
++		return 0;
++	}
+ 	s->lim = s->ask;
+ 	if (mv >= V4_TAPER_MV) {
+ 		if (++s->n_hi >= V4_TAPER_READS) {
+@@ -1267,6 +1307,7 @@ static inline int vl4_read(struct vl4 *s, int soc, int mv, int tdie)
+ 			a = vl4_below(s->ask);
+ 			if (!a)
+ 				return V4E_FLOOR;
++			s->base = a;
+ 			vl4_set(s, a, V4R_TAPER);
+ 		}
+ 	} else {
+@@ -1275,19 +1316,26 @@ static inline int vl4_read(struct vl4 *s, int soc, int mv, int tdie)
+ 	return 0;
+ }
+ 
++static inline int vl4_read(struct vl4 *s, int soc, int mv, int tdie)
++{
++	return vl4_read_t(s, soc, mv, tdie, V4_NO_CAP, V4_NO_CAP);
++}
++
+ static inline const char *vl4_why(int c)
+ {
+ 	switch (c) {
+ 	case V4E_VOLT:	return "battery voltage above 4480 mV";
+ 	case V4E_SOC:	return "complete: 85 %";
+ 	case V4E_FLOOR:	return "complete: taper reached 2.0 A";
++	case V4E_TEMP:	return "stock's temperature cap below 2.0 A";
+ 	}
+ 	return "?";
+ }
+ 
+ static inline const char *vl4_ask_why(int r)
+ {
+-	return r == V4R_ENV ? "envelope" : r == V4R_HOT ? "thermal" : r == V4R_TAPER ? "taper" : "?";
++	return r == V4R_ENV ? "envelope" : r == V4R_HOT ? "thermal" : r == V4R_TAPER ? "taper" : r == V4R_BATT ? "battery temperature" :
++	       r == V4R_CASE ? "case temperature" : r == V4R_REL ? "case cooled" : "?";
+ }
+ 
+ /* stage 4 on top of vl3_init() / vl3_bs: the reply follows the monitor's ask, the pump's own VBAT limit is the 4480 mV end, the gauge is judged by vl4_read() */
+-- 
+2.43.0
+

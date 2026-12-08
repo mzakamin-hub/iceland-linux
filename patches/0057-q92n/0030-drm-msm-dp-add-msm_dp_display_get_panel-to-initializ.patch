@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Abhinav Kumar <quic_abhinavk@quicinc.com>
+Date: Thu, 19 Nov 2026 16:24:13 +0800
+Subject: [PATCH 30/50] drm/msm/dp: add msm_dp_display_get_panel() to
+ initialize DP panel
+
+Add an API msm_dp_display_get_panel() to initialize and return a DP
+panel to be used by DP MST module. Since some of the fields of
+DP panel are private, dp_display module needs to initialize these
+parts and return the panel back.
+
+Signed-off-by: Abhinav Kumar <quic_abhinavk@quicinc.com>
+Signed-off-by: Yongxing Mou <yongxing.mou@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261119-msm-dp-mst-v9-11-ca61be4edfc3@oss.qualcomm.com
+[iceland: keep the PHY in msm_dp_display_private and pass it to msm_dp_panel_get(), which takes the PHY in our tree (routed lanes)]
+---
+ drivers/gpu/drm/msm/dp/dp_ctrl.c    |  9 +++++++++
+ drivers/gpu/drm/msm/dp/dp_ctrl.h    |  1 +
+ drivers/gpu/drm/msm/dp/dp_display.c | 31 +++++++++++++++++++++++++++++
+ drivers/gpu/drm/msm/dp/dp_display.h |  2 ++
+ 4 files changed, 43 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.c b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+index 2169217100486..27f0e427770f9 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.c
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.c
+@@ -3179,6 +3179,15 @@ bool msm_dp_ctrl_stream_clks_on(struct msm_dp_ctrl *msm_dp_ctrl,
+ 	return ctrl->stream_clks_on[stream_id];
+ }
+ 
++int msm_dp_ctrl_get_stream_cnt(struct msm_dp_ctrl *msm_dp_ctrl)
++{
++	struct msm_dp_ctrl_private *ctrl;
++
++	ctrl = container_of(msm_dp_ctrl, struct msm_dp_ctrl_private, msm_dp_ctrl);
++
++	return ctrl->num_pixel_clks;
++}
++
+ struct msm_dp_ctrl *msm_dp_ctrl_get(struct device *dev, struct msm_dp_link *link,
+ 			struct drm_dp_aux *aux,
+ 			struct phy *phy,
+diff --git a/drivers/gpu/drm/msm/dp/dp_ctrl.h b/drivers/gpu/drm/msm/dp/dp_ctrl.h
+index 49ab29c2c0f5f..20e2c8b27b594 100644
+--- a/drivers/gpu/drm/msm/dp/dp_ctrl.h
++++ b/drivers/gpu/drm/msm/dp/dp_ctrl.h
+@@ -63,6 +63,7 @@ void msm_dp_ctrl_disable_irq(struct msm_dp_ctrl *msm_dp_ctrl);
+ void msm_dp_ctrl_reinit_phy(struct msm_dp_ctrl *msm_dp_ctrl);
+ bool msm_dp_ctrl_stream_clks_on(struct msm_dp_ctrl *dp_ctrl,
+ 				enum msm_dp_stream_id stream_id);
++int msm_dp_ctrl_get_stream_cnt(struct msm_dp_ctrl *dp_ctrl);
+ int msm_dp_ctrl_mst_send_act(struct msm_dp_ctrl *msm_dp_ctrl,
+ 			     struct msm_dp_panel *panel);
+ void msm_dp_ctrl_mst_timeslot_setup(struct msm_dp_ctrl *msm_dp_ctrl,
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 0e5cbeaa50488..56773f9d7ab84 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -104,6 +104,9 @@ struct msm_dp_display_private {
+ 	void __iomem *link_base;
+ 	size_t link_len;
+ 
++	/* the DP PHY, for the routed lanes of the stream panels */
++	struct phy *phy;
++
+ 	void __iomem *mst2link_base;
+ 	size_t mst2link_len;
+ 
+@@ -700,6 +703,33 @@ static int msm_dp_irq_hpd_handle(struct msm_dp_display_private *dp)
+ 	return rc;
+ }
+ 
++struct msm_dp_panel *msm_dp_display_get_panel(struct msm_dp *msm_dp_display,
++					      enum msm_dp_stream_id stream_id)
++{
++	struct msm_dp_display_private *dp;
++	struct msm_dp_panel *dp_panel;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++
++	if (stream_id >= msm_dp_ctrl_get_stream_cnt(dp->ctrl)) {
++		DRM_ERROR("invalid stream_id %d\n", stream_id);
++		return NULL;
++	}
++
++	dp_panel = msm_dp_panel_get(&dp->msm_dp_display.pdev->dev, dp->aux, dp->link,
++				    dp->phy, dp->link_base, dp->mst2link_base, dp->mst3link_base,
++				    dp->pixel_base[stream_id]);
++
++	if (IS_ERR(dp_panel)) {
++		DRM_ERROR("failed to initialize panel\n");
++		return NULL;
++	}
++
++	dp_panel->stream_id = stream_id;
++
++	return dp_panel;
++}
++
+ static void msm_dp_display_deinit_sub_modules(struct msm_dp_display_private *dp)
+ {
+ 	msm_dp_audio_put(dp->audio);
+@@ -715,6 +745,7 @@ static int msm_dp_init_sub_modules(struct msm_dp_display_private *dp)
+ 	phy = devm_phy_get(dev, "dp");
+ 	if (IS_ERR(phy))
+ 		return PTR_ERR(phy);
++	dp->phy = phy;
+ 
+ 	rc = phy_set_mode_ext(phy, PHY_MODE_DP,
+ 			      dp->msm_dp_display.is_edp ? PHY_SUBMODE_EDP : PHY_SUBMODE_DP);
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index b0b7570cb16c1..96be45c3dc923 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -59,4 +59,6 @@ int msm_dp_display_set_mode_helper(struct msm_dp *msm_dp_display,
+ int msm_dp_display_prepare_link(struct msm_dp *msm_dp_display);
+ void msm_dp_display_unprepare(struct msm_dp *dp);
+ 
++struct msm_dp_panel *msm_dp_display_get_panel(struct msm_dp *msm_dp_display,
++					      enum msm_dp_stream_id stream_id);
+ #endif /* _DP_DISPLAY_H_ */
+-- 
+2.43.0
+
