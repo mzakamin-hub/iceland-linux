@@ -22,8 +22,9 @@ kernel uses.
     tree, and the iceland-supervooc driver loads with `qcom_battmgr` and runs automatic sessions with a SuperVOOC
     brick (`iceland_supervooc.enable=0` turns it off). Sessions have a host watchdog, stock's battery temperature
     current caps, a case temperature step-down and a start window of 16 to 44 C.
-  - Display: DisplayPort MST (Dmitry Baryshkov's IRQ_HPD series and the msm DP MST series by Abhinav Kumar and
-    Yongxing Mou, with the Kaanapali DPU per-stream encoders); `msm.dp_mst=0` turns MST off. DP, DSI and DPU fixes
+  - Display: two monitors through a USB-C MST dock, each with its own content: DisplayPort MST (Dmitry
+    Baryshkov's IRQ_HPD series and the msm DP MST series by Abhinav Kumar and Yongxing Mou, with the Kaanapali DPU
+    per-stream encoders), on by default; `msm.dp_mst=0` turns MST off. DP, DSI and DPU fixes
     from msm-next and the lists, colour encoding / range plane properties, command-mode vblank accounting across
     short flip gaps.
   - GPU: the A840 GMU survives a failed first calibration, BCL / CLX / IFF / PCLX limits on A840, GPU devfreq
@@ -66,16 +67,14 @@ kernel uses.
 
 ## Download
 
-The newest release download is q92d. The q92n queue has no release download; build its package from the tag as
-described in [packaging/arch/README.md](packaging/arch/README.md). The
-[`q92d` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92d) has:
+The newest release is q92n. The
+[`q92n` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92n) has:
 
-- `linux-iceland-q92d-7.4.0rc4.00827.g08a7adc3c104-1-aarch64.pkg.tar.zst`, the Arch Linux ARM package for the
+- `linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst`, the Arch Linux ARM package for the
   tablet, and its detached signature `.sig`;
 - `iceland-project-key.asc`, the public key that made the signature;
-- `kaanapali-oneplus-iceland-headset.dtb` and `kaanapali-oneplus-iceland-pumpbus.dtb`, the optional device trees
-  of q92d (also in the package);
-- `iceland-linux-q92d.tar.gz`, this repository at tag `q92d` (the queue, scripts, config and PKGBUILD of q92d);
+- `kaanapali-oneplus-iceland-headset.dtb`, the optional device tree (also in the package);
+- `iceland-linux-q92n.tar.gz`, this repository at tag `q92n` (the queue, scripts, config and PKGBUILD of q92n);
 - `SHA256SUMS`.
 
 Check the files, then install the package with pacman:
@@ -83,17 +82,18 @@ Check the files, then install the package with pacman:
 ```bash
 sha256sum -c SHA256SUMS
 gpg --import iceland-project-key.asc
-gpg --verify linux-iceland-q92d-7.4.0rc4.00827.g08a7adc3c104-1-aarch64.pkg.tar.zst.sig
-sudo pacman -U linux-iceland-q92d-7.4.0rc4.00827.g08a7adc3c104-1-aarch64.pkg.tar.zst
+gpg --verify linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst.sig
+sudo pacman -U linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst
 ```
 
 With `iceland-coexist` from the hub installed, the kernel gets its own boot entry and the default stays as it was.
 See [packaging/arch/README.md](packaging/arch/README.md) and the hub's
 [daily use](https://github.com/mzakamin-hub/iceland-mainline#3-daily-use-and-updates) section.
 
-Earlier releases: [q91n](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q91n),
+Earlier releases: [q92d](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92d) (Arch Linux ARM),
+[q91n](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q91n),
 [q91k](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q91k),
-[q90z](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q90z) and older. Those are Fedora RPMs.
+[q90z](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q90z) and older (Fedora RPMs).
 
 ## What is in the repository
 
@@ -159,8 +159,8 @@ scripts/build.sh ./src ./out    # Image, Image.gz, the DTB and the modules; writ
   - virtudude's tsens patch: 0036-q91i 0002;
   - Yibo Wang's ath12k scan patch: 0037-q91j 0005.
 - The three commits of dappermint's `iceland-supervooc` (`0042-q91o-plus` 0001-0003, git identity "millia
-  ampora") are imported unchanged from his repository and carry no `Signed-off-by`. His DT patch in
-  `optional/pumpbus/` does.
+  ampora") are imported unchanged from his repository and carry no `Signed-off-by`. His DT patch (in the
+  default device tree since q92e) does.
 - Peer picks of `0056-q92m` that carry no `Signed-off-by` of their author in the source: Doctor Logix's 0010,
   0011, 0020-0024 and 0028 (his Kaanapali work; his other picks in the series carry one), DANIIL's 0008 and 0026,
   and Travis Geisinger's 0012.
