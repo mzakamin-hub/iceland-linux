@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee@kernel.org>
+Date: Mon, 23 Nov 2026 17:20:48 +0000
+Subject: [PATCH 5/5] remoteproc: elf_loader: Fix overflow in
+ rproc_elf_load_segments()
+
+For 64-bit ELF firmware images, rproc_elf_load_segments() reads 64-bit
+p_offset and p_filesz fields and checks offset + filesz > fw->size.  A
+malformed segment header where offset + filesz wraps around 64 bits
+bypasses this truncation check, causing the subsequent segment copy
+from elf_data + offset to read out of bounds outside the firmware
+buffer.
+
+Replace the addition with an overflow-safe subtraction check and log
+offset and filesz individually when rejecting a truncated image.
+
+Fixes: f31e339f1b9b ("remoteproc: Add elf64 support in elf loader")
+Closes: https://sashiko.dev/#/bug/linux-754a0c40-c150-42df-9c0d-bbb2c3846fa7
+Cc: stable@vger.kernel.org
+Signed-off-by: Lee Jones <lee@kernel.org>
+Link: https://lore.kernel.org/r/20261123172140.3547896-5-lee@kernel.org
+Signed-off-by: Mathieu Poirier <mathieu.poirier@linaro.org>
+[mzak: picked for the iceland kernel q92k from the remoteproc tree (rproc-next) commit 05966e0227b4 (survey 29 Nov 2026, docs/GAINS2-2026-11-29.md); upstream author Lee Jones <lee@kernel.org>; applies unchanged on q92j]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/remoteproc/remoteproc_elf_loader.c | 6 +++---
+ 1 file changed, 3 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/remoteproc/remoteproc_elf_loader.c b/drivers/remoteproc/remoteproc_elf_loader.c
+index da3cddbe7d4cb..6b9de06277688 100644
+--- a/drivers/remoteproc/remoteproc_elf_loader.c
++++ b/drivers/remoteproc/remoteproc_elf_loader.c
+@@ -213,9 +213,9 @@ int rproc_elf_load_segments(struct rproc *rproc, const struct firmware *fw)
+ 			break;
+ 		}
+ 
+-		if (offset + filesz > fw->size) {
+-			dev_err(dev, "truncated fw: need 0x%llx avail 0x%zx\n",
+-				offset + filesz, fw->size);
++		if (offset > fw->size || filesz > fw->size - offset) {
++			dev_err(dev, "truncated fw: offset 0x%llx filesz 0x%llx avail 0x%zx\n",
++				offset, filesz, fw->size);
+ 			ret = -EINVAL;
+ 			break;
+ 		}
+-- 
+2.43.0
+

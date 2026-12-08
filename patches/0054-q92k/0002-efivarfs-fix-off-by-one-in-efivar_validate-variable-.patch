@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: zhangchujun <zhangchujun@cmss.chinamobile.com>
+Date: Fri, 20 Nov 2026 16:15:40 +0800
+Subject: [PATCH 2/5] efivarfs: fix off-by-one in efivar_validate() variable
+ name matching
+
+efivar_validate() passes utf8_size + 1 to variable_matches(),
+including the terminating NUL in the name length. However,
+variable_matches() expects the number of non-NUL characters.
+
+As a result, exact-name entries in variable_validate[] fail to
+match, causing some variables to use the wrong validator or
+bypass their intended validation.
+
+Fixes: 630ba0cc7a6d ("efi: Fix out-of-bounds read in variable_matches()")
+Cc: stable@vger.kernel.org
+Signed-off-by: zhangchujun <zhangchujun@cmss.chinamobile.com>
+Signed-off-by: Ard Biesheuvel <ardb@kernel.org>
+Link: https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git/commit/?id=044f27a852ba0658da793f9a45feb9474974674a
+[mzak: picked for the iceland kernel q92k from Linus' tree / linux-next (next-20261127) commit 044f27a852ba (survey 29 Nov 2026, docs/GAINS2-2026-11-29.md); upstream author zhangchujun <zhangchujun@cmss.chinamobile.com>; applies unchanged on q92j]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ fs/efivarfs/vars.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/efivarfs/vars.c b/fs/efivarfs/vars.c
+index 6833c3d24b541..9f18bf48615cf 100644
+--- a/fs/efivarfs/vars.c
++++ b/fs/efivarfs/vars.c
+@@ -274,7 +274,7 @@ efivar_validate(efi_guid_t vendor, efi_char16_t *var_name, u8 *data,
+ 		if (efi_guidcmp(vendor, variable_validate[i].vendor))
+ 			continue;
+ 
+-		if (variable_matches(utf8_name, utf8_size+1, name, &match)) {
++		if (variable_matches(utf8_name, utf8_size, name, &match)) {
+ 			if (variable_validate[i].validate == NULL)
+ 				break;
+ 			kfree(utf8_name);
+-- 
+2.43.0
+

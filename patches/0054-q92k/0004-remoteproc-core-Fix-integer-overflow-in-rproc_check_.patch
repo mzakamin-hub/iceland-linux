@@ -1,0 +1,66 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee@kernel.org>
+Date: Mon, 23 Nov 2026 17:20:45 +0000
+Subject: [PATCH 4/5] remoteproc: core: Fix integer overflow in
+ rproc_check_carveout_da()
+
+rproc_check_carveout_da() subtracts two unsigned 32-bit device addresses
+and stores the difference in a signed int variable before checking the
+carveout bounds.  When da exceeds mem->da by 0x80000000 or more, delta
+wraps negative; conversely, when da is less than mem->da by more than
+0x80000000, delta wraps to a positive integer and bypasses the lower
+bound check.  Furthermore, delta + len is evaluated in 32-bit unsigned
+arithmetic before promotion to size_t, allowing large da and len values
+to wrap around 32 bits and bypass the upper bound check as well.
+
+Since len > mem->len is already rejected upfront, compare da < mem->da
+directly and check da - mem->da > mem->len - len using subtraction to
+eliminate signedness bugs and integer wraparound.
+
+Fixes: c874bf59add0 ("remoteproc: add helper function to check carveout device address")
+Closes: https://sashiko.dev/#/bug/linux-8c4ef7d2-a95d-4267-b41e-9023431eba23
+Cc: stable@vger.kernel.org
+Signed-off-by: Lee Jones <lee@kernel.org>
+Link: https://lore.kernel.org/r/20261123172140.3547896-2-lee@kernel.org
+Signed-off-by: Mathieu Poirier <mathieu.poirier@linaro.org>
+[mzak: picked for the iceland kernel q92k from the remoteproc tree (rproc-next) commit 1964e7d304af (survey 29 Nov 2026, docs/GAINS2-2026-11-29.md); upstream author Lee Jones <lee@kernel.org>; applies unchanged on q92j]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/remoteproc/remoteproc_core.c | 7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/remoteproc/remoteproc_core.c b/drivers/remoteproc/remoteproc_core.c
+index 50e68b87d9d7d..cbc95cc95e349 100644
+--- a/drivers/remoteproc/remoteproc_core.c
++++ b/drivers/remoteproc/remoteproc_core.c
+@@ -289,7 +289,6 @@ static int rproc_check_carveout_da(struct rproc *rproc,
+ 				   struct rproc_mem_entry *mem, u32 da, u32 len)
+ {
+ 	struct device *dev = &rproc->dev;
+-	int delta;
+ 
+ 	/* Check requested resource length */
+ 	if (len > mem->len) {
+@@ -301,16 +300,14 @@ static int rproc_check_carveout_da(struct rproc *rproc,
+ 		/* Address doesn't match registered carveout configuration */
+ 		return -EINVAL;
+ 	} else if (da != FW_RSC_ADDR_ANY && mem->da != FW_RSC_ADDR_ANY) {
+-		delta = da - mem->da;
+-
+ 		/* Check requested resource belongs to registered carveout */
+-		if (delta < 0) {
++		if (da < mem->da) {
+ 			dev_err(dev,
+ 				"Registered carveout doesn't fit da request\n");
+ 			return -EINVAL;
+ 		}
+ 
+-		if (delta + len > mem->len) {
++		if (da - mem->da > mem->len - len) {
+ 			dev_err(dev,
+ 				"Registered carveout doesn't fit len request\n");
+ 			return -EINVAL;
+-- 
+2.43.0
+
