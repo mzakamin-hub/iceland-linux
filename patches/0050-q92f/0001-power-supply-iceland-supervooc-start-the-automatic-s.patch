@@ -1,0 +1,269 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Fri, 27 Nov 2026 05:42:24 +0200
+Subject: [PATCH] power: supply: iceland-supervooc: start the automatic stage
+ for a brick plugged in at boot
+
+With autostart a session starts on a plug event of qcom-battmgr-usb. A
+brick that is already plugged in at boot sends none, and the one look
+the init makes can come before qcom_battmgr reports the charger: on the
+tablet (27 Nov 2026, brick in across a reboot) the only line was
+"end: gate: usb not online" and the battery charged at 5 V until a
+replug.
+
+Add a boot look (iceland_bootlook.h): 15 s after the load and every
+15 s up to 600 s, read the usb supply and, while no start of this boot
+has written to a pump or switched D+/D-, queue the same work a plug
+event queues (work_fn with from_arm). Every gate, refusal re-read,
+limit and the one-session-per-plug-in rule stay the driver's: the look
+only reads the supply and the module's own state, never a pump
+register. A start that switched D+/D- and received no frame logs that
+the adapter may still hold an earlier round (a reboot during a
+session) and asks for a replug; nothing is retried. The look is
+cancelled first at unload. tests/test_bootlook.c covers the decision
+(kick / retry / done / timeout, the bounded kick count, the replug
+hint); the driver's own host tests are unchanged.
+
+Based on dappermint/iceland-supervooc commit 614469fabe59 ("ci: run the host tests on every push");
+builds on DocZ13's SC8547D handover in iceland-linux issue #2 and on OnePlus's open-source oplus_chg code.
+Link: https://github.com/dappermint/iceland-supervooc
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ .../power/supply/iceland-supervooc/CREDITS    |  3 +-
+ .../iceland-supervooc/iceland_bootlook.h      | 40 ++++++++++++++++
+ .../iceland-supervooc/iceland_supervooc.c     | 48 +++++++++++++++++++
+ .../supply/iceland-supervooc/tests/Makefile   |  3 +-
+ .../iceland-supervooc/tests/test_bootlook.c   | 45 +++++++++++++++++
+ 5 files changed, 137 insertions(+), 2 deletions(-)
+ create mode 100644 drivers/power/supply/iceland-supervooc/iceland_bootlook.h
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/test_bootlook.c
+
+diff --git a/drivers/power/supply/iceland-supervooc/CREDITS b/drivers/power/supply/iceland-supervooc/CREDITS
+index 3bcc6431c3d8d..845828a68e88e 100644
+--- a/drivers/power/supply/iceland-supervooc/CREDITS
++++ b/drivers/power/supply/iceland-supervooc/CREDITS
+@@ -11,7 +11,8 @@ OnePlus: the open-source oplus_chg code (oplus_ap_voocphy.c) the frame engine fo
+ 
+ Iceland changes on top (separate commits, by mzak): built as a module that refuses to load without
+ enable=1; with ICELAND_SUPERVOOC_AUTO (q92e on) it loads after qcom_battmgr (softdep) with the README's
+-automatic defaults (enable=1 stage=4 autostart=1); session end 85 % (dappermint: 90 %); CPU latency request 0 (dappermint: 400 us);
++automatic defaults (enable=1 stage=4 autostart=1); a boot look for a brick already plugged in at boot
++(iceland_bootlook.h, tests/test_bootlook.c; q92f); session end 85 % (dappermint: 90 %); CPU latency request 0 (dappermint: 400 us);
+ auth_gate=1 by default; a build-time assert of the 7.3 A ceiling; the battmgr charge pump hold readable
+ at /sys/module/qcom_battmgr/parameters/oplus_pump_hold. The thermal guards are dappermint's, unchanged
+ (connector 60 C, pump step-down 66 C, pump limit 70 C, his taper / ladder). The stock connector cut and
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_bootlook.h b/drivers/power/supply/iceland-supervooc/iceland_bootlook.h
+new file mode 100644
+index 0000000000000..5aee227c8b5ec
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/iceland_bootlook.h
+@@ -0,0 +1,40 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * iceland: the boot look of the automatic stage. A brick that is already plugged in at boot sends no plug event, and the
++ * one look dappermint's init makes can come before qcom_battmgr reports the charger (online / DCP). From IB_SETTLE_MS after
++ * the load and every IB_EVERY_MS up to IB_LOOK_MS, the module's boot work reads the usb supply and, while no start of this
++ * plug-in has written to a pump or switched D+/D-, kicks the same work a plug event queues (work_fn, from_arm): his gates,
++ * refusal re-reads and limits decide everything. Pure logic, shared with tests/test_bootlook.c.
++ */
++#ifndef ICELAND_BOOTLOOK_H
++#define ICELAND_BOOTLOOK_H
++
++#define IB_SETTLE_MS	15000	/* the first look: charger detection and the gauge settle after qcom_battmgr is up */
++#define IB_EVERY_MS	15000
++#define IB_LOOK_MS	600000	/* the last look, from the load (27 Nov: the charger reported online only ~240 s after a boot) */
++
++enum { IB_RETRY, IB_KICK, IB_DONE, IB_TIMEOUT };
++
++/*
++ * started = a start of this boot wrote to a pump or switched D+/D- (ended && !refused): the plug-in is used, his unplug rule
++ * owns the next one. busy = a session or a queued work runs. A start refused before any write keeps the look going: work_fn
++ * itself waits V4_RECHECK_MS between those re-reads.
++ */
++static inline int ib_next(int started, int busy, int online, int dcp, int ms_since_load)
++{
++	if (started)
++		return IB_DONE;
++	if (ms_since_load >= IB_LOOK_MS)
++		return IB_TIMEOUT;
++	if (busy || !online || !dcp)
++		return IB_RETRY;
++	return IB_KICK;
++}
++
++/* a start that switched D+/D- and received no frame at all: the adapter may still hold an earlier round (a reboot during a session) */
++static inline int ib_replug_hint(int mux_switched, int nframes)
++{
++	return mux_switched && nframes == 0;
++}
++
++#endif
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+index 12bcface13292..07271fb436a0a 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
++++ b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+@@ -47,6 +47,7 @@
+ #include <linux/workqueue.h>
+ 
+ #include "vooc_logic.h"
++#include "iceland_bootlook.h"
+ 
+ #define PUMP_NODE_PARENT	"i2c@980000"	/* primary pump bus */
+ #define PUMP_NODE_PARENT2	"i2c@890000"	/* secondary pump bus, pumps=2 only */
+@@ -143,6 +144,8 @@ static struct {
+ 	struct notifier_block nb;
+ 	struct work_struct work;
+ 	struct delayed_work rearm;	/* autostart: the unplug check after a session's end */
++	struct delayed_work boot;	/* iceland: autostart, the brick already plugged in at boot (iceland_bootlook.h) */
++	ktime_t t_load;
+ 	struct workqueue_struct *q;	/* the module's own: a 75 min session must not occupy a system worker */
+ 	struct wakeup_source *ws;	/* held from the start of a session to the end of its exit ladder and firmware restore */
+ 	ktime_t t_end;
+@@ -1314,6 +1317,44 @@ static int psy_event(struct notifier_block *nb, unsigned long ev, void *data)
+ 	return NOTIFY_OK;
+ }
+ 
++/*
++ * iceland: the boot look (iceland_bootlook.h). It only queues the work a plug event queues; it reads the usb supply and the
++ * module's own state, never a pump register, and stops for good once a start of this boot wrote to a pump or switched D+/D-.
++ */
++static void boot_fn(struct work_struct *w)
++{
++	struct power_supply *usb;
++	int online = 0, type = 0, ms, next;
++
++	if (READ_ONCE(M.unloading))
++		return;
++	ms = min_t(s64, ktime_ms_delta(ktime_get(), M.t_load), INT_MAX);
++	usb = power_supply_get_by_name("qcom-battmgr-usb");
++	if (usb) {
++		if (psv(usb, POWER_SUPPLY_PROP_ONLINE, &online) || psv(usb, POWER_SUPPLY_PROP_USB_TYPE, &type))
++			online = 0;
++		power_supply_put(usb);
++	}
++	next = ib_next(M.ended && !M.refused, atomic_read(&M.busy), online, type == POWER_SUPPLY_USB_TYPE_DCP, ms);
++	switch (next) {
++	case IB_DONE:
++		if (ib_replug_hint(S.sw_wr, S.nframes))
++			pr_warn("boot look: the adapter sent no frame after the D+/D- switch; it may still hold an earlier round (a reboot during a session): unplug and replug the brick\n");
++		return;
++	case IB_TIMEOUT:
++		pr_info("boot look: no automatic start in %d s after the load (usb online %d, type %d); the next plug-in starts one\n", IB_LOOK_MS / 1000, online, type);
++		return;
++	case IB_KICK:
++		if (!atomic_cmpxchg(&M.busy, 0, 1)) {
++			pr_info("boot look: DCP charger online at +%d s after the load: the plug-in path runs\n", ms / 1000);
++			M.from_arm = true;
++			queue_work(M.q, &M.work);
++		}
++		break;
++	}
++	queue_delayed_work(M.q, &M.boot, msecs_to_jiffies(IB_EVERY_MS));
++}
++
+ static ssize_t start_write(struct file *f, const char __user *buf, size_t len, loff_t *pos)
+ {
+ 	bool v;
+@@ -1506,6 +1547,7 @@ static int __init vooc_init(void)
+ 	init_waitqueue_head(&M.wq);
+ 	INIT_WORK(&M.work, work_fn);
+ 	INIT_DELAYED_WORK(&M.rearm, rearm_fn);
++	INIT_DELAYED_WORK(&M.boot, boot_fn);
+ 	M.nb.notifier_call = psy_event;
+ 	M.ws = wakeup_source_register(NULL, KBUILD_MODNAME);
+ 	if (!M.ws)
+@@ -1547,6 +1589,11 @@ static int __init vooc_init(void)
+ 		M.from_arm = true;
+ 		queue_work(M.q, &M.work);
+ 	}
++	/* iceland: that look can come before qcom_battmgr reports the charger; look again from IB_SETTLE_MS (iceland_bootlook.h) */
++	if (auto_start) {
++		M.t_load = ktime_get();
++		queue_delayed_work(M.q, &M.boot, msecs_to_jiffies(IB_SETTLE_MS));
++	}
+ 	pr_info("stage %u, pumps %u, autostart %d\n", stage, pumps, auto_start);
+ 	return 0;
+ rm:
+@@ -1574,6 +1621,7 @@ static void __exit vooc_exit(void)
+ 	power_supply_unreg_notifier(&M.nb);
+ 	M.unloading = true;
+ 	wake_up(&M.wq);
++	cancel_delayed_work_sync(&M.boot);	/* iceland: before the work: the boot look queues it */
+ 	cancel_delayed_work_sync(&M.rearm);
+ 	cancel_work_sync(&M.work);	/* a running session ends through its exit path first */
+ 	cancel_delayed_work_sync(&M.rearm);
+diff --git a/drivers/power/supply/iceland-supervooc/tests/Makefile b/drivers/power/supply/iceland-supervooc/tests/Makefile
+index 242ffbc286495..4718b9d103325 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/Makefile
++++ b/drivers/power/supply/iceland-supervooc/tests/Makefile
+@@ -2,13 +2,14 @@
+ #   make test       the frame logic against a trace of the stock firmware, every limit crossed, the write tables, the driver's construction rules
+ #   make mutations  the same tests against deliberately broken copies of the logic and of the driver; each copy must fail (about 10 minutes)
+ CFLAGS ?= -Wall -Wextra -O1
+-TESTS := test_logic test_stage3 test_stage3b test_stage4
++TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook
+ 
+ test: $(TESTS)
+ 	./test_logic
+ 	./test_stage3
+ 	./test_stage3b
+ 	./test_stage4
++	./test_bootlook
+ 	python3 check-construct.py
+ 
+ test_%: test_%.c ../vooc_logic.h $(wildcard capture_*.h)
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_bootlook.c b/drivers/power/supply/iceland-supervooc/tests/test_bootlook.c
+new file mode 100644
+index 0000000000000..160e64bc3da5b
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/test_bootlook.c
+@@ -0,0 +1,45 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Host test for iceland_bootlook.h (iceland, on top of dappermint's driver): the boot look for a brick already plugged in
++ * at boot. cc -I.. test_bootlook.c -o test_bootlook && ./test_bootlook. Expected values are literals.
++ */
++#include <stdio.h>
++#include <iceland_bootlook.h>
++
++static int fails, checks;
++#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s  ", __FILE__, __LINE__, #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++int main(void)
++{
++	int ms, started, busy, online, dcp;
++
++	CHECK(IB_SETTLE_MS == 15000 && IB_EVERY_MS == 15000 && IB_LOOK_MS == 600000, "timing constants");
++	/* the brick in at boot, charger reported at +15 s: one kick */
++	CHECK(ib_next(0, 0, 1, 1, 15000) == IB_KICK, "online DCP, nothing started: kick");
++	/* not yet online / not DCP / a session or work running: look again */
++	CHECK(ib_next(0, 0, 0, 1, 15000) == IB_RETRY, "offline");
++	CHECK(ib_next(0, 0, 1, 0, 15000) == IB_RETRY, "online but not DCP (SDP, CDP, PD, unknown)");
++	CHECK(ib_next(0, 1, 1, 1, 15000) == IB_RETRY, "busy");
++	/* a start that wrote or switched: done for good, whatever the supply says (no loop, his unplug rule) */
++	for (busy = 0; busy < 2; busy++)
++		for (online = 0; online < 2; online++)
++			for (dcp = 0; dcp < 2; dcp++)
++				for (ms = 0; ms <= 700000; ms += 5000)
++					CHECK(ib_next(1, busy, online, dcp, ms) == IB_DONE, "started -> done (%d %d %d %d)", busy, online, dcp, ms);
++	/* the window: never a kick at or after 600 s */
++	for (started = 0; started < 1; started++)
++		for (ms = 600000; ms <= 900000; ms += 1000)
++			CHECK(ib_next(0, 0, 1, 1, ms) == IB_TIMEOUT, "window over at %d ms", ms);
++	CHECK(ib_next(0, 0, 1, 1, 599999) == IB_KICK, "last moment inside the window");
++	/* the number of kicks a stuck refusal can cause: at most one per look in the window */
++	{
++		int kicks = 0;
++		for (ms = IB_SETTLE_MS; ms < 2 * IB_LOOK_MS; ms += IB_EVERY_MS)
++			kicks += ib_next(0, 0, 1, 1, ms) == IB_KICK;
++		CHECK(kicks == 39, "kicks in the window %d (want 39: 15..585 s every 15 s)", kicks);
++	}
++	/* the replug hint: switched and no frame only */
++	CHECK(ib_replug_hint(1, 0) == 1 && ib_replug_hint(1, 1) == 0 && ib_replug_hint(0, 0) == 0 && ib_replug_hint(0, 17) == 0, "replug hint");
++	printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
++	return fails != 0;
++}
+-- 
+2.43.0
+
