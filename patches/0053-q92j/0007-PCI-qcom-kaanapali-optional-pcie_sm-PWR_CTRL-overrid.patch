@@ -1,0 +1,152 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sat, 28 Nov 2026 10:16:12 +0200
+Subject: [PATCH 7/7] PCI: qcom: kaanapali: optional pcie_sm PWR_CTRL override
+ across suspend
+
+Mainline pcie-qcom never runs the PCIe state manager (pcie_sm / CESTA)
+program. The downstream pci-msm driver sets the state manager's
+PWR_CTRL / PWR_CTRL_MASK override to 1 at init in that case, because
+otherwise the AOSS counts the PCI0 requestor as busy and the SoC does
+not get past CX collapse. armada-os/armada patch 0566 does the same for
+SM8750 at boot; TheMojoMan c734b9671 applies it around s2idle.
+
+Add a default-off switch, pcie_qcom.kaanapali_sm_override (0644): when
+set, PCIe0 of Kaanapali writes the override just before the controller
+suspends (while it is still powered) and restores the values it read
+there after resume. With the switch off the block is only mapped, never
+read or written.
+
+The addresses are Kaanapali's own, from the stock vendor devicetree
+(pcie@1c00000 reg "pcie_sm" = 0x1d07000 + 0x7000) and the stock boot
+arguments (pci-msm-drv.pcie_sm_regs=0x1D07000,0x1040,0x1048,...); they
+equal the SM8750 values of the peer code.
+
+Based-on: armada-os/armada 008e910e (patch 0566)
+Based-on: TheMojoMan/oneplus-erhai-linux c734b96719e1
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 69 +++++++++++++++++++++++++-
+ 1 file changed, 68 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index c766c303a236a..efa79af16d5bc 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -334,6 +334,28 @@ MODULE_PARM_DESC(suspend_linkoff, "iceland: 1 = Kaanapali link to L2 and off in
+ static bool shutdown_l2;
+ module_param(shutdown_l2, bool, 0444);
+ MODULE_PARM_DESC(shutdown_l2, "iceland: 1 = link to L2 and controller IRQs masked at shutdown / reboot (default 0)");
++/*
++ * kaanapali_sm_override - Kaanapali PCIe0 (WLAN): set the PCIe state manager's
++ *     (pcie_sm / CESTA) PWR_CTRL and PWR_CTRL_MASK to 1 just before the controller
++ *     suspends and restore the values read there after resume. The downstream
++ *     pci-msm driver sets this override at init when it does not run the state
++ *     manager program ("if the override is not done then CX power collapse won't
++ *     happen"); mainline never runs that program, so the AOSS may count the PCI0
++ *     requestor busy for the whole sleep (armada 0566, TheMojoMan c734b9671 for
++ *     SM8750). Addresses: stock Kaanapali DT pcie@1c00000 "pcie_sm" = 0x1d07000 +
++ *     0x7000, stock bootargs pci-msm-drv.pcie_sm_regs=0x1D07000,0x1040,0x1048.
++ *     0 (default) = the block is mapped but never read or written. Writable at
++ *     runtime: the value at the next suspend counts.
++ */
++#define KAANAPALI_PCIE0_PARF			0x01c00000
++#define KAANAPALI_PCIE_SM_PHYS			0x01d07000
++#define KAANAPALI_PCIE_SM_SIZE			0x7000
++#define KAANAPALI_PCIE_SM_PWR_CTRL		0x1040
++#define KAANAPALI_PCIE_SM_PWR_CTRL_MASK		0x1048
++static bool kaanapali_sm_override;
++module_param(kaanapali_sm_override, bool, 0644);
++MODULE_PARM_DESC(kaanapali_sm_override,
++		 "iceland: 1 = Kaanapali PCIe0 pcie_sm override across suspend (default 0)");
+ 
+ struct qcom_pcie_perst {
+ 	struct list_head list;
+@@ -361,6 +383,10 @@ struct qcom_pcie {
+ 	int global_irq;
+ 	bool use_pm_opp;
+ 	struct mutex reset_lock;
++	/* iceland: Kaanapali PCIe0 pcie_sm mapping and the values saved by the suspend override */
++	void __iomem *kp_sm;
++	u32 kp_sm_saved[2];
++	bool kp_sm_set;
+ };
+ 
+ #define to_qcom_pcie(x)		dev_get_drvdata((x)->dev)
+@@ -2478,6 +2504,14 @@ static int qcom_pcie_probe(struct platform_device *pdev)
+ 	/* Kaanapali collapses CX in s2idle and the controller loses its state with it */
+ 	if (suspend_linkoff && of_device_is_compatible(dev->of_node, "qcom,kaanapali-pcie"))
+ 		pp->suspend_poweroff = true;
++	/* iceland: map (never touch here) the PCIe0 state manager for kaanapali_sm_override */
++	if (of_device_is_compatible(dev->of_node, "qcom,kaanapali-pcie")) {
++		struct resource *pr = platform_get_resource_byname(pdev, IORESOURCE_MEM, "parf");
++
++		if (pr && pr->start == KAANAPALI_PCIE0_PARF)
++			pcie->kp_sm = devm_ioremap(dev, KAANAPALI_PCIE_SM_PHYS,
++						   KAANAPALI_PCIE_SM_SIZE);
++	}
+ 
+ 	ret = qcom_pcie_parse_ports(pcie);
+ 	if (ret) {
+@@ -2576,6 +2610,34 @@ static void qcom_pcie_shutdown(struct platform_device *pdev)
+ 	pm_runtime_disable(&pdev->dev);
+ }
+ 
++/* iceland: kaanapali_sm_override, set while the controller is still powered (link up) */
++static void qcom_pcie_kp_sm_set(struct qcom_pcie *pcie, struct device *dev)
++{
++	if (!kaanapali_sm_override || !pcie->kp_sm || pcie->kp_sm_set)
++		return;
++
++	pcie->kp_sm_saved[0] = readl(pcie->kp_sm + KAANAPALI_PCIE_SM_PWR_CTRL);
++	pcie->kp_sm_saved[1] = readl(pcie->kp_sm + KAANAPALI_PCIE_SM_PWR_CTRL_MASK);
++	writel(1, pcie->kp_sm + KAANAPALI_PCIE_SM_PWR_CTRL);
++	writel(1, pcie->kp_sm + KAANAPALI_PCIE_SM_PWR_CTRL_MASK);
++	pcie->kp_sm_set = true;
++	dev_info(dev, "iceland: pcie_sm PWR_CTRL override set for suspend (was %#x / %#x)\n",
++		 pcie->kp_sm_saved[0], pcie->kp_sm_saved[1]);
++}
++
++/* ... and restored once the controller is powered again */
++static void qcom_pcie_kp_sm_restore(struct qcom_pcie *pcie, struct device *dev)
++{
++	if (!pcie->kp_sm_set)
++		return;
++
++	writel(pcie->kp_sm_saved[0], pcie->kp_sm + KAANAPALI_PCIE_SM_PWR_CTRL);
++	writel(pcie->kp_sm_saved[1], pcie->kp_sm + KAANAPALI_PCIE_SM_PWR_CTRL_MASK);
++	pcie->kp_sm_set = false;
++	dev_info(dev, "iceland: pcie_sm PWR_CTRL override restored (%#x / %#x)\n",
++		 pcie->kp_sm_saved[0], pcie->kp_sm_saved[1]);
++}
++
+ static int qcom_pcie_suspend_noirq(struct device *dev)
+ {
+ 	struct qcom_pcie *pcie;
+@@ -2589,9 +2651,13 @@ static int qcom_pcie_suspend_noirq(struct device *dev)
+ 	if (!pcie)
+ 		return 0;
+ 
++	qcom_pcie_kp_sm_set(pcie, dev);
++
+ 	ret = dw_pcie_suspend_noirq(pcie->pci, false);
+-	if (ret)
++	if (ret) {
++		qcom_pcie_kp_sm_restore(pcie, dev);
+ 		return ret;
++	}
+ 
+ 	if (pcie->pci->suspended) {
+ 		ret = icc_disable(pcie->icc_mem);
+@@ -2702,6 +2768,7 @@ static int qcom_pcie_resume_noirq(struct device *dev)
+ 	}
+ 
+ 	qcom_pcie_icc_opp_update(pcie);
++	qcom_pcie_kp_sm_restore(pcie, dev);
+ 
+ 	return 0;
+ disable_icc_mem:
+-- 
+2.43.0
+

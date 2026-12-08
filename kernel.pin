@@ -177,6 +177,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc4-iceland-00835-g7021a7e9a239.
 # q92h (28 Nov 2026) = q92g + 0052-q92h: glink channel reuse, remoteproc pas stop order, DSI TX buffer pin, geni I2C clock map, DP IRQ_HPD with the PHY off, camss sensor link rates.
 # Kernel 7.4.0-rc4-iceland-00841-ge64c81cb1043.
+# q92j (29 Nov 2026) = q92h + 0053-q92j: pwrkey wakeups, sched/fair and sched/topology, devfreq, cpuidle, kaanapali egpio, optional pcie_sm override.
+# Kernel 7.4.0-rc4-iceland-00848-gf4a7ee296e29.
 
 # Tree hash expected after each series on v7.4-rc4 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=ab755f7a527baeef80e230d9552990af430016bb
@@ -231,3 +233,4 @@ TREE_AFTER_0049_q92e=274f1c62467eba561dce01dde8ff585350adbe29
 TREE_AFTER_0050_q92f=c53e7b89a5daf2d8ee7bcc86627c6463982f8ccf
 TREE_AFTER_0051_q92g=d1761a94b0e300fe35b85925bcb4ace020ddb461
 TREE_AFTER_0052_q92h=ec45507d6f9aba355590a1b995eedfd4f014d2e2
+TREE_AFTER_0053_q92j=ae58f139eee9d7e5107ab7933df133ab9ebf6e45

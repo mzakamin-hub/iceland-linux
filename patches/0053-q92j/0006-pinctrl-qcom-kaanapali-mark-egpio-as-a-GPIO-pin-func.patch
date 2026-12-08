@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Date: Thu, 26 Nov 2026 11:21:10 +0100
+Subject: [PATCH 6/7] pinctrl: qcom: kaanapali: mark egpio as a GPIO pin
+ function
+
+The egpio function in the kaanapali driver is registered as a strict pin
+function. With strict pinmux, a pin muxed to egpio cannot then be
+requested as a GPIO.
+
+Use MSM_GPIO_PIN_FUNCTION() to tell the pinctrl core that this pin can
+be used as a GPIO.
+
+Fixes: 35ff9c6b318a ("pinctrl: qcom: add the tlmm driver for Kaanapali platforms")
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261126-qcom-pinctrl-egpio-v2-6-521fb057d3bd@oss.qualcomm.com
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+[mzak: picked for the iceland kernel q92i from linux-next commit f0426d6bf627 (next-20261127) (survey 28 Nov 2026, docs/FULL-SURVEY-2026-11-28.md); upstream author Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>; applies unchanged on q92h]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ drivers/pinctrl/qcom/pinctrl-kaanapali.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-kaanapali.c b/drivers/pinctrl/qcom/pinctrl-kaanapali.c
+index e9351e29d38ed..85ff2f165c004 100644
+--- a/drivers/pinctrl/qcom/pinctrl-kaanapali.c
++++ b/drivers/pinctrl/qcom/pinctrl-kaanapali.c
+@@ -1374,7 +1374,7 @@ static const struct pinfunction kaanapali_functions[] = {
+ 	MSM_PIN_FUNCTION(ddr_pxi2),
+ 	MSM_PIN_FUNCTION(ddr_pxi3),
+ 	MSM_PIN_FUNCTION(dp_hot),
+-	MSM_PIN_FUNCTION(egpio),
++	MSM_GPIO_PIN_FUNCTION(egpio),
+ 	MSM_PIN_FUNCTION(gcc_gp1),
+ 	MSM_PIN_FUNCTION(gcc_gp2),
+ 	MSM_PIN_FUNCTION(gcc_gp3),
+-- 
+2.43.0
+
