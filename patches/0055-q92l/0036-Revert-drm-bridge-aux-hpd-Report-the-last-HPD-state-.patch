@@ -5,6 +5,8 @@ Subject: [PATCH 36/57] Revert "drm/bridge: aux-hpd: Report the last HPD state
  when HPD is enabled"
 
 This reverts commit 4677e42915f8f1109e5fee424938957e75caaa0c.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
 ---
  drivers/gpu/drm/bridge/aux-hpd-bridge.c | 21 ---------------------
  1 file changed, 21 deletions(-)

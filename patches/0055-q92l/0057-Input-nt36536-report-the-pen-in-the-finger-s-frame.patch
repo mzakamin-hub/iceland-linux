@@ -25,6 +25,7 @@ on the same controller tb323fu 0153 found byte 73 along raw Y and byte 74
 against raw X, which after this transform are the landscape X and Y. To be
 confirmed with a pen on this tablet.
 
+Signed-off-by: mzak <mzak.amin@gmail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
  drivers/input/touchscreen/nt36536/nt36xxx.c | 26 +++++++++++++++++----
