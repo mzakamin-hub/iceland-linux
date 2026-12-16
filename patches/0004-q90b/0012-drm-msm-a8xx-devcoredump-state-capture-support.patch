@@ -35,10 +35,10 @@ index 1e246616f83f3..b5d64ee7eb741 100644
  msm-display-$(CONFIG_DRM_MSM_HDMI) += \
  	hdmi/hdmi.o \
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
-index f7273914f28f4..3f1aeeb5ab072 100644
+index 52f9f87aa4eb4..6a83cdb475f1b 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
-@@ -2920,9 +2920,16 @@ const struct adreno_gpu_funcs a8xx_gpu_funcs = {
+@@ -2922,9 +2922,16 @@ const struct adreno_gpu_funcs a8xx_gpu_funcs = {
  		.active_ring = a6xx_active_ring,
  		.irq = a8xx_irq,
  		.destroy = a6xx_destroy,
@@ -56,10 +56,10 @@ index f7273914f28f4..3f1aeeb5ab072 100644
  		.create_private_vm = a6xx_create_private_vm,
  		.get_rptr = a6xx_get_rptr,
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index e10fa401bf25d..50e18486e4111 100644
+index 63d2b5a981124..ce719a1ed944a 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-@@ -370,4 +370,9 @@ void a8xx_preempt_irq(struct msm_gpu *gpu);
+@@ -371,4 +371,9 @@ void a8xx_preempt_irq(struct msm_gpu *gpu);
  bool a8xx_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
  void a8xx_perfcntr_flush(struct msm_gpu *gpu);
  void a8xx_recover(struct msm_gpu *gpu);

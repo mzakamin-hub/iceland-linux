@@ -101,7 +101,7 @@ index 08b7070201ec4..854148732140c 100644
  		wait_for_completion(&a6xx_gpu->base.fault_coredump_done);
  	} while (true);
 diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
-index 76a1cae7b05b8..bd536158d2031 100644
+index 553dfbf0546fb..d0f58bf75387c 100644
 --- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
 +++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
 @@ -289,7 +289,8 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,

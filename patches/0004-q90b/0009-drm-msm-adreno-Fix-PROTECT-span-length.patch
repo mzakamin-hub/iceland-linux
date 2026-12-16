@@ -11,7 +11,7 @@ Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index 4511b7112bd8f..e10fa401bf25d 100644
+index 44b7acb033154..63d2b5a981124 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 @@ -244,7 +244,7 @@ struct a7xx_cp_smmu_info {

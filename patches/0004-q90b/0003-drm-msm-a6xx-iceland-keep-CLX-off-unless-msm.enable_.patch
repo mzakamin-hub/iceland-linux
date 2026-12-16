@@ -26,7 +26,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  3 files changed, 18 insertions(+)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
-index a9f9fa2adadf5..7479bed01c750 100644
+index 5b4459826037f..830c739de46b8 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
 @@ -938,6 +938,19 @@ static int a6xx_hfi_enable_clx(struct a6xx_gmu *gmu)

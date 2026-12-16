@@ -56,10 +56,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  7 files changed, 108 insertions(+), 21 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-index 848bcba5a84af..975b819bcd2e0 100644
+index 427a17f342de1..3f24ae9844631 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-@@ -301,6 +301,38 @@ int a6xx_gmu_wait_for_idle(struct a6xx_gmu *gmu)
+@@ -307,6 +307,38 @@ int a6xx_gmu_wait_for_idle(struct a6xx_gmu *gmu)
  	return spin_until(a6xx_gmu_check_idle_level(gmu));
  }
  
@@ -99,7 +99,7 @@ index 848bcba5a84af..975b819bcd2e0 100644
  {
  	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
-index d3f6cd8b97413..1a2f82df66424 100644
+index b9e966e602e23..ae6f71c8c4f4b 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
 @@ -60,6 +60,13 @@ struct a6xx_bcm {
@@ -117,7 +117,7 @@ index d3f6cd8b97413..1a2f82df66424 100644
  	struct device *dev;
  
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
-index 92e8c8abb86da..f7273914f28f4 100644
+index 3e4afaa5345fd..52f9f87aa4eb4 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
 @@ -84,12 +84,14 @@ static int fenced_write(struct a6xx_gpu *a6xx_gpu, u32 offset, u32 value, u32 ma
@@ -141,7 +141,7 @@ index 92e8c8abb86da..f7273914f28f4 100644
  	}
  
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index 79912a33e17cf..8091106390f47 100644
+index 62a19e22e2300..95bf3964e13ae 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 @@ -289,6 +289,7 @@ int a6xx_gmu_resume(struct a6xx_gpu *gpu);
@@ -153,10 +153,10 @@ index 79912a33e17cf..8091106390f47 100644
  bool a6xx_gmu_isidle(struct a6xx_gmu *gmu);
  
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_preempt.c b/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
-index 1e599d4ddea1c..e2669fee65a01 100644
+index df8d4f3e8d4c1..6712dbac24ceb 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
-@@ -170,6 +170,7 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
+@@ -188,6 +188,7 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
  	unsigned long flags;
  	struct msm_ringbuffer *ring;
  	unsigned int cntl;
@@ -164,7 +164,7 @@ index 1e599d4ddea1c..e2669fee65a01 100644
  	bool sysprof;
  
  	if (gpu->nr_rings == 1)
-@@ -247,13 +248,22 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
+@@ -265,13 +266,22 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
  	/* Set the keepalive bit to keep the GPU ON until preemption is complete */
  	a6xx_preempt_keepalive_vote(gpu, true);
  
@@ -194,7 +194,7 @@ index 1e599d4ddea1c..e2669fee65a01 100644
  
  	a6xx_gpu->next_ring = ring;
  
-@@ -273,7 +283,9 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
+@@ -291,7 +301,9 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
  	set_preempt_state(a6xx_gpu, PREEMPT_TRIGGERED);
  
  	/* Trigger the preemption */
@@ -235,10 +235,10 @@ index df36c945b836b..84c8e466c9b41 100644
 +	kthread_queue_work(gpu->worker, &gpu->recover_work);
 +}
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_preempt.c b/drivers/gpu/drm/msm/adreno/a8xx_preempt.c
-index 6cb53a0718018..91e095dfef525 100644
+index 0e0503ed54a1d..7dc94970cfb30 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_preempt.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_preempt.c
-@@ -151,6 +151,7 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
+@@ -156,6 +156,7 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
  	unsigned long flags;
  	struct msm_ringbuffer *ring;
  	unsigned int cntl;
@@ -246,7 +246,7 @@ index 6cb53a0718018..91e095dfef525 100644
  	bool sysprof;
  
  	if (gpu->nr_rings == 1)
-@@ -228,13 +229,22 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
+@@ -233,13 +234,22 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
  	/* Set the keepalive bit to keep the GPU ON until preemption is complete */
  	a8xx_preempt_keepalive_vote(gpu, true);
  
@@ -276,7 +276,7 @@ index 6cb53a0718018..91e095dfef525 100644
  
  	a6xx_gpu->next_ring = ring;
  
-@@ -254,6 +264,8 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
+@@ -259,6 +269,8 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
  	set_preempt_state(a6xx_gpu, PREEMPT_TRIGGERED);
  
  	/* Trigger the preemption */

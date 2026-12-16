@@ -100,7 +100,7 @@ index e3c8181df6bd0..90e27d0b165c6 100644
  	drm_connector_put(connector);
  }
 diff --git a/drivers/gpu/drm/i915/display/intel_dp.c b/drivers/gpu/drm/i915/display/intel_dp.c
-index 47741957935ae..4cc70b8bb0b62 100644
+index 8a7b0ec5eddf7..d9e010a28b7b9 100644
 --- a/drivers/gpu/drm/i915/display/intel_dp.c
 +++ b/drivers/gpu/drm/i915/display/intel_dp.c
 @@ -6841,7 +6841,8 @@ static int intel_dp_connector_atomic_check(struct drm_connector *_connector,

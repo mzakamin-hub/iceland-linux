@@ -84,7 +84,7 @@ index 005a704624730..ab0deb50c66a1 100644
  }
  
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index ddaa760485091..5004a0b1cdc97 100644
+index 9c2a5b676852b..cb3631f6c56da 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -2433,6 +2433,8 @@ static inline void ufshcd_send_command(struct ufs_hba *hba,

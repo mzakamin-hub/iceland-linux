@@ -52,10 +52,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 25 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 5004a0b1cdc97..d00ae3b01b85a 100644
+index cb3631f6c56da..ae9a4703da439 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
-@@ -11483,12 +11483,14 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
+@@ -11484,12 +11484,14 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
  
  	/* Initialize hba, detect and initialize UFS device */
  	ktime_t probe_start = ktime_get();
@@ -71,7 +71,7 @@ index 5004a0b1cdc97..d00ae3b01b85a 100644
  
  	if (hba->mcq_enabled)
  		ufshcd_config_mcq(hba);
-@@ -11505,16 +11507,16 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
+@@ -11506,16 +11508,16 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
  	/* Verify device initialization by sending NOP OUT UPIU */
  	err = ufshcd_verify_dev_init(hba);
  	if (err)
@@ -91,7 +91,7 @@ index 5004a0b1cdc97..d00ae3b01b85a 100644
  
  	err = ufshcd_post_device_init(hba);
  
-@@ -11532,6 +11534,25 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
+@@ -11533,6 +11535,25 @@ int ufshcd_init(struct ufs_hba *hba, void __iomem *mmio_base, unsigned int irq)
  	ufshcd_pm_qos_init(hba);
  	return 0;
  

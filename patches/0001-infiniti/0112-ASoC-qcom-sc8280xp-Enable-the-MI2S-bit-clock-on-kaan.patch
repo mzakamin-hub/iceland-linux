@@ -11,10 +11,10 @@ Signed-off-by: Victor Fuentes <victor@vlinkz.dev>
  1 file changed, 1 insertion(+)
 
 diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
-index e136407c56bfd..c1cede8a850fb 100644
+index 874b4a19c78ac..6feb1095a9828 100644
 --- a/sound/soc/qcom/sc8280xp.c
 +++ b/sound/soc/qcom/sc8280xp.c
-@@ -590,6 +590,7 @@ static const struct qcom_snd_soc_common kaanapali_priv_data = {
+@@ -603,6 +603,7 @@ static const struct qcom_snd_soc_common kaanapali_priv_data = {
  	.driver_name = "kaanapali",
  	.dapm_widgets = sc8280xp_dapm_widgets,
  	.num_dapm_widgets = ARRAY_SIZE(sc8280xp_dapm_widgets),

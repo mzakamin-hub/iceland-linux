@@ -26,7 +26,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  2 files changed, 6 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 736bfa12272a5..7540e3aede08c 100644
+index 9ac4fd0383031..a39e00e71cd6d 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -670,8 +670,11 @@ static const struct adreno_reglist_pipe a840_kgsl_eco_regs[] = {

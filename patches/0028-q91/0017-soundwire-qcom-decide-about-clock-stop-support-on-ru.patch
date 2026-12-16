@@ -43,7 +43,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 19 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
-index 4aafe82d2b680..51ae5a32ee7c7 100644
+index d471f65f6f435..74bf23cd69e63 100644
 --- a/drivers/soundwire/qcom.c
 +++ b/drivers/soundwire/qcom.c
 @@ -723,14 +723,10 @@ static int qcom_swrm_enumerate(struct sdw_bus *bus)
@@ -61,7 +61,7 @@ index 4aafe82d2b680..51ae5a32ee7c7 100644
  				found = true;
  				break;
  			}
-@@ -1867,12 +1863,31 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+@@ -1868,12 +1864,31 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
  	return 0;
  }
  

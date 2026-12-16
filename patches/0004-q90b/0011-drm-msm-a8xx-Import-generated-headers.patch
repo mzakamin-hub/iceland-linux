@@ -30,7 +30,7 @@ Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
  create mode 100644 drivers/gpu/drm/msm/adreno/catalog/adreno_pakala.h
 
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 55a805ab438cc..15fc10d5db688 100644
+index eb805168e2d64..166ff5a19c7ba 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -10,6 +10,14 @@
@@ -56,7 +56,7 @@ index 55a805ab438cc..15fc10d5db688 100644
  	}, {
  		.chip_ids = ADRENO_CHIP_IDS(0x44070001),
  		.family = ADRENO_8XX_GEN2,
-@@ -1619,6 +1628,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1621,6 +1630,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			{ 357, 2 },
  			{ 284, 3 },
  		),
@@ -64,7 +64,7 @@ index 55a805ab438cc..15fc10d5db688 100644
  	}, {
  		.chip_ids = ADRENO_CHIP_IDS(0x44050a01),
  		.family = ADRENO_8XX_GEN2,
-@@ -1664,6 +1674,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1666,6 +1676,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			{ 252, 2 },
  			{ 221, 3 },
  		),
@@ -72,7 +72,7 @@ index 55a805ab438cc..15fc10d5db688 100644
  	}, {
  		.chip_ids = ADRENO_CHIP_IDS(0x44010000),
  		.family = ADRENO_8XX_GEN1,
-@@ -1706,6 +1717,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1708,6 +1719,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			{ 242, 1 },
  			{ 221, 2 },
  		),
@@ -80,7 +80,7 @@ index 55a805ab438cc..15fc10d5db688 100644
  	}, {
  		.chip_ids = ADRENO_CHIP_IDS(0x44060000),
  		.family = ADRENO_8XX_GEN2,
-@@ -1748,6 +1760,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1751,6 +1763,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			{ 357, 2 },
  			{ 284, 3 },
  		),
@@ -88,7 +88,7 @@ index 55a805ab438cc..15fc10d5db688 100644
  	}, {
  		.chip_ids = ADRENO_CHIP_IDS(0x44041400),
  		.family = ADRENO_8XX_GEN2,
-@@ -1791,6 +1804,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1794,6 +1807,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			{ 0xd8, 0 },
  			{ 0x11c, 1 },
  		),
@@ -96,7 +96,7 @@ index 55a805ab438cc..15fc10d5db688 100644
  	}, {
  		.chip_ids = ADRENO_CHIP_IDS(0x44051401),
  		.family = ADRENO_8XX_GEN2,
-@@ -1834,6 +1848,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1837,6 +1851,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			{ 284, 2 },
  			{ 216, 3 },
  		),

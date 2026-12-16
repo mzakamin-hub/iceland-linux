@@ -26,10 +26,10 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
-index c8bc574076346..4c3d01af51ff6 100644
+index b55e969ad6fca..4e0a76f1f08fc 100644
 --- a/drivers/pmdomain/core.c
 +++ b/drivers/pmdomain/core.c
-@@ -3044,10 +3044,10 @@ static struct generic_pm_domain *genpd_get_from_provider(
+@@ -3047,10 +3047,10 @@ static struct generic_pm_domain *genpd_get_from_provider(
  
  	/* Check if we have such a provider in our array */
  	list_for_each_entry(provider, &of_genpd_providers, link) {

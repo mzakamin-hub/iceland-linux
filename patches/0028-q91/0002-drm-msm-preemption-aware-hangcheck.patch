@@ -255,7 +255,7 @@ index 6712dbac24ceb..c5877a21fc20d 100644
  	timer_setup(&a6xx_gpu->preempt_timer, a6xx_preempt_timer, 0);
  
 diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
-index dadfe4c694384..9218fc5671446 100644
+index 54f3374752317..553dfbf0546fb 100644
 --- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
 +++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
 @@ -335,7 +335,8 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,

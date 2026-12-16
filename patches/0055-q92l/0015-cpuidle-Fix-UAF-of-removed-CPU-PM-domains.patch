@@ -49,7 +49,7 @@ Signed-off-by: Loic Poulain <loic.poulain@oss.qualcomm.com>
  2 files changed, 24 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/cpuidle/cpuidle-psci-domain.c b/drivers/cpuidle/cpuidle-psci-domain.c
-index 8830453a70af7..6aa6e11353efc 100644
+index 67eced2d4e8a0..d481dcd46f86a 100644
 --- a/drivers/cpuidle/cpuidle-psci-domain.c
 +++ b/drivers/cpuidle/cpuidle-psci-domain.c
 @@ -149,8 +149,19 @@ static void psci_pd_remove(void)

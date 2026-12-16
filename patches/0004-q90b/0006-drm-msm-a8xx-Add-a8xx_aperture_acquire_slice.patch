@@ -12,10 +12,10 @@ Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
  2 files changed, 18 insertions(+), 4 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index 00cbed64cf56b..4511b7112bd8f 100644
+index c89e994ccfdba..44b7acb033154 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-@@ -348,6 +348,9 @@ void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
+@@ -349,6 +349,9 @@ void a6xx_flush(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
  void a6xx_flush_yield(struct msm_gpu *gpu, struct msm_ringbuffer *ring);
  int a6xx_zap_shader_init(struct msm_gpu *gpu);
  

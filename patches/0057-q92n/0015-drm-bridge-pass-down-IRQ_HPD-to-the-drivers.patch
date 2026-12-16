@@ -23,7 +23,7 @@ Link: https://lore.kernel.org/r/20261024-hpd-irq-events-v8-3-6ee949e7a384@oss.qu
  8 files changed, 15 insertions(+), 8 deletions(-)
 
 diff --git a/drivers/gpu/drm/bridge/lontium-lt9611uxc.c b/drivers/gpu/drm/bridge/lontium-lt9611uxc.c
-index b3bb7f2cebb3b..b1ffbab89a16e 100644
+index 8992222c6a5aa..93c99b889f44f 100644
 --- a/drivers/gpu/drm/bridge/lontium-lt9611uxc.c
 +++ b/drivers/gpu/drm/bridge/lontium-lt9611uxc.c
 @@ -429,7 +429,8 @@ static const struct drm_edid *lt9611uxc_bridge_edid_read(struct drm_bridge *brid

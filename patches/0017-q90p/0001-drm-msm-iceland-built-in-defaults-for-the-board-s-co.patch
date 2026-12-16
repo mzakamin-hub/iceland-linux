@@ -77,10 +77,10 @@ index b5d64ee7eb741..fdb216e1112a4 100644
  
  obj-$(CONFIG_DRM_MSM)	+= msm.o
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
-index 3f1aeeb5ab072..b21f860255bcf 100644
+index 6a83cdb475f1b..32e645b615b7a 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
-@@ -2749,6 +2749,8 @@ static struct msm_gpu *a6xx_gpu_init(struct drm_device *dev)
+@@ -2751,6 +2751,8 @@ static struct msm_gpu *a6xx_gpu_init(struct drm_device *dev)
  		return ERR_PTR(ret);
  	}
  

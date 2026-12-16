@@ -20,7 +20,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 75 insertions(+)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 6e169f1f900ad..2333991f0b974 100644
+index c9171adec8ea5..7f0c16341fe87 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -160,6 +160,21 @@ static const struct adreno_reglist_pipe a830_dyn_pwrup_reglist_regs[] = {

@@ -21,7 +21,7 @@ attachment after a host session. A running host is never restarted.
  4 files changed, 121 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
-index 1881869530131..3886fe9472678 100644
+index f1eab7413a5fc..eb19511aeb409 100644
 --- a/drivers/usb/dwc3/core.c
 +++ b/drivers/usb/dwc3/core.c
 @@ -162,6 +162,51 @@ void dwc3_set_prtcap(struct dwc3 *dwc, u32 mode, bool ignore_susphy)
@@ -119,7 +119,7 @@ index 1881869530131..3886fe9472678 100644
  		ret = dwc3_host_init(dwc);
  		if (ret) {
  			dev_err(dwc->dev, "failed to initialize host\n");
-@@ -2481,7 +2539,8 @@ void dwc3_core_remove(struct dwc3 *dwc)
+@@ -2482,7 +2540,8 @@ void dwc3_core_remove(struct dwc3 *dwc)
  	dwc3_core_exit_mode(dwc);
  	dwc3_debugfs_exit(dwc);
  

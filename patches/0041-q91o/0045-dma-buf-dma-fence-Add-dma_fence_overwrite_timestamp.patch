@@ -27,10 +27,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  2 files changed, 29 insertions(+)
 
 diff --git a/drivers/dma-buf/dma-fence.c b/drivers/dma-buf/dma-fence.c
-index bd58688b81a72..f1b7e90864bfb 100644
+index ccb8258690f79..92ed95e3a9afe 100644
 --- a/drivers/dma-buf/dma-fence.c
 +++ b/drivers/dma-buf/dma-fence.c
-@@ -412,6 +412,34 @@ void dma_fence_signal_timestamp(struct dma_fence *fence, ktime_t timestamp)
+@@ -421,6 +421,34 @@ void dma_fence_signal_timestamp(struct dma_fence *fence, ktime_t timestamp)
  }
  EXPORT_SYMBOL(dma_fence_signal_timestamp);
  
@@ -66,7 +66,7 @@ index bd58688b81a72..f1b7e90864bfb 100644
   * dma_fence_signal_locked - signal completion of a fence
   * @fence: the fence to signal
 diff --git a/include/linux/dma-fence.h b/include/linux/dma-fence.h
-index 34aefb63a7fe8..815471b844f05 100644
+index fcfdf302f1d92..3b671cc6398ea 100644
 --- a/include/linux/dma-fence.h
 +++ b/include/linux/dma-fence.h
 @@ -447,6 +447,7 @@ bool dma_fence_check_and_signal_locked(struct dma_fence *fence);

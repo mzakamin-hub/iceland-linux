@@ -42,7 +42,7 @@ index 3cb78eeabda33..ae9a5e2cda257 100644
  	const struct adreno_reglist_pipe *nonctxt_msmnext_eco;
  	/* HFI_FEATURE_BCL data (response type + throttle levels), A8xx */
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 3391e907d9c86..8f9ba1491fbdb 100644
+index afbf5025038d5..98921fc53e6d6 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -714,54 +714,6 @@ static const struct adreno_reglist_pipe a840_dyn_pwrup_reglist_regs[] = {
@@ -100,7 +100,7 @@ index 3391e907d9c86..8f9ba1491fbdb 100644
  /*
   * The A840 values of msm-next's hand-written a840_nonctxt_regs (drm/msm
   * msm-next 3b986216fc31, "drm/msm/a8xx: More nonctx list updates") where
-@@ -1194,8 +1146,6 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1196,8 +1148,6 @@ static const struct adreno_info a8xx_gpus[] = {
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &kaanapali_protect,
  			.nonctxt_reglist = kaanapali_nonctxt_regs,

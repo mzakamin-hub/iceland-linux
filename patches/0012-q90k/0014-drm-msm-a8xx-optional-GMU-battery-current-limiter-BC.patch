@@ -16,23 +16,24 @@ SCM request carries QCOM_SCM_GPU_BCL_EN_REQ; if TZ refuses it, the old
 request is sent and BCL stays off. The HFI message follows ACD as in
 KGSL; a GMU that refuses it leaves BCL off and the start continues.
 
+[ q92s rebase onto v7.4-rc7: rc7 1c3ce33b3d34 (CLX_EN_REQ whenever a CLX table exists) is not taken: the queue keeps its own switch-controlled CLX_EN request (msm.a8xx_clx_tz_flag with msm.enable_clx), as in q92r ]
 Signed-off-by: mzak <mzak.amin@gmail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- drivers/gpu/drm/msm/adreno/a6xx_gmu.c      | 23 ++++++++++++++++---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c      | 25 ++++++++++++++++-----
  drivers/gpu/drm/msm/adreno/a6xx_gmu.h      |  3 +++
  drivers/gpu/drm/msm/adreno/a6xx_gpu.h      |  2 ++
  drivers/gpu/drm/msm/adreno/a6xx_hfi.c      | 26 ++++++++++++++++++++++
  drivers/gpu/drm/msm/adreno/a8xx_catalog.c  |  2 ++
  drivers/gpu/drm/msm/adreno/adreno_device.c |  5 +++++
  drivers/gpu/drm/msm/adreno/adreno_gpu.h    |  1 +
- 7 files changed, 59 insertions(+), 3 deletions(-)
+ 7 files changed, 58 insertions(+), 6 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-index 598a6839792ae..b950985016bd0 100644
+index 55ec835306139..25b5808478e6d 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-@@ -1254,7 +1254,7 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
+@@ -1260,7 +1260,7 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
  	struct msm_gpu *gpu = &adreno_gpu->base;
  	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
  	u32 fuse_val;
@@ -41,12 +42,14 @@ index 598a6839792ae..b950985016bd0 100644
  
  	if (test_bit(GMU_STATUS_SECURE_INIT, &gmu->status))
  		return 0;
-@@ -1279,8 +1279,25 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
+@@ -1285,12 +1285,25 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
  			goto done;
  		}
  
--		ret = qcom_scm_gpu_init_regs(QCOM_SCM_GPU_ALWAYS_EN_REQ |
--					     QCOM_SCM_GPU_TSENSE_EN_REQ);
+-		u32 gpu_req = QCOM_SCM_GPU_ALWAYS_EN_REQ | QCOM_SCM_GPU_TSENSE_EN_REQ;
+-
+-		if (adreno_gpu->info->a6xx->clx_tbl)
+-			gpu_req |= QCOM_SCM_GPU_CLX_EN_REQ;
 +		/*
 +		 * msm.a8xx_kgsl_bcl=1: also ask TZ to set up the battery current
 +		 * limiter, as KGSL does; if TZ refuses that, BCL stays off and
@@ -62,7 +65,8 @@ index 598a6839792ae..b950985016bd0 100644
 +				dev_warn(gpu->dev->dev,
 +					 "SCM BCL request failed (%d), BCL off\n", ret);
 +		}
-+
+ 
+-		ret = qcom_scm_gpu_init_regs(gpu_req);
 +		if (!gmu->bcl_enabled)
 +			ret = qcom_scm_gpu_init_regs(QCOM_SCM_GPU_ALWAYS_EN_REQ |
 +						     QCOM_SCM_GPU_TSENSE_EN_REQ);
@@ -70,7 +74,7 @@ index 598a6839792ae..b950985016bd0 100644
  			dev_warn_once(gpu->dev->dev,
  				"SCM call failed\n");
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
-index 1a2f82df66424..b5006bedfeb0c 100644
+index ae6f71c8c4f4b..a63842139851d 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
 @@ -125,6 +125,9 @@ struct a6xx_gmu {
@@ -84,7 +88,7 @@ index 1a2f82df66424..b5006bedfeb0c 100644
  	struct notifier_block pd_nb;
  	struct completion pd_gate;
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index 24f2350607ad6..1e5d891c87db2 100644
+index 62a22a8f8798e..c3b3fd3baa4b6 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 @@ -69,6 +69,8 @@ struct a6xx_info {
@@ -97,7 +101,7 @@ index 24f2350607ad6..1e5d891c87db2 100644
  	u32 gmu_chipid;
  	u32 gmu_cgc_mode;
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
-index 7479bed01c750..06112c62c08e1 100644
+index 830c739de46b8..3596ba982e52a 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
 @@ -888,6 +888,27 @@ static int a6xx_hfi_enable_acd(struct a6xx_gmu *gmu)
@@ -141,10 +145,10 @@ index 7479bed01c750..06112c62c08e1 100644
  	if (ret)
  		return ret;
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index cf2ae4597abf8..01942eed25d96 100644
+index e5d31efc6f18b..bc65b2b827ec1 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-@@ -1051,6 +1051,8 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1053,6 +1053,8 @@ static const struct adreno_info a8xx_gpus[] = {
  			.protect_legacy = &pakala_protect,
  			.nonctxt_reglist = kaanapali_nonctxt_regs,
  			.nonctxt_kgsl_eco = a840_kgsl_eco_regs,

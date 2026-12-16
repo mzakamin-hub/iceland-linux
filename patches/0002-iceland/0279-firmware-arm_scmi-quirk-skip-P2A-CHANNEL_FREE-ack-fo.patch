@@ -38,7 +38,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  3 files changed, 12 insertions(+)
 
 diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driver.c
-index 05092301db29a..b767130239c17 100644
+index b753a02f1358a..13e3f6c3b6ed1 100644
 --- a/drivers/firmware/arm_scmi/driver.c
 +++ b/drivers/firmware/arm_scmi/driver.c
 @@ -1099,6 +1099,9 @@ static inline void scmi_clear_channel(struct scmi_info *info,

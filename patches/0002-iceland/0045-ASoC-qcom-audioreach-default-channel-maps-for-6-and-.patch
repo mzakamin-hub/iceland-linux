@@ -15,7 +15,7 @@ Co-Authored-By: Claude Fable 5.1 <noreply@anthropic.com>
  1 file changed, 16 insertions(+)
 
 diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
-index 0111ac7fec748..9abd3ed32056d 100644
+index 8c183cc958e24..3768f9b387799 100644
 --- a/sound/soc/qcom/qdsp6/audioreach.c
 +++ b/sound/soc/qcom/qdsp6/audioreach.c
 @@ -325,6 +325,22 @@ void audioreach_set_default_channel_mapping(u8 *ch_map, int num_channels)

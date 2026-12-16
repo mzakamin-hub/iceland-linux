@@ -36,17 +36,17 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 1 insertion(+)
 
 diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
-index a412da4bd4f2d..fa7d57dc3b24e 100644
+index 6031124006631..6239a35aa5e16 100644
 --- a/drivers/misc/fastrpc.c
 +++ b/drivers/misc/fastrpc.c
-@@ -2667,6 +2667,7 @@ static void fastrpc_notify_users(struct fastrpc_user *user)
+@@ -2675,6 +2675,7 @@ static void fastrpc_notify_users(struct fastrpc_user *user)
  	spin_lock(&user->lock);
  	list_for_each_entry(ctx, &user->pending, node) {
  		ctx->retval = -EPIPE;
 +		ctx->is_work_done = true;
  		complete(&ctx->work);
+ 		fastrpc_context_schedule_put_work(ctx);
  	}
- 	spin_unlock(&user->lock);
 -- 
 2.43.0
 

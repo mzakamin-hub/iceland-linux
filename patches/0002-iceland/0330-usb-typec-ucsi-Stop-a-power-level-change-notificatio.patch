@@ -69,7 +69,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 115 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
-index 57f15679e3e10..5941b6e12d47d 100644
+index eb5afcd27f8c2..95abd41ffad5a 100644
 --- a/drivers/usb/typec/ucsi/ucsi.c
 +++ b/drivers/usb/typec/ucsi/ucsi.c
 @@ -274,6 +274,37 @@ int ucsi_send_command(struct ucsi *ucsi, u64 command,
@@ -188,7 +188,7 @@ index 57f15679e3e10..5941b6e12d47d 100644
  }
  
  static void ucsi_partner_change(struct ucsi_connector *con)
-@@ -1400,6 +1495,7 @@ static int ucsi_check_connection(struct ucsi_connector *con)
+@@ -1401,6 +1496,7 @@ static int ucsi_check_connection(struct ucsi_connector *con)
  		ucsi_partner_change(con);
  		ucsi_port_psy_changed(con);
  		ucsi_unregister_partner(con);
@@ -196,7 +196,7 @@ index 57f15679e3e10..5941b6e12d47d 100644
  	}
  
  	return 0;
-@@ -1511,11 +1607,16 @@ static void ucsi_handle_connector_change(struct work_struct *work)
+@@ -1512,11 +1608,16 @@ static void ucsi_handle_connector_change(struct work_struct *work)
  			}
  		} else {
  			ucsi_unregister_partner(con);
@@ -214,7 +214,7 @@ index 57f15679e3e10..5941b6e12d47d 100644
  
  	if (con->partner && (change & UCSI_CONSTAT_PARTNER_CHANGE)) {
  		ucsi_partner_change(con);
-@@ -1686,13 +1787,10 @@ static int ucsi_role_cmd(struct ucsi_connector *con, u64 command)
+@@ -1687,13 +1788,10 @@ static int ucsi_role_cmd(struct ucsi_connector *con, u64 command)
  
  	ret = ucsi_send_command(con->ucsi, command, NULL, 0);
  	if (ret == -ETIMEDOUT) {
@@ -229,7 +229,7 @@ index 57f15679e3e10..5941b6e12d47d 100644
  
  		ucsi_reset_connector(con, true);
  	}
-@@ -2190,12 +2288,10 @@ static void ucsi_resume_work(struct work_struct *work)
+@@ -2191,12 +2289,10 @@ static void ucsi_resume_work(struct work_struct *work)
  {
  	struct ucsi *ucsi = container_of(to_delayed_work(work), struct ucsi, resume_work);
  	struct ucsi_connector *con;
@@ -243,7 +243,7 @@ index 57f15679e3e10..5941b6e12d47d 100644
  	if (ret < 0) {
  		if (++ucsi->resume_retries < 5) {
  			queue_delayed_work(system_dfl_long_wq, &ucsi->resume_work,
-@@ -2399,6 +2495,8 @@ int ucsi_register(struct ucsi *ucsi)
+@@ -2400,6 +2496,8 @@ int ucsi_register(struct ucsi *ucsi)
  	if (!ucsi->version)
  		return -ENODEV;
  
@@ -252,7 +252,7 @@ index 57f15679e3e10..5941b6e12d47d 100644
  	/*
  	 * Version format is JJ.M.N (JJ = Major version, M = Minor version,
  	 * N = sub-minor version).
-@@ -2432,7 +2530,10 @@ void ucsi_unregister(struct ucsi *ucsi)
+@@ -2433,7 +2531,10 @@ void ucsi_unregister(struct ucsi *ucsi)
  
  	ucsi_debugfs_unregister(ucsi);
  

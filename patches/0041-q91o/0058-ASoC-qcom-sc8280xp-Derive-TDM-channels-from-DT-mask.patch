@@ -26,10 +26,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 34 insertions(+), 11 deletions(-)
 
 diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
-index 563c949220d27..2d6eb9a04f24f 100644
+index 4eb5db06f79ea..539b0b4c5fdec 100644
 --- a/sound/soc/qcom/sc8280xp.c
 +++ b/sound/soc/qcom/sc8280xp.c
-@@ -307,6 +307,40 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+@@ -308,6 +308,40 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
  	channels->min = 2;
  	channels->max = 2;
  	switch (cpu_dai->id) {
@@ -70,7 +70,7 @@ index 563c949220d27..2d6eb9a04f24f 100644
  	case TX_CODEC_DMA_TX_0:
  	case TX_CODEC_DMA_TX_1:
  	case TX_CODEC_DMA_TX_2:
-@@ -335,17 +369,6 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
+@@ -336,17 +370,6 @@ static int sc8280xp_be_hw_params_fixup(struct snd_soc_pcm_runtime *rtd,
  			snd_mask_set_format(fmt, SNDRV_PCM_FORMAT_S32_LE);
  		}
  		break;

@@ -33,10 +33,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 84 insertions(+)
 
 diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
-index 2d6eb9a04f24f..7ad5a40bbe21a 100644
+index 539b0b4c5fdec..afe5b7b3a25d3 100644
 --- a/sound/soc/qcom/sc8280xp.c
 +++ b/sound/soc/qcom/sc8280xp.c
-@@ -102,8 +102,15 @@ struct qcom_snd_soc_common {
+@@ -103,8 +103,15 @@ struct qcom_snd_soc_common {
  	int (*snd_prepare)(struct snd_pcm_substream *substream);
  };
  
@@ -52,7 +52,7 @@ index 2d6eb9a04f24f..7ad5a40bbe21a 100644
  	struct snd_soc_card *card;
  	struct snd_soc_jack jack;
  	struct snd_soc_jack dp_jack[8];
-@@ -568,6 +575,79 @@ static int sc8280xp_snd_hw_free(struct snd_pcm_substream *substream)
+@@ -569,6 +576,79 @@ static int sc8280xp_snd_hw_free(struct snd_pcm_substream *substream)
  	return qcom_snd_sdw_hw_free(substream, &data->stream_prepared[cpu_dai->id]);
  }
  
@@ -132,7 +132,7 @@ index 2d6eb9a04f24f..7ad5a40bbe21a 100644
  static void sc8280xp_snd_exit(struct snd_soc_pcm_runtime *rtd)
  {
  	struct sc8280xp_snd_data *data = snd_soc_card_get_drvdata(rtd->card);
-@@ -641,6 +721,10 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
+@@ -654,6 +734,10 @@ static int sc8280xp_platform_probe(struct platform_device *pdev)
  
  	card->driver_name = data->priv->driver_name;
  	sc8280xp_add_be_ops(card);

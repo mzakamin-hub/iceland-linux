@@ -27,7 +27,7 @@ Signed-off-by: Ulf Hansson <ulfh@kernel.org>
  create mode 100644 include/trace/events/genpd.h
 
 diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
-index e0bf30c59ccea..c8bc574076346 100644
+index 2f6963fa3cbaa..b55e969ad6fca 100644
 --- a/drivers/pmdomain/core.c
 +++ b/drivers/pmdomain/core.c
 @@ -29,6 +29,9 @@
@@ -141,7 +141,7 @@ index e0bf30c59ccea..c8bc574076346 100644
  	return ret;
  }
  
-@@ -2576,6 +2585,7 @@ int pm_genpd_init(struct generic_pm_domain *genpd,
+@@ -2579,6 +2588,7 @@ int pm_genpd_init(struct generic_pm_domain *genpd,
  		return ret;
  
  	mutex_lock(&gpd_list_lock);

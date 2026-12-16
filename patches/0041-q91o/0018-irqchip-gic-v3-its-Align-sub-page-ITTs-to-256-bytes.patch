@@ -28,10 +28,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
-index 6932dd0a02c42..5756ffe4ec13e 100644
+index 56ed8d54d5a72..9490da74b98de 100644
 --- a/drivers/irqchip/irq-gic-v3-its.c
 +++ b/drivers/irqchip/irq-gic-v3-its.c
-@@ -5854,7 +5854,7 @@ int __init its_init(struct fwnode_handle *handle, struct rdists *rdists,
+@@ -5855,7 +5855,7 @@ int __init its_init(struct fwnode_handle *handle, struct rdists *rdists,
  	bool has_v4_1 = false;
  	int err;
  

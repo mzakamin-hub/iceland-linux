@@ -209,7 +209,7 @@ index b2ec0146c9fe0..351a3ca3a9b4e 100644
  		ret = msm_perfcntr_resume(gpu);
  	return ret;
 diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
-index bd536158d2031..8d36e972e64ac 100644
+index d0f58bf75387c..724837e039a90 100644
 --- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
 +++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
 @@ -401,7 +401,17 @@ int adreno_get_param(struct msm_gpu *gpu, struct msm_context *ctx,
@@ -712,7 +712,7 @@ index 38e1e6866301e..2316af391b92c 100644
  }
  
 diff --git a/drivers/gpu/drm/msm/msm_submitqueue.c b/drivers/gpu/drm/msm/msm_submitqueue.c
-index 2dbe42551bd8f..1b3009b3b9435 100644
+index 663706689aed4..ad3d1cba27afe 100644
 --- a/drivers/gpu/drm/msm/msm_submitqueue.c
 +++ b/drivers/gpu/drm/msm/msm_submitqueue.c
 @@ -9,8 +9,13 @@

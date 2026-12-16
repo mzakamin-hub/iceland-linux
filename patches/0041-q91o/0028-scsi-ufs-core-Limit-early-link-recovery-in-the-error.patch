@@ -65,7 +65,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 26 insertions(+), 9 deletions(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 7ae6d265881f7..40b0084c1a393 100644
+index 4fae52dd9a6d4..099958f9042b5 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -7083,6 +7083,23 @@ static bool ufshcd_abort_all(struct ufs_hba *hba)

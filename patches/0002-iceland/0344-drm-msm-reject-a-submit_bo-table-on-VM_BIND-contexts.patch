@@ -66,10 +66,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 6 insertions(+)
 
 diff --git a/drivers/gpu/drm/msm/msm_gem_submit.c b/drivers/gpu/drm/msm/msm_gem_submit.c
-index 5862db05297a7..1215b388cb405 100644
+index c03410c568a5a..f8aa0767b4de6 100644
 --- a/drivers/gpu/drm/msm/msm_gem_submit.c
 +++ b/drivers/gpu/drm/msm/msm_gem_submit.c
-@@ -598,6 +598,12 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
+@@ -601,6 +601,12 @@ int msm_ioctl_gem_submit(struct drm_device *dev, void *data,
  		goto out_post_unlock;
  	}
  

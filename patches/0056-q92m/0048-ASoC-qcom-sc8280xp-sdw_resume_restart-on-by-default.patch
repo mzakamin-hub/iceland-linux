@@ -17,10 +17,10 @@ behaviour.
  1 file changed, 2 insertions(+), 2 deletions(-)
 
 diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
-index 7ad5a40bbe21a..0eaee8a1f1157 100644
+index afe5b7b3a25d3..677fae6722c49 100644
 --- a/sound/soc/qcom/sc8280xp.c
 +++ b/sound/soc/qcom/sc8280xp.c
-@@ -102,10 +102,10 @@ struct qcom_snd_soc_common {
+@@ -103,10 +103,10 @@ struct qcom_snd_soc_common {
  	int (*snd_prepare)(struct snd_pcm_substream *substream);
  };
  

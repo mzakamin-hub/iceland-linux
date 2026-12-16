@@ -35,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 20 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index 50e18486e4111..cc23bbc1bf1a0 100644
+index ce719a1ed944a..78393d427bde0 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 @@ -60,6 +60,8 @@ static const struct a6xx_limits_tbl name = {	\
@@ -48,10 +48,10 @@ index 50e18486e4111..cc23bbc1bf1a0 100644
  	const struct adreno_reglist_pipe_list *dyn_pwrup_reglist;
  	const struct adreno_reglist_list *ifpc_reglist;
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 5f5f71d86df93..4dc5de4d5ede6 100644
+index 0f835c4e92ee0..0db32ed0f03be 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-@@ -1026,7 +1026,8 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1028,7 +1028,8 @@ static const struct adreno_info a8xx_gpus[] = {
  			  ADRENO_QUIRK_IFPC,
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {

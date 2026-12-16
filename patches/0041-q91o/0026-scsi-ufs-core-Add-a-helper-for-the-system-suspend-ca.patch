@@ -28,7 +28,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 7 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 1ca89c67354b8..36a35072c7714 100644
+index a9a7ea6618919..a6fbe6d8ee892 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -10756,7 +10756,7 @@ static int ufshcd_wl_runtime_resume(struct device *dev)

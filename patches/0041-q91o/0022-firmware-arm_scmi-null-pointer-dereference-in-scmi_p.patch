@@ -17,14 +17,14 @@ Signed-off-by: Philip Radford <philip.radford@arm.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 Signed-off-by: mzak <mzak.amin@gmail.com>
 ---
- drivers/firmware/arm_scmi/bus.c | 10 ++++++++--
- 1 file changed, 8 insertions(+), 2 deletions(-)
+ drivers/firmware/arm_scmi/bus.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
 
 diff --git a/drivers/firmware/arm_scmi/bus.c b/drivers/firmware/arm_scmi/bus.c
-index 25197197db8e1..337aa445e42dc 100644
+index 7613ea2893ef9..9a14f3d2ec5a7 100644
 --- a/drivers/firmware/arm_scmi/bus.c
 +++ b/drivers/firmware/arm_scmi/bus.c
-@@ -186,6 +186,9 @@ static int scmi_protocol_table_register(const struct scmi_device_id *id_table)
+@@ -218,6 +218,9 @@ static int scmi_protocol_table_register(const struct scmi_device_id *id_table)
  	const struct scmi_device_id *entry;
  	int ret;
  
@@ -32,22 +32,18 @@ index 25197197db8e1..337aa445e42dc 100644
 +		return -ENOENT;
 +
  	for (entry = id_table; entry->name[0]; entry++) {
- 		ret = scmi_protocol_device_request(entry);
- 		if (ret)
-@@ -206,8 +209,11 @@ scmi_protocol_table_unregister(const struct scmi_device_id *id_table)
+ 		/* Skip standard devices as they are created unconditionally */
+ 		if (scmi_device_id_in_std_id_table(entry))
+@@ -245,6 +248,9 @@ scmi_protocol_table_unregister(const struct scmi_device_id *id_table)
  {
  	const struct scmi_device_id *entry;
  
--	for (entry = id_table; entry->name[0]; entry++)
--		scmi_protocol_device_unrequest(entry);
-+	if (id_table) {
-+		for (entry = id_table; entry->name[0]; entry++)
-+			scmi_protocol_device_unrequest(entry);
-+	}
++	if (!id_table)
++		return;
 +
- }
- 
- static bool scmi_device_is_transport(const struct scmi_device *scmi_dev)
+ 	for (entry = id_table; entry->name[0]; entry++) {
+ 		if (!scmi_device_id_in_std_id_table(entry))
+ 			scmi_protocol_device_unrequest(entry);
 -- 
 2.43.0
 

@@ -29,10 +29,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  2 files changed, 9 insertions(+)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-index 662f09bec9d52..848bcba5a84af 100644
+index a1561ca41a5b3..427a17f342de1 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-@@ -658,6 +658,10 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
+@@ -664,6 +664,10 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
  	if (!test_and_clear_bit(GMU_STATUS_FW_START, &gmu->status))
  		return;
  

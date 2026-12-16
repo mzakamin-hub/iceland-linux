@@ -27,10 +27,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 38 insertions(+), 13 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-index b950985016bd0..fadf5261009de 100644
+index 25b5808478e6d..209cf95e433d2 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
-@@ -1253,7 +1253,7 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
+@@ -1259,7 +1259,7 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
  	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
  	struct msm_gpu *gpu = &adreno_gpu->base;
  	struct a6xx_gmu *gmu = &a6xx_gpu->gmu;
@@ -39,7 +39,7 @@ index b950985016bd0..fadf5261009de 100644
  	int ret = 0;
  
  	if (test_bit(GMU_STATUS_SECURE_INIT, &gmu->status))
-@@ -1280,22 +1280,37 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
+@@ -1286,22 +1286,37 @@ static int a6xx_gmu_secure_init(struct a6xx_gpu *a6xx_gpu)
  		}
  
  		/*
@@ -89,7 +89,7 @@ index b950985016bd0..fadf5261009de 100644
  						     QCOM_SCM_GPU_TSENSE_EN_REQ);
  		if (ret) {
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
-index b5006bedfeb0c..488da2579ef76 100644
+index a63842139851d..85749dade7914 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.h
 @@ -128,6 +128,9 @@ struct a6xx_gmu {
@@ -103,7 +103,7 @@ index b5006bedfeb0c..488da2579ef76 100644
  	struct notifier_block pd_nb;
  	struct completion pd_gate;
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
-index 06112c62c08e1..8ff3d85d7876e 100644
+index 3596ba982e52a..08b7070201ec4 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
 @@ -970,7 +970,8 @@ static int a6xx_hfi_enable_clx(struct a6xx_gmu *gmu)

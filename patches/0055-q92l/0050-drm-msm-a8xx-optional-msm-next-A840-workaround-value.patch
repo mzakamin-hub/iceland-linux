@@ -43,7 +43,7 @@ index 740b28a84c07b..62dfe75e1c76d 100644
  	u32 bcl_data;
  	u32 max_slices;
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 2333991f0b974..43dc7d2c38d1b 100644
+index 7f0c16341fe87..8f5e5cf7e222e 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -762,6 +762,42 @@ static const u32 a840_kgsl_eco_drop[] = {
@@ -89,7 +89,7 @@ index 2333991f0b974..43dc7d2c38d1b 100644
  static const struct a6xx_hfi_clx_table_v2_cmd a840_clx_tbl = {
  	.version = (2 << 16) | 1,
  	.domain = {
-@@ -1161,6 +1197,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1163,6 +1199,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			.nonctxt_reglist = kaanapali_nonctxt_regs,
  			.nonctxt_kgsl_eco = a840_kgsl_eco_regs,
  			.nonctxt_kgsl_eco_drop = a840_kgsl_eco_drop,

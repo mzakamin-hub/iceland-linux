@@ -9,12 +9,14 @@ to date.
 
 Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
 Acked-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+
+[ q92s rebase onto v7.4-rc7: rc7 6e0bbda7b97b (TPL1_DBG_ECO_CNTL1 BIT(25)) edited the arrays this commit removes; the generated catalog value 0x720 is kept, as in q92r ]
 ---
  drivers/gpu/drm/msm/adreno/a8xx_catalog.c | 354 +---------------------
  1 file changed, 7 insertions(+), 347 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 15fc10d5db688..bc79013165c13 100644
+index 166ff5a19c7ba..70d22d4d9b1bf 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -18,71 +18,6 @@
@@ -65,7 +67,7 @@ index 15fc10d5db688..bc79013165c13 100644
 -	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10000000, BIT(PIPE_NONE) },
 -	/* Enable cubemap small miplevel optimization settings */
 -	/* BIT(26): Disable final clamp for bicubic filtering */
--	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x04000724, BIT(PIPE_NONE) },
+-	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x06000724, BIT(PIPE_NONE) },
 -	/* Disable tag bank id hashing */
 -	{ REG_A6XX_UCHE_MODE_CNTL, 0x00080000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_MODE_CNTL, 0x00001000, BIT(PIPE_NONE) },
@@ -123,7 +125,7 @@ index 15fc10d5db688..bc79013165c13 100644
 -	{ REG_A7XX_SP_READ_SEL, 0x0001ff00, BIT(PIPE_NONE) },
 -	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10000000, BIT(PIPE_NONE) },
 -	/* BIT(26): Disable final clamp for bicubic filtering */
--	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x04000720, BIT(PIPE_NONE) },
+-	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x06000720, BIT(PIPE_NONE) },
 -	{ REG_A6XX_UCHE_MODE_CNTL, 0x80080000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_MODE_CNTL, 0x00001000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_CACHE_WAYS, 0x00000800, BIT(PIPE_NONE) },
@@ -177,7 +179,7 @@ index 15fc10d5db688..bc79013165c13 100644
 -	{ REG_A6XX_SP_PERFCTR_SHADER_MASK, 0x0000003f, BIT(PIPE_NONE) },
 -	{ REG_A7XX_SP_HLSQ_TIMEOUT_THRESHOLD_DP, 0x00000080, BIT(PIPE_NONE) },
 -	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10100000, BIT(PIPE_NONE) },
--	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x04000724, BIT(PIPE_NONE) },
+-	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x06000724, BIT(PIPE_NONE) },
 -	{ REG_A6XX_UCHE_MODE_CNTL, 0x00020000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_MODE_CNTL, 0x00001000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_CACHE_WAYS, 0x00000800, BIT(PIPE_NONE) },
@@ -249,7 +251,7 @@ index 15fc10d5db688..bc79013165c13 100644
 -	{ REG_A7XX_SP_READ_SEL, 0x0001ff00, BIT(PIPE_NONE) },
 -	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10100000, BIT(PIPE_NONE) },
 -	/* BIT(26): Disable final clamp for bicubic filtering */
--	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x04000720, BIT(PIPE_NONE) },
+-	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x06000720, BIT(PIPE_NONE) },
 -	{ REG_A6XX_UCHE_MODE_CNTL, 0x80080000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_MODE_CNTL, 0x00001000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_CACHE_WAYS, 0x00000800, BIT(PIPE_NONE) },
@@ -312,7 +314,7 @@ index 15fc10d5db688..bc79013165c13 100644
 -	{ REG_A7XX_SP_READ_SEL, 0x0001ff00, BIT(PIPE_NONE) },
 -	{ REG_A8XX_SP_L0_PERF_TUNE, 0x00000024, BIT(PIPE_NONE) },
 -	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10100000, BIT(PIPE_NONE) },
--	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x00000720, BIT(PIPE_NONE) },
+-	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x02000720, BIT(PIPE_NONE) },
 -	{ REG_A6XX_UCHE_MODE_CNTL, 0x80080000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_MODE_CNTL, 0x00001000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_DBG_ECO_CNTL_0, BIT(31), BIT(PIPE_NONE) },
@@ -371,7 +373,7 @@ index 15fc10d5db688..bc79013165c13 100644
 -	{ REG_A7XX_SP_READ_SEL, 0x0001ff00, BIT(PIPE_NONE) },
 -	{ REG_A8XX_SP_L0_PERF_TUNE, 0x00000024, BIT(PIPE_NONE) },
 -	{ REG_A6XX_TPL1_DBG_ECO_CNTL, 0x10100000, BIT(PIPE_NONE) },
--	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x00000720, BIT(PIPE_NONE) },
+-	{ REG_A6XX_TPL1_DBG_ECO_CNTL1, 0x02000720, BIT(PIPE_NONE) },
 -	{ REG_A6XX_UCHE_MODE_CNTL, 0x80080000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_CCHE_MODE_CNTL, 0x00001000, BIT(PIPE_NONE) },
 -	{ REG_A8XX_UCHE_DBG_ECO_CNTL_0, BIT(31), BIT(PIPE_NONE) },
@@ -401,7 +403,7 @@ index 15fc10d5db688..bc79013165c13 100644
  			.pwrup_reglist = &a830_pwrup_reglist,
  			.dyn_pwrup_reglist = &a830_dyn_pwrup_reglist,
  			.ifpc_reglist = &a830_ifpc_reglist,
-@@ -1601,7 +1261,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1602,7 +1262,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &x285_protect,
@@ -410,7 +412,7 @@ index 15fc10d5db688..bc79013165c13 100644
  			.pwrup_reglist = &a840_pwrup_reglist,
  			.dyn_pwrup_reglist = &x285_dyn_pwrup_reglist,
  			.ifpc_reglist = &a840_ifpc_reglist,
-@@ -1646,7 +1306,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1648,7 +1308,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &a840_protect,
@@ -419,7 +421,7 @@ index 15fc10d5db688..bc79013165c13 100644
  			.pwrup_reglist = &a840_pwrup_reglist,
  			.dyn_pwrup_reglist = &a840_dyn_pwrup_reglist,
  			.ifpc_reglist = &a840_ifpc_reglist,
-@@ -1692,7 +1352,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1694,7 +1354,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.zapfw = "gen80300_zap.mbn",
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &a810_protect,
@@ -428,7 +430,7 @@ index 15fc10d5db688..bc79013165c13 100644
  			.pwrup_reglist = &a810_pwrup_reglist,
  			.dyn_pwrup_reglist = &a810_dyn_pwrup_reglist,
  			.ifpc_reglist = &a810_ifpc_reglist,
-@@ -1735,7 +1395,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1737,7 +1397,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &x285_protect,
@@ -437,7 +439,7 @@ index 15fc10d5db688..bc79013165c13 100644
  			.pwrup_reglist = &a840_pwrup_reglist,
  			.dyn_pwrup_reglist = &x285_dyn_pwrup_reglist,
  			.ifpc_reglist = &a840_ifpc_reglist,
-@@ -1778,7 +1438,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1781,7 +1441,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &a850_protect,
@@ -446,7 +448,7 @@ index 15fc10d5db688..bc79013165c13 100644
  			.pwrup_reglist = &a850_pwrup_reglist,
  			.dyn_pwrup_reglist = &a850_dyn_pwrup_reglist,
  			.ifpc_reglist = &a850_ifpc_reglist,
-@@ -1822,7 +1482,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1825,7 +1485,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &a850_protect,

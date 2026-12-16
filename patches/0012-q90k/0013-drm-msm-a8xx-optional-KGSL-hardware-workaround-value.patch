@@ -35,7 +35,7 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  5 files changed, 52 insertions(+)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
-index cc23bbc1bf1a0..24f2350607ad6 100644
+index 78393d427bde0..62a22a8f8798e 100644
 --- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 +++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
 @@ -67,6 +67,8 @@ struct a6xx_info {
@@ -48,7 +48,7 @@ index cc23bbc1bf1a0..24f2350607ad6 100644
  	u32 gmu_chipid;
  	u32 gmu_cgc_mode;
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 4dc5de4d5ede6..cf2ae4597abf8 100644
+index 0db32ed0f03be..e5d31efc6f18b 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -654,6 +654,27 @@ static const struct adreno_reglist_pipe a840_dyn_pwrup_reglist_regs[] = {
@@ -79,7 +79,7 @@ index 4dc5de4d5ede6..cf2ae4597abf8 100644
  static const struct a6xx_hfi_clx_table_v2_cmd a840_clx_tbl = {
  	.version = (2 << 16) | 1,
  	.domain = {
-@@ -1029,6 +1050,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1031,6 +1052,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			.protect = &kaanapali_protect,
  			.protect_legacy = &pakala_protect,
  			.nonctxt_reglist = kaanapali_nonctxt_regs,

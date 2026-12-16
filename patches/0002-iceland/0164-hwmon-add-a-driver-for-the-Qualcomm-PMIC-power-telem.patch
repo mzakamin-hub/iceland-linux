@@ -141,7 +141,7 @@ index 0000000000000..9e445c5f88890
 +the control and time stamp bytes, the raw accumulators and the driver's
 +counters (overflows, re-reads, rejected reads).
 diff --git a/drivers/hwmon/Kconfig b/drivers/hwmon/Kconfig
-index 18c682e1a4756..13c860b5e5128 100644
+index 37d8611932f1c..367230125e143 100644
 --- a/drivers/hwmon/Kconfig
 +++ b/drivers/hwmon/Kconfig
 @@ -1999,6 +1999,21 @@ config SENSORS_PWM_FAN

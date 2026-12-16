@@ -30,10 +30,10 @@ Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
  1 file changed, 5 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
-index cdc2627bdaf2e..932d83c64d379 100644
+index ca5af64f39315..6031124006631 100644
 --- a/drivers/misc/fastrpc.c
 +++ b/drivers/misc/fastrpc.c
-@@ -1328,7 +1328,11 @@ static inline int fastrpc_wait_for_response(struct fastrpc_invoke_ctx *ctx,
+@@ -1419,7 +1419,11 @@ static inline int fastrpc_wait_for_response(struct fastrpc_invoke_ctx *ctx,
  		if (!wait_for_completion_timeout(&ctx->work, 10 * HZ))
  			err = -ETIMEDOUT;
  	} else {

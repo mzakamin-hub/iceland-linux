@@ -17,7 +17,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 4 insertions(+), 2 deletions(-)
 
 diff --git a/drivers/firmware/arm_scmi/driver.c b/drivers/firmware/arm_scmi/driver.c
-index b767130239c17..8bda149d9d654 100644
+index 13e3f6c3b6ed1..0fa3fdede48c4 100644
 --- a/drivers/firmware/arm_scmi/driver.c
 +++ b/drivers/firmware/arm_scmi/driver.c
 @@ -1091,6 +1091,9 @@ static bool scmi_xfer_async_response_complete(struct scmi_xfer *xfer)

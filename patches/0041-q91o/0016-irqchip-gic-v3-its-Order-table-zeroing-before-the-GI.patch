@@ -30,7 +30,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 3 insertions(+)
 
 diff --git a/drivers/irqchip/irq-gic-v3-its.c b/drivers/irqchip/irq-gic-v3-its.c
-index c952c069f9373..9900c6a53526e 100644
+index 86222ce8b901d..a2317470ccc50 100644
 --- a/drivers/irqchip/irq-gic-v3-its.c
 +++ b/drivers/irqchip/irq-gic-v3-its.c
 @@ -233,6 +233,9 @@ static struct page *its_alloc_pages_node(int node, gfp_t gfp,

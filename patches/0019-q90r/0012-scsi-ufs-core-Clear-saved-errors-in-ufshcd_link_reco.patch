@@ -26,7 +26,7 @@ Signed-off-by: HOYOUNG SEO <hy50.seo@samsung.com>
  1 file changed, 14 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 327886a705d02..40457786071e4 100644
+index 85be85626f0f9..0f63f504b0216 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -4702,10 +4702,20 @@ EXPORT_SYMBOL_GPL(ufshcd_uic_change_pwr_mode);

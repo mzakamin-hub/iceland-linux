@@ -7344,7 +7344,7 @@ index fe474628a94e2..7e0cd9782a8b2 100644
  	rust_binderfs.o		\
  	rust_binder_events.o
 diff --git a/drivers/android/binder/rust_binder_main.rs b/drivers/android/binder/rust_binder_main.rs
-index 56c786475237d..a9c939c219763 100644
+index 6be62d27da5f8..3107353ebe3ff 100644
 --- a/drivers/android/binder/rust_binder_main.rs
 +++ b/drivers/android/binder/rust_binder_main.rs
 @@ -81,7 +81,7 @@ fn default() -> Self {

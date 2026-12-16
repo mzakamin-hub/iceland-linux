@@ -23,10 +23,10 @@ Signed-off-by: Tejun Heo <tj@kernel.org>
  1 file changed, 4 insertions(+)
 
 diff --git a/kernel/workqueue.c b/kernel/workqueue.c
-index af845214e78bf..9f91f14d6c558 100644
+index ad16a1ce62f31..f3e62726bc157 100644
 --- a/kernel/workqueue.c
 +++ b/kernel/workqueue.c
-@@ -7313,6 +7313,8 @@ void freeze_workqueues_begin(void)
+@@ -7366,6 +7366,8 @@ void freeze_workqueues_begin(void)
  	workqueue_freezing = true;
  
  	list_for_each_entry(wq, &workqueues, list) {
@@ -35,7 +35,7 @@ index af845214e78bf..9f91f14d6c558 100644
  		mutex_lock(&wq->mutex);
  		wq_adjust_max_active(wq);
  		mutex_unlock(&wq->mutex);
-@@ -7389,6 +7391,8 @@ void thaw_workqueues(void)
+@@ -7442,6 +7444,8 @@ void thaw_workqueues(void)
  
  	/* restore max_active and repopulate worklist */
  	list_for_each_entry(wq, &workqueues, list) {

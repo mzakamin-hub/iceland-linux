@@ -1,7 +1,7 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Tvrtko Ursulin <tvrtko.ursulin@igalia.com>
 Date: Tue, 17 Nov 2026 09:43:24 +0000
-Subject: [PATCH 050/117] drm/sched: Do not overaccount job runtime
+Subject: [PATCH] drm/sched: Do not overaccount job runtime
 MIME-Version: 1.0
 Content-Type: text/plain; charset=UTF-8
 Content-Transfer-Encoding: 8bit
@@ -33,46 +33,38 @@ Acked-by: Philipp Stanner <phasta@kernel.org>
 [mzak: picked for q91o (21 Nov gains plan) from patchwork series 1213682; mark C; ported onto the dma-fence timestamp ordering series (pw 1216171): comparison done under the scheduled fence lock in drm_sched_overwrite_scheduled_timestamp()]
 
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+[ q92s rebase onto v7.4-rc7: ported onto the rc7 form of the timestamp overwrite (a18ae57cfd01, test_bit_acquire guard): the start is moved only forward, no helper ]
 Signed-off-by: mzak <mzak.amin@gmail.com>
 ---
- drivers/gpu/drm/scheduler/sched_main.c | 17 ++++++++++++++---
- 1 file changed, 14 insertions(+), 3 deletions(-)
+ drivers/gpu/drm/scheduler/sched_main.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
 
 diff --git a/drivers/gpu/drm/scheduler/sched_main.c b/drivers/gpu/drm/scheduler/sched_main.c
-index 7f2a534d08513..68ed8af9efe51 100644
+index 5e677ea44585c..f8c3817b8f34d 100644
 --- a/drivers/gpu/drm/scheduler/sched_main.c
 +++ b/drivers/gpu/drm/scheduler/sched_main.c
-@@ -903,16 +903,27 @@ drm_sched_select_entity(struct drm_gpu_scheduler *sched)
-  * drm_sched_overwrite_scheduled_timestamp - make timestamp more accurate
-  *
-  * Overwrites the timestamp of the provided scheduled fence with the one from
-- * the finished fence, if the scheduled fence is already signaled. Does nothing
-- * otherwise.
-+ * the finished fence, if the scheduled fence is already signaled and the
-+ * finished timestamp is the later one. Does nothing otherwise.
-  */
- static void
- drm_sched_overwrite_scheduled_timestamp(struct dma_fence *finished,
- 					struct dma_fence *scheduled)
- {
- 	ktime_t timestamp = dma_fence_timestamp(finished);
-+	unsigned long flags;
+@@ -941,9 +941,18 @@ drm_sched_get_finished_job(struct drm_gpu_scheduler *sched)
+ 			 * dma_fence_signal_timestamp_locked().
+ 			 */
+ 			if (test_bit_acquire(DMA_FENCE_FLAG_TIMESTAMP_BIT,
+-				     &next->s_fence->scheduled.flags))
+-				next->s_fence->scheduled.timestamp =
+-					dma_fence_timestamp(&job->s_fence->finished);
++				     &next->s_fence->scheduled.flags)) {
++				ktime_t ts = dma_fence_timestamp(&job->s_fence->finished);
++
++				/*
++				 * Adjust the start of a job that was submitted
++				 * while the previous one still ran; never move it
++				 * back: a job submitted after the previous one
++				 * finished keeps its own start.
++				 */
++				if (ktime_after(ts, next->s_fence->scheduled.timestamp))
++					next->s_fence->scheduled.timestamp = ts;
++			}
  
--	dma_fence_overwrite_timestamp(scheduled, timestamp);
-+	/*
-+	 * If the next job has been submitted while the previous one was still
-+	 * running adjust its starting timestamp to avoid accounting overlap.
-+	 * Never move it back: a job submitted after the previous one finished
-+	 * keeps its own start.
-+	 */
-+	dma_fence_lock_irqsave(scheduled, flags);
-+	if (dma_fence_test_signaled_flag(scheduled) &&
-+	    ktime_after(timestamp, scheduled->timestamp))
-+		scheduled->timestamp = timestamp;
-+	dma_fence_unlock_irqrestore(scheduled, flags);
- }
- 
- /**
+ 			/* start TO timer for next job */
+ 			drm_sched_start_timeout(sched);
 -- 
 2.43.0
 

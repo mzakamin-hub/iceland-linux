@@ -60,7 +60,7 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 4 insertions(+), 5 deletions(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 36a35072c7714..7ae6d265881f7 100644
+index a6fbe6d8ee892..4fae52dd9a6d4 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -10773,6 +10773,9 @@ static int ufshcd_wl_system_suspend(struct device *dev, enum ufs_pm_op pm_op)
@@ -73,7 +73,7 @@ index 36a35072c7714..7ae6d265881f7 100644
  	}
  
  out:
-@@ -11656,11 +11659,7 @@ EXPORT_SYMBOL_GPL(ufshcd_suspend_prepare);
+@@ -11657,11 +11660,7 @@ EXPORT_SYMBOL_GPL(ufshcd_suspend_prepare);
  #ifdef CONFIG_PM_SLEEP
  static int ufshcd_wl_poweroff(struct device *dev)
  {

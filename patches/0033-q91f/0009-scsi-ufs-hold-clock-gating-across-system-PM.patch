@@ -38,10 +38,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  2 files changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index d00ae3b01b85a..1ca89c67354b8 100644
+index ae9a4703da439..a9a7ea6618919 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
-@@ -11567,6 +11567,10 @@ void ufshcd_resume_complete(struct device *dev)
+@@ -11568,6 +11568,10 @@ void ufshcd_resume_complete(struct device *dev)
  {
  	struct ufs_hba *hba = dev_get_drvdata(dev);
  
@@ -52,7 +52,7 @@ index d00ae3b01b85a..1ca89c67354b8 100644
  	if (hba->complete_put) {
  		ufshcd_rpm_put(hba);
  		hba->complete_put = false;
-@@ -11597,6 +11601,7 @@ static bool ufshcd_rpm_ok_for_spm(struct ufs_hba *hba)
+@@ -11598,6 +11602,7 @@ static bool ufshcd_rpm_ok_for_spm(struct ufs_hba *hba)
  int __ufshcd_suspend_prepare(struct device *dev, bool rpm_ok_for_spm)
  {
  	struct ufs_hba *hba = dev_get_drvdata(dev);
@@ -60,7 +60,7 @@ index d00ae3b01b85a..1ca89c67354b8 100644
  	int ret;
  
  	/*
-@@ -11608,17 +11613,28 @@ int __ufshcd_suspend_prepare(struct device *dev, bool rpm_ok_for_spm)
+@@ -11609,17 +11614,28 @@ int __ufshcd_suspend_prepare(struct device *dev, bool rpm_ok_for_spm)
  	if (hba->ufs_device_wlun) {
  		/* Prevent runtime suspend */
  		ufshcd_rpm_get_noresume(hba);

@@ -35,10 +35,10 @@ index 62dfe75e1c76d..3cb78eeabda33 100644
  	const struct adreno_reglist_pipe_list *dyn_pwrup_reglist;
  	const struct adreno_reglist_list *ifpc_reglist;
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index 43dc7d2c38d1b..3391e907d9c86 100644
+index 8f5e5cf7e222e..afbf5025038d5 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-@@ -1193,7 +1193,6 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1195,7 +1195,6 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
  			.protect = &kaanapali_protect,

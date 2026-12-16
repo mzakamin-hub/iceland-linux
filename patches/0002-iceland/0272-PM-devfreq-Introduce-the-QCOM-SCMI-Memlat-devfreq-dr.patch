@@ -41,10 +41,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  create mode 100644 drivers/devfreq/scmi-qcom-memlat-devfreq.c
 
 diff --git a/MAINTAINERS b/MAINTAINERS
-index 155128f1ba072..15229c4c62fdc 100644
+index 1d55f164639d4..d18b2b37e5bc1 100644
 --- a/MAINTAINERS
 +++ b/MAINTAINERS
-@@ -23250,6 +23250,14 @@ F:	Documentation/networking/device_drivers/cellular/qualcomm/rmnet.rst
+@@ -23225,6 +23225,14 @@ F:	Documentation/networking/device_drivers/cellular/qualcomm/rmnet.rst
  F:	drivers/net/ethernet/qualcomm/rmnet/
  F:	include/linux/if_rmnet.h
  

@@ -32,7 +32,7 @@ Signed-off-by: HOYOUNG SEO <hy50.seo@samsung.com>
  1 file changed, 6 insertions(+), 1 deletion(-)
 
 diff --git a/drivers/ufs/core/ufshcd.c b/drivers/ufs/core/ufshcd.c
-index 40457786071e4..ddaa760485091 100644
+index 0f63f504b0216..9c2a5b676852b 100644
 --- a/drivers/ufs/core/ufshcd.c
 +++ b/drivers/ufs/core/ufshcd.c
 @@ -7099,9 +7099,14 @@ static void ufshcd_err_handler(struct work_struct *work)

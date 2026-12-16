@@ -14,7 +14,7 @@ Acked-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
  1 file changed, 13 insertions(+), 288 deletions(-)
 
 diff --git a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
-index bc79013165c13..5f5f71d86df93 100644
+index 70d22d4d9b1bf..0f835c4e92ee0 100644
 --- a/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 +++ b/drivers/gpu/drm/msm/adreno/a8xx_catalog.c
 @@ -18,58 +18,6 @@
@@ -340,7 +340,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = pakala_nonctxt_regs,
  			.pwrup_reglist = &a830_pwrup_reglist,
  			.dyn_pwrup_reglist = &a830_dyn_pwrup_reglist,
-@@ -1260,7 +981,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1261,7 +982,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			  ADRENO_QUIRK_SOFTFUSE,
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
@@ -349,7 +349,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = glymur_nonctxt_regs,
  			.pwrup_reglist = &a840_pwrup_reglist,
  			.dyn_pwrup_reglist = &x285_dyn_pwrup_reglist,
-@@ -1305,7 +1026,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1307,7 +1028,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			  ADRENO_QUIRK_IFPC,
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
@@ -358,7 +358,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = kaanapali_nonctxt_regs,
  			.pwrup_reglist = &a840_pwrup_reglist,
  			.dyn_pwrup_reglist = &a840_dyn_pwrup_reglist,
-@@ -1351,7 +1072,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1353,7 +1074,7 @@ static const struct adreno_info a8xx_gpus[] = {
  		.funcs = &a8xx_gpu_funcs,
  		.zapfw = "gen80300_zap.mbn",
  		.a6xx = &(const struct a6xx_info) {
@@ -367,7 +367,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = milos_nonctxt_regs,
  			.pwrup_reglist = &a810_pwrup_reglist,
  			.dyn_pwrup_reglist = &a810_dyn_pwrup_reglist,
-@@ -1394,7 +1115,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1396,7 +1117,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			  ADRENO_QUIRK_SOFTFUSE,
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
@@ -376,7 +376,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = glymur_nonctxt_regs,
  			.pwrup_reglist = &a840_pwrup_reglist,
  			.dyn_pwrup_reglist = &x285_dyn_pwrup_reglist,
-@@ -1437,7 +1158,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1440,7 +1161,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			  ADRENO_QUIRK_IFPC,
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
@@ -385,7 +385,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = maili_nonctxt_regs,
  			.pwrup_reglist = &a850_pwrup_reglist,
  			.dyn_pwrup_reglist = &a850_dyn_pwrup_reglist,
-@@ -1481,7 +1202,7 @@ static const struct adreno_info a8xx_gpus[] = {
+@@ -1484,7 +1205,7 @@ static const struct adreno_info a8xx_gpus[] = {
  			  ADRENO_QUIRK_IFPC,
  		.funcs = &a8xx_gpu_funcs,
  		.a6xx = &(const struct a6xx_info) {
@@ -394,7 +394,7 @@ index bc79013165c13..5f5f71d86df93 100644
  			.nonctxt_reglist = hawi_nonctxt_regs,
  			.pwrup_reglist = &a850_pwrup_reglist,
  			.dyn_pwrup_reglist = &a850_dyn_pwrup_reglist,
-@@ -1516,6 +1237,10 @@ DECLARE_ADRENO_GPULIST(a8xx);
+@@ -1519,6 +1240,10 @@ DECLARE_ADRENO_GPULIST(a8xx);
  
  static inline __always_unused void __build_asserts(void)
  {

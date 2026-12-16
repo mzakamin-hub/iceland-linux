@@ -19,10 +19,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 32 insertions(+)
 
 diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
-index 6ed0e284eabf0..169b7f1abfb02 100644
+index 86a9d23b459d8..0305ccbcd23b4 100644
 --- a/sound/soc/qcom/sc8280xp.c
 +++ b/sound/soc/qcom/sc8280xp.c
-@@ -461,6 +461,28 @@ static const unsigned int ayaneo_ps2_channels_mapping[] = {
+@@ -462,6 +462,28 @@ static const unsigned int ayaneo_ps2_channels_mapping[] = {
  	PCM_CHANNEL_FR		/* WSA2 Ch2 */
  };
  
@@ -51,7 +51,7 @@ index 6ed0e284eabf0..169b7f1abfb02 100644
  static int ayaneo_ps2_snd_prepare(struct snd_pcm_substream *substream)
  {
  	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
-@@ -588,6 +610,15 @@ static struct qcom_snd_soc_common ayaneo_ps2_priv_data = {
+@@ -601,6 +623,15 @@ static struct qcom_snd_soc_common ayaneo_ps2_priv_data = {
  	.wcd_jack = true,
  };
  
@@ -67,7 +67,7 @@ index 6ed0e284eabf0..169b7f1abfb02 100644
  static const struct qcom_snd_soc_common eliza_priv_data = {
  	.driver_name = "eliza",
  	.dapm_widgets = sc8280xp_dapm_widgets,
-@@ -756,6 +787,7 @@ static const struct of_device_id snd_sc8280xp_dt_match[] = {
+@@ -778,6 +809,7 @@ static const struct of_device_id snd_sc8280xp_dt_match[] = {
  	{ .compatible = "qcom,kaanapali-sndcard", .data = &kaanapali_priv_data },
  	{ .compatible = "qcom,maili-sndcard", .data = &maili_priv_data },
  	{ .compatible = "qcom,nord-sndcard", .data = &nord_priv_data },

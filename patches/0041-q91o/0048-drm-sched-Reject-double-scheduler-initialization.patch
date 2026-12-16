@@ -27,10 +27,10 @@ Signed-off-by: mzak <mzak.amin@gmail.com>
  1 file changed, 3 insertions(+), 7 deletions(-)
 
 diff --git a/drivers/gpu/drm/scheduler/sched_main.c b/drivers/gpu/drm/scheduler/sched_main.c
-index a065a6d2eb1c3..7f2a534d08513 100644
+index 1a40a3549d7af..5e677ea44585c 100644
 --- a/drivers/gpu/drm/scheduler/sched_main.c
 +++ b/drivers/gpu/drm/scheduler/sched_main.c
-@@ -1119,6 +1119,9 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
+@@ -1112,6 +1112,9 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
  {
  	int i;
  
@@ -40,7 +40,7 @@ index a065a6d2eb1c3..7f2a534d08513 100644
  	sched->ops = args->ops;
  	sched->credit_limit = args->credit_limit;
  	sched->name = args->name;
-@@ -1134,13 +1137,6 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
+@@ -1127,13 +1130,6 @@ int drm_sched_init(struct drm_gpu_scheduler *sched, const struct drm_sched_init_
  		dev_err(sched->dev, "%s: num_rqs cannot be greater than DRM_SCHED_PRIORITY_COUNT\n",
  			__func__);
  		return -EINVAL;

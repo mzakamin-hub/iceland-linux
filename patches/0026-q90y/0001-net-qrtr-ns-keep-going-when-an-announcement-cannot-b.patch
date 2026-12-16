@@ -26,11 +26,11 @@ Link: https://patchwork.kernel.org/project/linux-arm-msm/patch/14899597/
 Signed-off-by: mzak <mzak.amin@gmail.com>
 Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ---
- net/qrtr/ns.c | 10 ++++++----
- 1 file changed, 6 insertions(+), 4 deletions(-)
+ net/qrtr/ns.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
 
 diff --git a/net/qrtr/ns.c b/net/qrtr/ns.c
-index 33a9c4449d6f8..09b25107f760e 100644
+index 648a7e92584e2..a40cfe77e2580 100644
 --- a/net/qrtr/ns.c
 +++ b/net/qrtr/ns.c
 @@ -239,7 +239,7 @@ static int announce_servers(struct sockaddr_qrtr *sq)
@@ -42,22 +42,6 @@ index 33a9c4449d6f8..09b25107f760e 100644
  		}
  	}
  	return 0;
-@@ -495,10 +495,12 @@ static int ctrl_cmd_new_server(struct sockaddr_qrtr *from,
- 
- 	if (srv->node == qrtr_ns.local_node) {
- 		ret = service_announce_new(&qrtr_ns.bcast_sq, srv);
--		if (ret < 0) {
-+		/*
-+		 * A failed broadcast must not hide the server from the
-+		 * lookups already registered for it.
-+		 */
-+		if (ret < 0)
- 			pr_err("failed to announce new service\n");
--			return ret;
--		}
- 	}
- 
- 	/* Notify any potential lookups about the new server */
 -- 
 2.43.0
 
