@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 14 Dec 2026 01:22:17 +0200
+Subject: [PATCH 04/16] power: sequencing: qcom-wcn: keep WLAN_EN low for 100
+ ms before raising it
+
+When the PCI host power-cycles the WLAN endpoint of a WCN7850 / WCN7860
+(a bus reset through the Root Port with pwrctrl), WLAN_EN goes low and
+high again within a few milliseconds. The vendor driver of these chips
+never raises it again less than 100 ms after it went low
+(POWER_RESET_MIN_DELAY_MS in cnss2, after cold boot calibration and in
+its recovery path), so that the WLAN part goes through a full power-on
+reset.
+
+Record when WLAN_EN went low and wait out the rest of 100 ms before it is
+raised again. The first raise after probe is not delayed; Bluetooth is
+not affected.
+
+Re-implemented in our own code after the description of yzddmr6's
+linux-sm8750 commit 8438ccc19e ("power: sequencing: qcom-wcn: keep
+WLAN_EN low for the minimum off time"), which carries no Signed-off-by.
+
+Link: https://github.com/MiCode/vendor_qcom_opensource_wlan/blob/130c020d4fc8912b3119b169270cccd4d496680c/platform/cnss2/main.c
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/power/sequencing/pwrseq-qcom-wcn.c | 29 ++++++++++++++++++++++
+ 1 file changed, 29 insertions(+)
+
+diff --git a/drivers/power/sequencing/pwrseq-qcom-wcn.c b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+index 1174f72be4250..3ebd113d0610c 100644
+--- a/drivers/power/sequencing/pwrseq-qcom-wcn.c
++++ b/drivers/power/sequencing/pwrseq-qcom-wcn.c
+@@ -22,6 +22,8 @@ struct pwrseq_qcom_wcn_pdata {
+ 	size_t num_vregs;
+ 	unsigned int pwup_delay_ms;
+ 	unsigned int gpio_enable_delay_ms;
++	/* WLAN_EN stays low at least this long before it is raised again */
++	unsigned int wlan_min_off_ms;
+ 	const struct pwrseq_target_data **targets;
+ 	bool has_vddio; /* separate VDD IO regulator */
+ 	int (*match)(struct pwrseq_device *pwrseq, struct device *dev);
+@@ -38,6 +40,8 @@ struct pwrseq_qcom_wcn_ctx {
+ 	struct gpio_desc *xo_clk_gpio;
+ 	struct clk *clk;
+ 	unsigned long last_gpio_enable_jf;
++	unsigned long wlan_off_jf;	/* when WLAN_EN went low */
++	bool wlan_off_seen;		/* WLAN_EN went low since probe */
+ };
+ 
+ static void pwrseq_qcom_wcn_ensure_gpio_delay(struct pwrseq_qcom_wcn_ctx *ctx)
+@@ -210,10 +214,31 @@ static const struct pwrseq_unit_data pwrseq_qcom_wcn6855_bt_unit_data = {
+ 	.disable = pwrseq_qcom_wcn_bt_disable,
+ };
+ 
++/*
++ * A PCI host that power-cycles the endpoint (a bus reset through the Root
++ * Port with pwrctrl) lowers and raises WLAN_EN within a few milliseconds.
++ * The vendor driver of these chips never raises it again less than 100 ms
++ * after it went low (cnss2 POWER_RESET_MIN_DELAY_MS), so that the WLAN part
++ * goes through a full power-on reset. Wait out the rest of that time. The
++ * first raise after probe is not delayed.
++ */
++static void pwrseq_qcom_wcn_wlan_min_off(struct pwrseq_qcom_wcn_ctx *ctx)
++{
++	unsigned int off_ms;
++
++	if (!ctx->pdata->wlan_min_off_ms || !ctx->wlan_off_seen)
++		return;
++
++	off_ms = jiffies_to_msecs(jiffies - ctx->wlan_off_jf);
++	if (off_ms < ctx->pdata->wlan_min_off_ms)
++		msleep(ctx->pdata->wlan_min_off_ms - off_ms);
++}
++
+ static int pwrseq_qcom_wcn_wlan_enable(struct pwrseq_device *pwrseq)
+ {
+ 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
+ 
++	pwrseq_qcom_wcn_wlan_min_off(ctx);
+ 	pwrseq_qcom_wcn_ensure_gpio_delay(ctx);
+ 	gpiod_set_value_cansleep(ctx->wlan_gpio, 1);
+ 	ctx->last_gpio_enable_jf = jiffies;
+@@ -226,6 +251,8 @@ static int pwrseq_qcom_wcn_wlan_disable(struct pwrseq_device *pwrseq)
+ 	struct pwrseq_qcom_wcn_ctx *ctx = pwrseq_device_get_drvdata(pwrseq);
+ 
+ 	gpiod_set_value_cansleep(ctx->wlan_gpio, 0);
++	ctx->wlan_off_jf = jiffies;
++	ctx->wlan_off_seen = true;
+ 
+ 	return 0;
+ }
+@@ -428,6 +455,7 @@ static const struct pwrseq_qcom_wcn_pdata pwrseq_wcn7850_of_data = {
+ 	.vregs = pwrseq_wcn7850_vregs,
+ 	.num_vregs = ARRAY_SIZE(pwrseq_wcn7850_vregs),
+ 	.pwup_delay_ms = 100,
++	.wlan_min_off_ms = 100,
+ 	.targets = pwrseq_qcom_wcn_targets,
+ };
+ 
+@@ -445,6 +473,7 @@ static const struct pwrseq_qcom_wcn_pdata pwrseq_wcn7860_of_data = {
+ 	.vregs = pwrseq_wcn7860_vregs,
+ 	.num_vregs = ARRAY_SIZE(pwrseq_wcn7860_vregs),
+ 	.pwup_delay_ms = 100,
++	.wlan_min_off_ms = 100,
+ 	.targets = pwrseq_qcom_wcn_targets,
+ };
+ 
+-- 
+2.43.0
+

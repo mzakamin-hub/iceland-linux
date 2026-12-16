@@ -1,0 +1,100 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: JohnTheFarm3r <104281500+JohnTheFarm3r@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 01:23:53 +0200
+Subject: [PATCH 07/16] drm/msm/adreno: initialize the GPU before reading the
+ timestamp
+
+The MSM_PARAM_TIMESTAMP query now initializes the GPU as a submit
+does. Resumed without hw_init, the A830 GMU never reached its IFPC idle
+level, and the suspend that followed spun for a second with the GMU lock
+held, freezing every client whenever a GL or Vulkan program started
+while the GPU was asleep. a6xx_gmu_shutdown() logs when the GMU does not
+reach idle before slumber.
+
+[yzddmr6: GPU part of a combined board commit; the battery thermal,
+ Wi-Fi, keyboard and gauge changes in it are not taken]
+[mzak: ported over msm.wedge_failed_recovery: with it off the query keeps
+ its pm_runtime_get_sync() as before, with it on a failed resume returns
+ the error; both paths now hold gpu->lock and run msm_gpu_hw_init()]
+
+Signed-off-by: JohnTheFarm3r <104281500+JohnTheFarm3r@users.noreply.github.com>
+Link: https://github.com/JohnTheFarm3r/erhai-linux/commit/9e318a0c73575bbb0310769d9afa359d49e6a6cc
+Link: https://github.com/yzddmr6/linux-sm8750/commit/d57ea49bf8
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c   |  7 ++++++-
+ drivers/gpu/drm/msm/adreno/adreno_gpu.c | 28 ++++++++++++++++++++-----
+ 2 files changed, 29 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index 956a946650b6d..a9340ec07ad46 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -1600,8 +1600,13 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
+ 	ret = a6xx_gmu_wait_for_idle(gmu);
+ 
+ 	/* If the GMU isn't responding assume it is hung */
+-	if (ret)
++	if (ret) {
++		DRM_DEV_ERROR_RATELIMITED(gmu->dev,
++			"GMU not idle before slumber (idle level %d, hw_init %s)\n",
++			gmu->idle_level,
++			adreno_gpu->base.needs_hw_init ? "pending" : "done");
+ 		goto force_off;
++	}
+ 
+ 	adreno_gpu->funcs->bus_halt(adreno_gpu, a6xx_gpu->hung);
+ 
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+index 724837e039a90..d48d59557d506 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -401,21 +401,39 @@ int adreno_get_param(struct msm_gpu *gpu, struct msm_context *ctx,
+ 		return 0;
+ 	case MSM_PARAM_TIMESTAMP:
+ 		if (adreno_gpu->funcs->get_timestamp) {
++			int ret;
++
+ 			if (READ_ONCE(gpu->wedged))
+ 				return -EIO;
+ 
++			/*
++			 * Initialize the hardware as a submit does. A GPU that
++			 * is resumed without hw_init does not reach its IFPC
++			 * idle level, and the suspend that follows then spins
++			 * for a second with the GMU lock held, stalling every
++			 * client. GL and Vulkan drivers read the timestamp as
++			 * soon as they open the device.
++			 */
++			ret = mutex_lock_interruptible(&gpu->lock);
++			if (ret)
++				return ret;
++
+ 			if (!msm_wedge_failed_recovery) {
+ 				pm_runtime_get_sync(&gpu->pdev->dev);
+ 			} else {
+-				int ret = pm_runtime_resume_and_get(&gpu->pdev->dev);
+-
++				ret = pm_runtime_resume_and_get(&gpu->pdev->dev);
+ 				if (ret < 0)
+-					return ret;
++					goto unlock_timestamp;
+ 			}
+-			*value = adreno_gpu->funcs->get_timestamp(gpu);
++
++			ret = msm_gpu_hw_init(gpu);
++			if (!ret)
++				*value = adreno_gpu->funcs->get_timestamp(gpu);
+ 			pm_runtime_put_autosuspend(&gpu->pdev->dev);
++unlock_timestamp:
++			mutex_unlock(&gpu->lock);
+ 
+-			return 0;
++			return ret;
+ 		}
+ 		return -EINVAL;
+ 	case MSM_PARAM_PRIORITIES:
+-- 
+2.43.0
+

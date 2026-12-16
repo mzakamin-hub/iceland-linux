@@ -197,6 +197,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Built on v7.4-rc4 as 7.4.0-rc4-iceland-01043-g4810e9cb33be; replayed on v7.4-rc7.
 # q92pf (13 Dec 2026) = q92p + 0060-q92pf: FastRPC DMA-handle reverse RPC (fastrpc.dma_handle_rrpc), extended context banks and IOVA mapping flags.
 # Built on v7.4-rc4 as 7.4.0-rc4-iceland-01050-g76a6c40f4a29; replayed on v7.4-rc7.
+# q92q (14 Dec 2026) = q92pf + 0061-q92q: battmgr input unsuspend on plug, PCIe / ath12k cold restart (off by default), IPCC wake, GPU init before the timestamp, UCSI restart, DPU SSPP serialisation, eUSB2 repeater reset, SoundWire runtime PM, torch, 36 Hz panel mode, regulator suspend states.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01066-g87d7538b573b; replayed on v7.4-rc7.
 
 # Tree hash expected after each series on v7.4-rc7 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=b26ec8637d6fe28d4d249544c9e3b09e203c2e86
@@ -259,3 +261,4 @@ TREE_AFTER_0057_q92n=d9298af2f4b965bc0587631bebab985fa929bf2e
 TREE_AFTER_0058_q92o=4d4661195c30b8f3532d2a55dedf8934f84bcc7c
 TREE_AFTER_0059_q92p=edc4b24ef3a2029b37910b9caa7b6cdc6b6df290
 TREE_AFTER_0060_q92pf=cb2b83d8faacb14198b9265be1fd66d9ff053d9e
+TREE_AFTER_0061_q92q=626505f99d6d6fac342b25efe7f66caa7539b6ee

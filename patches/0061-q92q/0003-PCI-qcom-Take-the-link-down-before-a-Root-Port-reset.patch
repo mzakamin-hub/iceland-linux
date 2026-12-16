@@ -1,0 +1,189 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 14 Dec 2026 01:21:48 +0200
+Subject: [PATCH 03/16] PCI: qcom: Take the link down before a Root Port reset
+
+qcom_pcie_reset_root_port() handles a link down event, but the PCI core
+also calls it through pcibios_reset_secondary_bus() when it resets the bus
+below the Root Port, e.g. pci_reset_function() on an endpoint whose only
+reset method is a bus reset. With pwrctrl that reset also powers the
+endpoint off and on (qcom_pcie_host_deinit() / qcom_pcie_host_init()).
+
+In that case the link is still up when the reset starts. It then drops
+only when PERST# is asserted, after the flush: on a WCN78xx behind PCIe0
+of the SM8750, a close relative of Kaanapali, the core faults on its first
+DBI access after the re-init. The link down also raises the link down
+event of the global IRQ, whose thread runs once this reset has completed
+and resets the Root Port a second time behind the endpoint driver's back.
+
+Mask the global IRQ events for the reset, disable a link that is up
+through Link Disable in the Root Port's Link Control and wait for the
+LTSSM to reach Disabled, and clear the link down event of the reset
+before the events are unmasked again. When the core is not reset after
+all (a flush step fails), restore Link Control and the events.
+
+A link down event takes the same path with the link already down: only
+the masking and the cleared event are new there.
+
+Re-implemented in our own code after the description of yzddmr6's
+linux-sm8750 commit 196e943689 ("PCI: qcom: Disable the link before
+resetting the Root Port"), which carries no Signed-off-by.
+
+Link: https://github.com/yzddmr6/linux-sm8750
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/pci/controller/dwc/pcie-qcom.c | 85 ++++++++++++++++++++++++--
+ 1 file changed, 80 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/pci/controller/dwc/pcie-qcom.c b/drivers/pci/controller/dwc/pcie-qcom.c
+index d7c009d4f69c8..a4858a32bf206 100644
+--- a/drivers/pci/controller/dwc/pcie-qcom.c
++++ b/drivers/pci/controller/dwc/pcie-qcom.c
+@@ -206,6 +206,8 @@
+ 
+ #define PERST_DELAY_US				1000
+ #define FLUSH_TIMEOUT_US			100
++/* Link Disable takes the LTSSM to Disabled within about 1 ms; allow 100 ms */
++#define QCOM_PCIE_LINK_DISABLE_US		(100 * USEC_PER_MSEC)
+ 
+ #define QCOM_PCIE_CRC8_POLYNOMIAL		(BIT(2) | BIT(1) | BIT(0))
+ 
+@@ -1927,10 +1929,63 @@ static int qcom_pcie_set_min_opp(struct device *dev)
+ 	return ret;
+ }
+ 
++/* Unmask (or mask) the events of the global IRQ: link down and MSI 0-7 */
++static void qcom_pcie_global_irq_events(struct qcom_pcie *pcie, bool on)
++{
++	if (!pcie->global_irq)
++		return;
++
++	writel(on ? PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7 : 0,
++	       pcie->parf + PARF_INT_ALL_MASK);
++	/* read back: masked before the caller takes the link down */
++	readl(pcie->parf + PARF_INT_ALL_MASK);
++}
++
++/*
++ * Take a link that is up to the LTSSM Disabled state through Link Disable in
++ * the Root Port's Link Control register, so that it is down before the core
++ * is flushed and reset. *lnkctl gets the register's old value, *pos the
++ * capability offset; both are only valid when this returns 1.
++ *
++ * Return: 1 if the link was disabled here, 0 if it was not up, or a negative
++ * error number (the link may then be half way: restore *lnkctl).
++ */
++static int qcom_pcie_link_disable(struct qcom_pcie *pcie, u16 *pos, u16 *lnkctl)
++{
++	struct dw_pcie *pci = pcie->pci;
++	enum dw_pcie_ltssm state;
++	int ret;
++
++	if (!dw_pcie_link_up(pci))
++		return 0;
++
++	*pos = dw_pcie_find_capability(pci, PCI_CAP_ID_EXP);
++	if (!*pos)
++		return 0;
++
++	*lnkctl = dw_pcie_readw_dbi(pci, *pos + PCI_EXP_LNKCTL);
++	dw_pcie_writew_dbi(pci, *pos + PCI_EXP_LNKCTL, *lnkctl | PCI_EXP_LNKCTL_LD);
++
++	ret = read_poll_timeout(qcom_pcie_get_ltssm, state,
++				state >= DW_PCIE_LTSSM_DISABLED_ENTRY &&
++				state <= DW_PCIE_LTSSM_DISABLED,
++				10, QCOM_PCIE_LINK_DISABLE_US, false, pci);
++
++	return ret ? ret : 1;
++}
++
+ /*
+  * Qcom PCIe controllers only support one Root Port per controller instance. So
+  * this function ignores the 'pci_dev' associated with the Root Port and just
+  * resets the host bridge, which in turn resets the Root Port also.
++ *
++ * It runs for a link down event, and also when the PCI core resets the bus
++ * below the Root Port (a bus reset of the endpoint, which with pwrctrl also
++ * powers the endpoint off and on). In the second case the link is still up
++ * when the reset starts: it is disabled first, with the global IRQ events
++ * masked, so that the core reset does not fault on a link that drops only at
++ * PERST#, and the link down of the reset is not handled as a new surprise
++ * link down once the reset has completed.
+  */
+ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
+ 				  struct pci_dev *pdev)
+@@ -1939,18 +1994,29 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
+ 	struct qcom_pcie *pcie = dev_get_drvdata(dev);
+ 	struct dw_pcie *pci = pcie->pci;
+ 	struct dw_pcie_rp *pp = &pci->pp;
++	u16 cap = 0, lnkctl = 0;
++	int disabled;
+ 	u32 val;
+ 	int ret;
+ 
+ 	guard(mutex)(&pcie->reset_lock);
+ 
++	qcom_pcie_global_irq_events(pcie, false);
++
++	disabled = qcom_pcie_link_disable(pcie, &cap, &lnkctl);
++	if (disabled < 0) {
++		ret = disabled;
++		dev_err(dev, "Link did not reach Disabled: %d\n", ret);
++		goto err_core_kept;
++	}
++
+ 	/* Wait for the pending transactions to be completed */
+ 	ret = readl_relaxed_poll_timeout(pcie->parf + PARF_STATUS, val,
+ 					 val & FLUSH_COMPLETED, 10,
+ 					 FLUSH_TIMEOUT_US);
+ 	if (ret) {
+ 		dev_err(dev, "Flush completion failed: %d\n", ret);
+-		return ret;
++		goto err_core_kept;
+ 	}
+ 
+ 	/* Clear the FLUSH_MODE to allow the core to be reset */
+@@ -1964,7 +2030,7 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
+ 					 FLUSH_TIMEOUT_US);
+ 	if (ret) {
+ 		dev_err(dev, "Flush mode clear failed: %d\n", ret);
+-		return ret;
++		goto err_core_kept;
+ 	}
+ 
+ 	qcom_pcie_host_deinit(pp);
+@@ -1981,11 +2047,12 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
+ 
+ 	/*
+ 	 * Re-enable global IRQ events as the PARF_INT_ALL_MASK register is
+-	 * non-sticky.
++	 * non-sticky. The link down of this reset is not a new event: clear it
++	 * first.
+ 	 */
+ 	if (pcie->global_irq)
+-		writel_relaxed(PARF_INT_ALL_LINK_DOWN | PARF_INT_MSI_DEV_0_7,
+-				pcie->parf + PARF_INT_ALL_MASK);
++		writel_relaxed(PARF_INT_ALL_LINK_DOWN, pcie->parf + PARF_INT_ALL_CLEAR);
++	qcom_pcie_global_irq_events(pcie, true);
+ 
+ 	qcom_pcie_start_link(pci);
+ 
+@@ -1999,6 +2066,14 @@ static int qcom_pcie_reset_root_port(struct pci_host_bridge *bridge,
+ 	dev_dbg(dev, "Root Port reset completed\n");
+ 
+ 	return 0;
++
++err_core_kept:
++	/* the core was not reset: the link and the events as they were */
++	if (disabled > 0)
++		dw_pcie_writew_dbi(pci, cap + PCI_EXP_LNKCTL, lnkctl);
++	qcom_pcie_global_irq_events(pcie, true);
++
++	return ret;
+ }
+ 
+ static int qcom_pcie_link_transition_count(struct seq_file *s, void *data)
+-- 
+2.43.0
+

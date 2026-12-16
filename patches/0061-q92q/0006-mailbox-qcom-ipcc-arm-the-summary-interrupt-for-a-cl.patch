@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 14 Dec 2026 01:23:08 +0200
+Subject: [PATCH 06/16] mailbox: qcom-ipcc: arm the summary interrupt for a
+ client's wakeup
+
+The IPCC irqchip set IRQCHIP_SKIP_SET_WAKE: a client that armed its
+interrupt for wakeup (enable_irq_wake() on a GLINK edge of the ADSP, as
+the pmic_glink clients do when they are wakeup sources) got a success,
+but the summary interrupt that all IPCC client interrupts arrive through
+was never armed, so the interrupt controller above did not know it as a
+wake source.
+
+Forward the wake request of a client interrupt to the summary interrupt
+instead; the irq core counts nested requests on it.
+
+On Kaanapali the summary interrupt is a GIC SPI requested with
+IRQF_NO_SUSPEND, so it already stays enabled across suspend; with the
+default pmic_glink.sleep_defer=0 no IPCC client arms a wakeup at all. The
+change matters once a client does (pmic_glink.sleep_defer=1, LPASS
+wakeups).
+
+Re-implemented in our own code for the problem described by perpetua
+commit 4c84eb9361 ("mailbox: qcom-ipcc: propagate irq_set_wake to parent
+summary IRQ", denialwm/linux-perpetua), which carries no Signed-off-by.
+
+Link: https://github.com/denialwm/linux-perpetua
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/mailbox/qcom-ipcc.c | 16 +++++++++++++++-
+ 1 file changed, 15 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/mailbox/qcom-ipcc.c b/drivers/mailbox/qcom-ipcc.c
+index d986d4500026e..d098bd4e43aa4 100644
+--- a/drivers/mailbox/qcom-ipcc.c
++++ b/drivers/mailbox/qcom-ipcc.c
+@@ -107,11 +107,25 @@ static void qcom_ipcc_unmask_irq(struct irq_data *irqd)
+ 	writel(hwirq, ipcc->base + IPCC_REG_RECV_SIGNAL_ENABLE);
+ }
+ 
++/*
++ * Every client interrupt of an IPCC instance arrives through the instance's
++ * one summary interrupt. A client that arms its interrupt for wakeup (a
++ * GLINK edge of a remote processor) therefore arms the summary interrupt
++ * too, so that the controller above it treats it as a wake source; the
++ * irq core counts the nested requests.
++ */
++static int qcom_ipcc_irq_set_wake(struct irq_data *irqd, unsigned int on)
++{
++	struct qcom_ipcc *ipcc = irq_data_get_irq_chip_data(irqd);
++
++	return on ? enable_irq_wake(ipcc->irq) : disable_irq_wake(ipcc->irq);
++}
++
+ static struct irq_chip qcom_ipcc_irq_chip = {
+ 	.name = "ipcc",
+ 	.irq_mask = qcom_ipcc_mask_irq,
+ 	.irq_unmask = qcom_ipcc_unmask_irq,
+-	.flags = IRQCHIP_SKIP_SET_WAKE,
++	.irq_set_wake = qcom_ipcc_irq_set_wake,
+ };
+ 
+ static int qcom_ipcc_domain_map(struct irq_domain *d, unsigned int irq,
+-- 
+2.43.0
+

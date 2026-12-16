@@ -1,0 +1,132 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 14 Dec 2026 01:22:50 +0200
+Subject: [PATCH 05/16] wifi: ath12k: optional cold restart through a PCI
+ function reset
+
+ath12k_pci_power_down() and ath12k_pci_power_up() only stop and start MHI
+and reset the SoC through the wlaon registers. The chip stays powered, so
+after a firmware crash the recovery starts the firmware on a warm chip.
+The vendor driver of the same chips powers WLAN off (WLAN_EN low, at least
+100 ms) and on again in its recovery path instead.
+
+Add ath12k.cold_restart (bool, 0644, default off). When set, a power down
+that is not for a system suspend marks the device, and the next power up
+first resets the PCI function with pci_try_reset_function(). For an
+endpoint whose reset method is a bus reset, the PCI core resets the Root
+Port, which with pwrctrl powers the chip off and on, and restores its
+config space (MSI, ASPM) afterwards. The recovery work is flushed by
+remove() with the device lock held, so only the try variant is used; if
+the locks are taken, or the device has no reset method, the power up
+stays warm and says so. Any other reset error fails the power up, as the
+link may be down.
+
+Off by default: the bus reset of the Kaanapali PCIe0 Root Port with
+pwrctrl is new on this board, it is tested on the tablet behind this
+switch first (simulated firmware crash), and its other parts in this
+series (Link Disable before the Root Port reset, the WLAN_EN minimum off
+time, the upstream bridge lock of pci_try_reset_function()) only act when
+such a reset happens.
+
+Re-implemented in our own code after the description of yzddmr6's
+linux-sm8750 commit 4f029a554b ("wifi: ath12k: power cycle the device
+before powering it up again"), which carries no Signed-off-by. Unlike
+that commit, remove() does not reset the function, and the cold restart is
+behind a switch.
+
+Link: https://github.com/yzddmr6/linux-sm8750
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/pci.c | 50 +++++++++++++++++++++++++++
+ drivers/net/wireless/ath/ath12k/pci.h |  1 +
+ 2 files changed, 51 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/pci.c b/drivers/net/wireless/ath/ath12k/pci.c
+index 4d2696e35edfd..843f8ae6e68e5 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.c
++++ b/drivers/net/wireless/ath/ath12k/pci.c
+@@ -1505,11 +1505,57 @@ __MODULE_PARM_TYPE(pcie_ltr_off, "bool");
+ MODULE_PARM_DESC(pcie_ltr_off,
+ 		 "Clear LTR enable of WCN7850-family endpoints so the link can enter ASPM L1.2 (default: off)");
+ 
++/*
++ * A power down / power up pair of this driver only stops MHI and resets the
++ * SoC through its wlaon registers: the chip stays powered, so the firmware
++ * starts again on a warm chip after a crash. The vendor driver powers it off
++ * and on instead. With cold_restart, the power up after a power down that was
++ * not for a system suspend first resets the function: for an endpoint whose
++ * reset method is a bus reset, the PCI core resets the Root Port, which with
++ * pwrctrl powers the chip off and on, and restores the config space (MSI,
++ * ASPM) afterwards. Off by default.
++ */
++static bool ath12k_pci_cold_restart;
++module_param_named(cold_restart, ath12k_pci_cold_restart, bool, 0644);
++MODULE_PARM_DESC(cold_restart,
++		 "Reset the PCI function (power-cycle through pwrctrl) before a power up that follows a crash or stop (default: off)");
++
++static int ath12k_pci_cold_cycle(struct ath12k_pci *ab_pci)
++{
++	struct ath12k_base *ab = ab_pci->ab;
++	int ret;
++
++	/*
++	 * remove() flushes the recovery work with the device lock held: only
++	 * try the locks here, and stay warm this time if they are taken.
++	 */
++	ret = pci_try_reset_function(ab_pci->pdev);
++	switch (ret) {
++	case 0:
++		ath12k_info(ab, "cold restart: PCI function reset done\n");
++		return 0;
++	case -EAGAIN:
++	case -ENOTTY:
++		ath12k_warn(ab, "cold restart skipped (%d), warm start\n", ret);
++		return 0;
++	default:
++		/* the link may be down now: no register access */
++		ath12k_err(ab, "cold restart failed: %d\n", ret);
++		return ret;
++	}
++}
++
+ int ath12k_pci_power_up(struct ath12k_base *ab)
+ {
+ 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+ 	int ret;
+ 
++	if (test_and_clear_bit(ATH12K_PCI_FLAG_COLD_RESTART, &ab_pci->flags)) {
++		ret = ath12k_pci_cold_cycle(ab_pci);
++		if (ret)
++			return ret;
++	}
++
+ 	if (READ_ONCE(ath12k_pcie_ltr_off))
+ 		ath12k_pci_ltr_apply(ab_pci->pdev, true);
+ 
+@@ -1543,6 +1589,10 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
+ {
+ 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+ 
++	/* not across a system suspend: see ath12k_pci_cold_cycle() */
++	if (!is_suspend && READ_ONCE(ath12k_pci_cold_restart))
++		set_bit(ATH12K_PCI_FLAG_COLD_RESTART, &ab_pci->flags);
++
+ 	/* after a calibration-only boot MHI is up but the HIF was never started */
+ 	if (!test_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags) &&
+ 	    !(ab->qmi.cold_boot_cal_running &&
+diff --git a/drivers/net/wireless/ath/ath12k/pci.h b/drivers/net/wireless/ath/ath12k/pci.h
+index 0e0e2020c6ae5..837dc217f279f 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.h
++++ b/drivers/net/wireless/ath/ath12k/pci.h
+@@ -93,6 +93,7 @@ enum ath12k_pci_flags {
+ 	ATH12K_PCI_FLAG_IS_MSI_64,
+ 	ATH12K_PCI_ASPM_RESTORE,
+ 	ATH12K_PCI_FLAG_MULTI_MSI_VECTORS,
++	ATH12K_PCI_FLAG_COLD_RESTART,
+ };
+ 
+ struct ath12k_pci_ops {
+-- 
+2.43.0
+

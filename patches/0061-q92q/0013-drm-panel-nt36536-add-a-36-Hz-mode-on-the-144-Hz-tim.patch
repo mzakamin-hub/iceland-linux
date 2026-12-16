@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 24 Nov 2026 12:05:32 +0200
+Subject: [PATCH 13/16] drm/panel: nt36536: add a 36 Hz mode on the 144 Hz
+ timing for the iceland panel
+
+The DPU's idle refresh rate (msm.dpu_idle_refresh_ms / _hz) lowers a
+still screen to the slowest panel mode that differs from the running mode
+only in the vertical front porch, at most 4 x its vertical total and 40 ms
+per frame. The 120 Hz timing has 60 and 30 Hz siblings and the 90 Hz
+timing 50 and 48 Hz, but the 144 Hz timing has none: at 144 Hz a still
+screen keeps scanning out at 144 Hz.
+
+Add 36 Hz: the 144 Hz timing (same pixel clock, same horizontal timing,
+same vertical sync and back porch) with a vertical front porch of 7466
+lines, i.e. a vertical total of 9920 = 4 x 2480, a 27.8 ms frame. 30 Hz
+would need a 4.8 x stretch. The mode is listed last, so 144 Hz stays the
+preferred mode and no other mode changes.
+
+Stock's DFPS list (120 144 90 60 50 48 30 Hz) keeps the 144 Hz porches
+fixed and reaches its low rates through the 120 and 90 Hz horizontal
+timings. The panel has run the 120 Hz horizontal timing with vertical
+front porches up to 8126 lines (30 Hz); the 144 Hz horizontal timing with
+a long front porch is new to it and is tested on the device first.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/panel/panel-novatek-nt36536.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/gpu/drm/panel/panel-novatek-nt36536.c b/drivers/gpu/drm/panel/panel-novatek-nt36536.c
+index 458e899d23b3f..6271e9183233c 100644
+--- a/drivers/gpu/drm/panel/panel-novatek-nt36536.c
++++ b/drivers/gpu/drm/panel/panel-novatek-nt36536.c
+@@ -888,6 +888,22 @@ static const struct drm_display_mode csot_iceland_modes[] = {
+ 		.vsync_start = 2400 + 8126,
+ 		.vsync_end = 2400 + 8126 + 2,
+ 		.vtotal = 2400 + 8126 + 2 + 272,
++	},
++	{
++		/*
++		 * 36Hz: the 144 Hz timing, vertical front porch 7466 (same pixel
++		 * clock), vtotal 9920 = 4 x 2480: the idle refresh rate of the
++		 * 144 Hz mode (the slowest front porch stretch it may use is 4 x)
++		 */
++		.clock = (3392 + 64 + 32 + 40) * (2400 + 7466 + 2 + 52) * 36 / 1000,
++		.hdisplay = 3392,
++		.hsync_start = 3392 + 64,
++		.hsync_end = 3392 + 64 + 32,
++		.htotal = 3392 + 64 + 32 + 40,
++		.vdisplay = 2400,
++		.vsync_start = 2400 + 7466,
++		.vsync_end = 2400 + 7466 + 2,
++		.vtotal = 2400 + 7466 + 2 + 52,
+ 	}
+ };
+ 
+-- 
+2.43.0
+
