@@ -1,0 +1,283 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 06:28:28 +0200
+Subject: [PATCH 5/7] misc: fastrpc: add UAPI flags for extended IOVA mapping
+
+Userspace has no way to request that a buffer be mapped through the
+extended context bank, so large buffers cannot be placed in the wider
+IOVA window even when one is available.
+
+Add two UAPI flags:
+
+  FASTRPC_MAP_FD_EXTENDED         - map immediately via the extended CB
+  FASTRPC_MAP_FD_DELAYED_EXTENDED - map on demand via the extended CB
+
+When either flag is set, fastrpc_map_attach() iterates the extended
+context banks and retries on -ENOMEM, falling over to the next one when
+a bank exhausts its IOVA space. The SID offset passed to the DSP must
+reflect the actual CB used, so fastrpc_compute_dma_addr() takes an
+explicit session rather than always using fl->sctx; without this the DSP
+would fault on access.
+
+A map made for one kind of context bank is never returned for a request
+of the other kind. All existing call sites pass no extended flag and are
+unaffected.
+
+Adapted from the series "[PATCH v2 0/4] misc: fastrpc: add extended IOVA
+mapping support" by Vinayak Katoch (linux-arm-msm, 7 Oct 2026), v2 4/4,
+https://ratatoskr.run/linux-arm-msm/2026/10/17703623/t ; rebased by hand
+onto this tree and changed: struct fastrpc_map already holds the map
+flags here; added the DSP-side rules (length at least 2 MiB and a
+multiple of 1 MiB, IOVA in 16 GiB - 1 TiB and 2 MiB aligned, -EOPNOTSUPP
+otherwise); -EBUSY instead of dropping a cached map of the other kind;
+the flags fail with -EOPNOTSUPP unless fastrpc.extended_map is set;
+fastrpc_free_map() logs on the device of the attachment.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/misc/fastrpc.c      | 123 ++++++++++++++++++++++++++++++++----
+ include/uapi/misc/fastrpc.h |   7 ++
+ 2 files changed, 117 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index f61a6baba84bd..1fbe89c86ffa7 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -38,6 +38,19 @@
+ #define FASTRPC_MAX_EXT_CBS	4
+ /* Extended context banks address 40 bits of IOVA (16 GiB up to 1 TiB) */
+ #define FASTRPC_EXT_DMA_BITS	40
++#define FASTRPC_EXT_IOVA_FLOOR	BIT_ULL(34)
++/*
++ * The DSP maps extended buffers in multiples of 1 MiB and the SMMU maps them
++ * in 2 MiB blocks, so a request is at least 2 MiB long, a multiple of 1 MiB,
++ * and lands on a 2 MiB aligned IOVA (as the downstream driver checks).
++ */
++#define FASTRPC_EXT_MIN_SIZE	SZ_2M
++#define FASTRPC_EXT_SIZE_ALIGN	SZ_1M
++
++/* Check if the given flag is used for extended UDMA mapping */
++#define IS_EXTENDED_MAP_FLAG(flag) \
++	((flag) == FASTRPC_MAP_FD_EXTENDED || \
++	 (flag) == FASTRPC_MAP_FD_DELAYED_EXTENDED)
+ #define FASTRPC_MAX_VMIDS	16
+ #define FASTRPC_ALIGN		128
+ #define FASTRPC_MAX_FDLIST	16
+@@ -460,7 +473,7 @@ static void fastrpc_free_map(struct kref *ref)
+ 			err = qcom_scm_assign_mem(map->dma_addr, map->len,
+ 				&src_perms, &perm, 1);
+ 			if (err) {
+-				dev_err(map->fl->sctx->dev,
++				dev_err(map->attach->dev,
+ 					"Failed to assign memory dma_addr %pad size 0x%llx err %d\n",
+ 					&map->dma_addr, map->len, err);
+ 				return;
+@@ -1042,15 +1055,16 @@ static const struct dma_buf_ops fastrpc_dma_buf_ops = {
+ 	.release = fastrpc_release,
+ };
+ 
+-static dma_addr_t fastrpc_compute_dma_addr(struct fastrpc_user *fl, dma_addr_t sg_dma_addr)
++static dma_addr_t fastrpc_compute_dma_addr(struct fastrpc_user *fl, dma_addr_t sg_dma_addr,
++					   struct fastrpc_session_ctx *sess)
+ {
+-	return sg_dma_addr + fastrpc_sid_offset(fl->cctx, fl->sctx);
++	return sg_dma_addr + fastrpc_sid_offset(fl->cctx, sess);
+ }
+ 
+-static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
+-			      u64 len, u32 attr, struct fastrpc_map **ppmap, int mflags)
++static int fastrpc_map_attach_to_dev(struct fastrpc_user *fl, int fd, u64 len, u32 attr,
++				     struct fastrpc_map **ppmap, int mflags,
++				     struct fastrpc_session_ctx *sess)
+ {
+-	struct fastrpc_session_ctx *sess = fl->sctx;
+ 	struct fastrpc_map *map = NULL;
+ 	struct sg_table *table;
+ 	struct scatterlist *sgl = NULL;
+@@ -1089,7 +1103,7 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
+ 	if (attr & FASTRPC_ATTR_SECUREMAP)
+ 		map->dma_addr = sg_phys(map->table->sgl);
+ 	else
+-		map->dma_addr = fastrpc_compute_dma_addr(fl, sg_dma_address(map->table->sgl));
++		map->dma_addr = fastrpc_compute_dma_addr(fl, sg_dma_address(map->table->sgl), sess);
+ 	for_each_sg(map->table->sgl, sgl, map->table->nents,
+ 		sgl_index)
+ 		map->size += sg_dma_len(sgl);
+@@ -1099,6 +1113,23 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
+ 		err = -EINVAL;
+ 		goto get_err;
+ 	}
++	if (IS_EXTENDED_MAP_FLAG(mflags)) {
++		/*
++		 * The DSP only takes extended buffers inside 16 GiB - 1 TiB,
++		 * on a 2 MiB boundary. Without the IOVA reservation of the
++		 * device tree the allocator would hand out low addresses.
++		 */
++		dma_addr_t iova = sg_dma_address(map->table->sgl);
++
++		if (iova < FASTRPC_EXT_IOVA_FLOOR ||
++		    iova + map->size > BIT_ULL(FASTRPC_EXT_DMA_BITS) ||
++		    !IS_ALIGNED(iova, SZ_2M)) {
++			dev_err(sess->dev, "extended map iova %pad size 0x%llx out of range or not 2 MiB aligned\n",
++				&iova, map->size);
++			err = -EOPNOTSUPP;
++			goto get_err;
++		}
++	}
+ 	map->va = sg_virt(map->table->sgl);
+ 	map->len = len;
+ 
+@@ -1140,11 +1171,69 @@ static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
+ 	return err;
+ }
+ 
++/*
++ * Map the buffer through the context bank that suits the request: the
++ * session of the file for an ordinary map, an extended context bank for
++ * FASTRPC_MAP_FD_EXTENDED / FASTRPC_MAP_FD_DELAYED_EXTENDED, trying the next
++ * one when a bank has no IOVA space left.
++ */
++static int fastrpc_map_attach(struct fastrpc_user *fl, int fd,
++			      u64 len, u32 attr, struct fastrpc_map **ppmap, int mflags)
++{
++	struct fastrpc_session_ctx *cbs[FASTRPC_MAX_EXT_CBS];
++	unsigned long flags;
++	int i, n = 0, err;
++
++	if (!IS_EXTENDED_MAP_FLAG(mflags))
++		return fastrpc_map_attach_to_dev(fl, fd, len, attr, ppmap, mflags, fl->sctx);
++
++	if (!extended_map)
++		return -EOPNOTSUPP;
++
++	if (len < FASTRPC_EXT_MIN_SIZE || !IS_ALIGNED(len, FASTRPC_EXT_SIZE_ALIGN) ||
++	    (attr & FASTRPC_ATTR_SECUREMAP)) {
++		dev_dbg(fl->sctx->dev, "bad extended map request: len 0x%llx attr 0x%x\n",
++			len, attr);
++		return -EOPNOTSUPP;
++	}
++
++	spin_lock_irqsave(&fl->cctx->lock, flags);
++	for (i = 0; i < fl->cctx->ext_count; i++)
++		if (fl->cctx->ext_session[i].valid)
++			cbs[n++] = &fl->cctx->ext_session[i];
++	spin_unlock_irqrestore(&fl->cctx->lock, flags);
++
++	if (!n) {
++		dev_err(fl->sctx->dev, "no extended context bank found\n");
++		return -ENODEV;
++	}
++
++	for (i = 0; i < n; i++) {
++		err = fastrpc_map_attach_to_dev(fl, fd, len, attr, ppmap, mflags, cbs[i]);
++		if (err != -ENOMEM)
++			return err;
++	}
++
++	return -ENOMEM;
++}
++
+ static int fastrpc_map_create(struct fastrpc_user *fl, int fd, u64 len, u32 attr,
+ 			      struct fastrpc_map **ppmap, bool take_ref, int mflags)
+ {
+-	if (!fastrpc_map_lookup(fl, fd, ppmap, take_ref))
++	if (!fastrpc_map_lookup(fl, fd, ppmap, take_ref)) {
++		/*
++		 * A buffer mapped through an extended context bank is only
++		 * reachable by user DMA, and an ordinary map is of no use to
++		 * it: never hand one out for the other.
++		 */
++		if (IS_EXTENDED_MAP_FLAG((*ppmap)->flags) != IS_EXTENDED_MAP_FLAG(mflags)) {
++			if (take_ref)
++				fastrpc_map_put(*ppmap);
++			*ppmap = NULL;
++			return -EBUSY;
++		}
+ 		return 0;
++	}
+ 
+ 	return fastrpc_map_attach(fl, fd, len, attr, ppmap, mflags);
+ }
+@@ -2523,7 +2612,7 @@ static int fastrpc_req_mem_unmap(struct fastrpc_user *fl, char __user *argp)
+  * same fd would make every lookup by fd ambiguous.
+  */
+ static int fastrpc_mem_map_create(struct fastrpc_user *fl, int fd, u64 len,
+-				  struct fastrpc_map **ppmap)
++				  struct fastrpc_map **ppmap, int mflags)
+ {
+ 	struct fastrpc_map *map;
+ 	struct dma_buf *buf;
+@@ -2538,6 +2627,11 @@ static int fastrpc_mem_map_create(struct fastrpc_user *fl, int fd, u64 len,
+ 		if (map->fd != fd || map->buf != buf)
+ 			continue;
+ 
++		if (IS_EXTENDED_MAP_FLAG(map->flags) != IS_EXTENDED_MAP_FLAG(mflags)) {
++			ret = -EBUSY;
++			break;
++		}
++
+ 		if (map->flags == FASTRPC_MAP_DMA_HANDLE) {
+ 			if (len > map->size) {
+ 				ret = -EINVAL;
+@@ -2561,7 +2655,7 @@ static int fastrpc_mem_map_create(struct fastrpc_user *fl, int fd, u64 len,
+ 	dma_buf_put(buf);
+ 
+ 	if (ret == -ENOENT)
+-		return fastrpc_map_attach(fl, fd, len, 0, ppmap, 0);
++		return fastrpc_map_attach(fl, fd, len, 0, ppmap, mflags);
+ 
+ 	return ret;
+ }
+@@ -2576,18 +2670,21 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
+ 	struct fastrpc_mem_map req;
+ 	struct device *dev = fl->sctx->dev;
+ 	struct fastrpc_map *map = NULL;
+-	int err;
++	int err, mflags;
+ 	u32 sc;
+ 
+ 	if (copy_from_user(&req, argp, sizeof(req)))
+ 		return -EFAULT;
+ 
++	/* an extended map keeps its flag in the map; others stay plain */
++	mflags = IS_EXTENDED_MAP_FLAG(req.flags) ? req.flags : 0;
++
+ 	/* create SMMU mapping */
+ 	/* sample once: one request must not mix the two paths */
+ 	if (READ_ONCE(dma_handle_rrpc))
+-		err = fastrpc_mem_map_create(fl, req.fd, req.length, &map);
++		err = fastrpc_mem_map_create(fl, req.fd, req.length, &map, mflags);
+ 	else
+-		err = fastrpc_map_create(fl, req.fd, req.length, 0, &map, true, 0);
++		err = fastrpc_map_create(fl, req.fd, req.length, 0, &map, true, mflags);
+ 	if (err) {
+ 		dev_err(dev, "failed to map buffer, fd = %d\n", req.fd);
+ 		return err;
+diff --git a/include/uapi/misc/fastrpc.h b/include/uapi/misc/fastrpc.h
+index ba1ea5ed426c4..b39c0e197a45b 100644
+--- a/include/uapi/misc/fastrpc.h
++++ b/include/uapi/misc/fastrpc.h
+@@ -36,6 +36,11 @@
+  * cache maintenance for the buffer.
+  * @FASTRPC_MAP_FD_NOMAP: This flag is used to skip CPU mapping,
+  * otherwise behaves similar to FASTRPC_MAP_FD_DELAYED flag.
++ * @FASTRPC_MAP_FD_EXTENDED: Map buffer in extended SMMU IOVA space (16GB - 1TB)
++ * and DSP VA space (4GB - 512GB). Can be accessed only through uDMA.
++ * @FASTRPC_MAP_FD_DELAYED_EXTENDED: Map buffer in extended SMMU IOVA space
++ * (16GB - 1TB) but skip DSP mapping. DSP mapping will be done later by
++ * the user. Can be accessed only through uDMA.
+  * @FASTRPC_MAP_MAX: max count for flags
+  *
+  */
+@@ -45,6 +50,8 @@ enum fastrpc_map_flags {
+ 	FASTRPC_MAP_FD = 2,
+ 	FASTRPC_MAP_FD_DELAYED,
+ 	FASTRPC_MAP_FD_NOMAP = 16,
++	FASTRPC_MAP_FD_EXTENDED,
++	FASTRPC_MAP_FD_DELAYED_EXTENDED,
+ 	FASTRPC_MAP_MAX,
+ };
+ 
+-- 
+2.43.0
+

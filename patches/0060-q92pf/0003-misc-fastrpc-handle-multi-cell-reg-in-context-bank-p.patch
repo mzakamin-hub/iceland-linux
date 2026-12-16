@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 06:28:27 +0200
+Subject: [PATCH 3/7] misc: fastrpc: handle multi-cell reg in context bank
+ probe
+
+Platforms that use #address-cells = <2> on the fastrpc node encode the
+context bank number in cell[1] of the reg property rather than cell[0].
+Reading cell[0] on such platforms yields 0 for every context bank,
+causing all sessions to share SID 0 and corrupting IOVA address
+construction.
+
+Use of_property_read_u32_index() with of_n_addr_cells() - 1 as the
+index so the correct cell is read regardless of the parent address cell
+width.
+
+Adapted from the series "[PATCH v2 0/4] misc: fastrpc: add extended IOVA
+mapping support" by Vinayak Katoch (linux-arm-msm, 7 Oct 2026), v2 2/4,
+https://ratatoskr.run/linux-arm-msm/2026/10/17703623/t ; rebased by hand
+onto this tree and changed: none in the code (the probe function is
+fastrpc_cb_probe() in this tree).
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/misc/fastrpc.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 816f93dfc1e3a..96d4e6f8b7627 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -2701,7 +2701,8 @@ static int fastrpc_cb_probe(struct platform_device *pdev)
+ 		return -EINVAL;
+ 
+ 	of_property_read_u32(dev->of_node, "qcom,nsessions", &sessions);
+-	if (of_property_read_u32(dev->of_node, "reg", &sid))
++	if (of_property_read_u32_index(dev->of_node, "reg",
++				       of_n_addr_cells(dev->of_node) - 1, &sid))
+ 		dev_info(dev, "FastRPC Session ID not specified in DT\n");
+ 
+ 	spin_lock_irqsave(&cctx->lock, flags);
+-- 
+2.43.0
+

@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 06:28:27 +0200
+Subject: [PATCH 4/7] misc: fastrpc: add extended context bank support
+
+Detect extended context banks by the presence of memory-region (a
+reserved-memory node with iommu-addresses, as in the stock device tree)
+or iommu-ranges on the context bank node. Register them in a separate
+ext_session array so the mapping layer can direct large allocations into
+the wider IOVA window. An extended bank is shared by all users, so it
+does not belong in the session[] pool, which hands a bank to one user at
+a time. It gets a 40-bit DMA mask.
+
+The bank is only registered when the fastrpc.extended_map module
+parameter is set (default off); otherwise it stays unused, which keeps
+the behaviour of a kernel without this change.
+
+Adapted from the series "[PATCH v2 0/4] misc: fastrpc: add extended IOVA
+mapping support" by Vinayak Katoch (linux-arm-msm, 7 Oct 2026), v2 3/4,
+https://ratatoskr.run/linux-arm-msm/2026/10/17703623/t ; rebased by hand
+onto this tree and changed: embedded ext_session[] array instead of the
+krealloc()ed pointer array (no allocation, no lock-free readers);
+memory-region accepted as the marker next to iommu-ranges, because the
+reserved-memory iommu-addresses form is what the IOMMU core implements
+today; fastrpc.extended_map gate; NULL drvdata guard in the remove path.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/misc/fastrpc.c | 84 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 84 insertions(+)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 96d4e6f8b7627..f61a6baba84bd 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -34,6 +34,10 @@
+ #define CDSP_DOMAIN_ID (3)
+ #define GDSP_DOMAIN_ID (4)
+ #define FASTRPC_MAX_SESSIONS	14
++/* Extended context banks of one channel (the stock device tree has one) */
++#define FASTRPC_MAX_EXT_CBS	4
++/* Extended context banks address 40 bits of IOVA (16 GiB up to 1 TiB) */
++#define FASTRPC_EXT_DMA_BITS	40
+ #define FASTRPC_MAX_VMIDS	16
+ #define FASTRPC_ALIGN		128
+ #define FASTRPC_MAX_FDLIST	16
+@@ -286,6 +290,20 @@ module_param(dma_handle_rrpc, bool, 0644);
+ MODULE_PARM_DESC(dma_handle_rrpc,
+ 		 "Let the DSP map DMA-handle arguments by reverse RPC when it reports the capability (default off)");
+ 
++/*
++ * Use the extended (40-bit) context bank of the channel for buffers mapped
++ * with FASTRPC_MAP_FD_EXTENDED / FASTRPC_MAP_FD_DELAYED_EXTENDED. A context
++ * bank that the device tree marks as extended (memory-region or iommu-ranges)
++ * is only registered when this is set; otherwise it stays unused and the
++ * extended map flags fail with -EOPNOTSUPP, as without the feature. Read once
++ * at probe: set it on the kernel command line (fastrpc.extended_map=1) or in
++ * the module options.
++ */
++static bool extended_map;
++module_param(extended_map, bool, 0444);
++MODULE_PARM_DESC(extended_map,
++		 "Use the extended 40-bit context bank for FASTRPC_MAP_FD_EXTENDED maps (default off)");
++
+ struct fastrpc_invoke_ctx {
+ 	int nscalars;
+ 	int nbufs;
+@@ -341,6 +359,9 @@ struct fastrpc_channel_ctx {
+ 	struct qcom_scm_vmperm vmperms[FASTRPC_MAX_VMIDS];
+ 	struct rpmsg_device *rpdev;
+ 	struct fastrpc_session_ctx session[FASTRPC_MAX_SESSIONS];
++	/* Extended context banks: shared by all users, not part of session[] */
++	struct fastrpc_session_ctx ext_session[FASTRPC_MAX_EXT_CBS];
++	int ext_count;
+ 	spinlock_t lock;
+ 	struct idr ctx_idr;
+ 	struct list_head users;
+@@ -2685,6 +2706,54 @@ static const struct file_operations fastrpc_fops = {
+ 	.compat_ioctl = fastrpc_device_ioctl,
+ };
+ 
++/*
++ * A context bank is an extended one when the device tree names an IOVA
++ * reservation for it (memory-region -> reserved-memory node with
++ * iommu-addresses, as in the stock device tree) or lists its usable ranges
++ * (iommu-ranges, as in the upstream series). Both keep the low 16 GiB away
++ * from the IOMMU allocator.
++ */
++static bool fastrpc_cb_is_extended(struct device *dev)
++{
++	return of_property_present(dev->of_node, "iommu-ranges") ||
++	       of_property_present(dev->of_node, "memory-region");
++}
++
++static int fastrpc_ext_cb_probe(struct fastrpc_channel_ctx *cctx,
++				struct device *dev, u32 sid)
++{
++	struct fastrpc_session_ctx *sess;
++	unsigned long flags;
++	int rc;
++
++	if (!extended_map) {
++		dev_info(dev, "extended context bank left unused (fastrpc.extended_map=0)\n");
++		return 0;
++	}
++
++	rc = dma_set_mask(dev, DMA_BIT_MASK(FASTRPC_EXT_DMA_BITS));
++	if (rc) {
++		dev_err(dev, "%u-bit DMA enable failed\n", FASTRPC_EXT_DMA_BITS);
++		return rc;
++	}
++
++	spin_lock_irqsave(&cctx->lock, flags);
++	if (cctx->ext_count >= FASTRPC_MAX_EXT_CBS) {
++		spin_unlock_irqrestore(&cctx->lock, flags);
++		dev_err(dev, "too many extended context banks\n");
++		return -ENOSPC;
++	}
++	sess = &cctx->ext_session[cctx->ext_count++];
++	sess->used = false;
++	sess->valid = true;
++	sess->dev = dev;
++	sess->sid = sid;
++	dev_set_drvdata(dev, sess);
++	spin_unlock_irqrestore(&cctx->lock, flags);
++
++	return 0;
++}
++
+ static int fastrpc_cb_probe(struct platform_device *pdev)
+ {
+ 	struct fastrpc_channel_ctx *cctx;
+@@ -2705,6 +2774,9 @@ static int fastrpc_cb_probe(struct platform_device *pdev)
+ 				       of_n_addr_cells(dev->of_node) - 1, &sid))
+ 		dev_info(dev, "FastRPC Session ID not specified in DT\n");
+ 
++	if (fastrpc_cb_is_extended(dev))
++		return fastrpc_ext_cb_probe(cctx, dev, sid);
++
+ 	spin_lock_irqsave(&cctx->lock, flags);
+ 	if (cctx->sesscount >= FASTRPC_MAX_SESSIONS) {
+ 		spin_unlock_irqrestore(&cctx->lock, flags);
+@@ -2749,6 +2821,18 @@ static void fastrpc_cb_remove(struct platform_device *pdev)
+ 	unsigned long flags;
+ 	int i;
+ 
++	/* An extended context bank left unused at probe has no session */
++	if (!sess)
++		return;
++
++	if (sess >= cctx->ext_session &&
++	    sess < cctx->ext_session + FASTRPC_MAX_EXT_CBS) {
++		spin_lock_irqsave(&cctx->lock, flags);
++		sess->valid = false;
++		spin_unlock_irqrestore(&cctx->lock, flags);
++		return;
++	}
++
+ 	spin_lock_irqsave(&cctx->lock, flags);
+ 	for (i = 0; i < FASTRPC_MAX_SESSIONS; i++) {
+ 		if (cctx->session[i].sid == sess->sid) {
+-- 
+2.43.0
+

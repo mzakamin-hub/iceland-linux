@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 06:28:28 +0200
+Subject: [PATCH 6/7] arm64: dts: qcom: kaanapali-oneplus-iceland: add an
+ extended FastRPC context bank variant
+
+The stock device tree has a dedicated extended CDSP context bank,
+compute-cb@11 (reg 13, pd-type 10, 40 bits, 32 sessions), plus a
+fastrpc_far_region reserved-memory node that blocks the IOVA range
+0 - 16 GiB for it with iommu-addresses. kaanapali.dtsi has the same SIDs
+as an ordinary 34-bit compute-cb@13.
+
+Give compute-cb@13 a label and add a variant DTB,
+kaanapali-oneplus-iceland-fastrpc-ext, that makes it the extended bank
+through memory-region. It is a separate DTB because the reservation
+changes the bank whether or not fastrpc.extended_map is set: as a
+session bank with a 34-bit mask it could not allocate anything. The
+default DTB is unchanged apart from the label.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ arch/arm64/boot/dts/qcom/Makefile             |  1 +
+ .../kaanapali-oneplus-iceland-fastrpc-ext.dts | 30 +++++++++++++++++++
+ arch/arm64/boot/dts/qcom/kaanapali.dtsi       |  2 +-
+ 3 files changed, 32 insertions(+), 1 deletion(-)
+ create mode 100644 arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts
+
+diff --git a/arch/arm64/boot/dts/qcom/Makefile b/arch/arm64/boot/dts/qcom/Makefile
+index 31c7806ab79ce..dbf36e565b66b 100644
+--- a/arch/arm64/boot/dts/qcom/Makefile
++++ b/arch/arm64/boot/dts/qcom/Makefile
+@@ -50,6 +50,7 @@ dtb-$(CONFIG_ARCH_QCOM)	+= ipq9574-rdp454.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= ipq9650-rdp488.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-mtp.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-oneplus-iceland.dtb
++dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-oneplus-iceland-fastrpc-ext.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-oneplus-infiniti.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= kaanapali-qrd.dtb
+ dtb-$(CONFIG_ARCH_QCOM)	+= lemans-evk.dtb
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts
+new file mode 100644
+index 0000000000000..d7cea12371679
+--- /dev/null
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts
+@@ -0,0 +1,30 @@
++// SPDX-License-Identifier: BSD-3-Clause
++/*
++ * OnePlus Pad 4 with the extended FastRPC context bank.
++ *
++ * compute-cb@13 (SID 13, the stock device tree's compute-cb@11 "far" bank)
++ * becomes the 40-bit extended bank: a reserved-memory node blocks the IOVA
++ * range 0 - 16 GiB for it, as in the stock device tree, so that its
++ * allocations land in 16 GiB - 1 TiB. Together with fastrpc.extended_map=1
++ * it serves FASTRPC_MAP_FD_EXTENDED / FASTRPC_MAP_FD_DELAYED_EXTENDED maps.
++ *
++ * This is a separate DTB because the reservation changes the bank even when
++ * the module parameter is off: as an ordinary 34-bit session bank it could
++ * not allocate anything (its whole 16 GiB window is reserved). The default
++ * DTB keeps compute-cb@13 as a normal session bank.
++ */
++
++#include "kaanapali-oneplus-iceland.dts"
++
++/ {
++	reserved-memory {
++		fastrpc_far_region: fastrpc-far-region {
++			/* the stock node reserves 0 - 0x3ffffffff */
++			iommu-addresses = <&fastrpc_far_cb 0x0 0x0 0x4 0x0>;
++		};
++	};
++};
++
++&fastrpc_far_cb {
++	memory-region = <&fastrpc_far_region>;
++};
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali.dtsi b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+index 478425faea2cd..16b9261c70096 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali.dtsi
++++ b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+@@ -7832,7 +7832,7 @@ compute-cb@12 {
+ 						dma-coherent;
+ 					};
+ 
+-					compute-cb@13 {
++					fastrpc_far_cb: compute-cb@13 {
+ 						compatible = "qcom,fastrpc-compute-cb";
+ 						reg = <13>;
+ 						iommus = <&apps_smmu 0x196d 0x0>,
+-- 
+2.43.0
+

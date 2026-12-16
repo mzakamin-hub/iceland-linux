@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 06:28:28 +0200
+Subject: [PATCH 7/7] misc: fastrpc: log extended maps with dyndbg
+
+libcdsprpc does not return the DSP virtual address of a FASTRPC_MAP_FD_*
+map, so the only way to see where an extended buffer landed in the DSP
+address space (and which IOVA it got) is the kernel. Print both from
+fastrpc_req_mem_map() as a dev_dbg() line, enabled through dynamic debug.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/misc/fastrpc.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 1fbe89c86ffa7..9eedc23900545 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -2728,6 +2728,10 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
+ 	/* let the client know the address to use */
+ 	req.vaddrout = rsp_msg.vaddr;
+ 
++	if (mflags)
++		dev_dbg(dev, "extended map: fd %d flags %d dma_addr (SID in bits 63:56) 0x%llx len 0x%llx dsp va 0x%llx\n",
++			req.fd, mflags, (u64)map->dma_addr, map->len, (u64)rsp_msg.vaddr);
++
+ 	if (copy_to_user((void __user *)argp, &req, sizeof(req))) {
+ 		/* unmap the memory and release the buffer */
+ 		req_unmap.vaddr = (uintptr_t) rsp_msg.vaddr;
+-- 
+2.43.0
+

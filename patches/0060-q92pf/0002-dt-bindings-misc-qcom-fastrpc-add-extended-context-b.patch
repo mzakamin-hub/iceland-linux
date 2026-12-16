@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 06:28:27 +0200
+Subject: [PATCH 2/7] dt-bindings: misc: qcom,fastrpc: add extended context
+ bank properties
+
+The driver identifies a context bank as dedicated to extended IOVA
+mapping by the presence of memory-region or iommu-ranges on the context
+bank node. memory-region points to a reserved-memory node whose
+iommu-addresses property blocks the lower IOVA range, which forces the
+IOMMU allocator into the extended address space. iommu-ranges lists the
+IOVA ranges the allocator may use instead; any range not listed is left
+unused.
+
+Add both to the compute-cb subnode properties so the DT validator
+accepts them on context bank nodes.
+
+Adapted from the series "[PATCH v2 0/4] misc: fastrpc: add extended IOVA
+mapping support" by Vinayak Katoch (linux-arm-msm, 7 Oct 2026), v2 1/4,
+https://ratatoskr.run/linux-arm-msm/2026/10/17703623/t ; rebased by hand
+onto this tree and changed: kept the 1 / 0 address and size cells
+instead of relaxing them to 2 / 2 (the reserved-memory node carries the
+64-bit iommu-addresses; the list asked for the relaxation to be limited
+anyway); added memory-region, from the v1 binding patch.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ .../devicetree/bindings/misc/qcom,fastrpc.yaml         | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/misc/qcom,fastrpc.yaml b/Documentation/devicetree/bindings/misc/qcom,fastrpc.yaml
+index 49d2a5e8ba39f..6d2ea9cc625ff 100644
+--- a/Documentation/devicetree/bindings/misc/qcom,fastrpc.yaml
++++ b/Documentation/devicetree/bindings/misc/qcom,fastrpc.yaml
+@@ -98,6 +98,16 @@ patternProperties:
+         minItems: 1
+         maxItems: 10
+ 
++      memory-region:
++        maxItems: 1
++        description:
++          Phandle to a reserved-memory node whose iommu-addresses property
++          blocks the lower IOVA range of this context bank, forcing its
++          allocations into the extended address space. Its presence marks
++          the context bank as an extended mapping bank.
++
++      iommu-ranges: true
++
+       qcom,nsessions:
+         $ref: /schemas/types.yaml#/definitions/uint32
+         default: 1
+-- 
+2.43.0
+
