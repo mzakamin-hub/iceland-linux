@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 15 Dec 2026 07:48:56 +0200
+Subject: [PATCH 2/2] wifi: ath12k: wait for the RDDM dump before a recovery
+ power down
+
+A simulated firmware assert logged 10 arm-smmu context faults (fsr
+0x402, write, SID 0x1401, cb 13) on q92r and on q92t, warm and cold
+(kit run-1215-072348). The iommu trace of the warm run shows the
+recovery worker unmapping 15 x 512 KiB coherent segments
+(0xff800000-0xfff80000 = 7.5 MiB, the rddm_size 0x780000 of this chip)
+at 202.1623-202.1631 s, and the first fault at the start of one of
+them (0xffd00000) 4.1 ms later, with rising IOVAs: the chip's RDDM
+dump stream into buffers MHI has just freed.
+
+Without CONFIG_ATH12K_COREDUMP, ath12k_coredump_collect() is empty and
+nothing waits for that transfer. Wait for it in the power down of a
+crash recovery (bounded to 1 s; the dump itself is dropped), before
+the MSIs are disabled so the BHIe completion still wakes the waiter,
+and before the cold path clears bus mastering.
+
+Untested: candidate from the q92t-an analysis (15 Dec 2026).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/pci.c | 31 +++++++++++++++++++++++++++
+ 1 file changed, 31 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/pci.c b/drivers/net/wireless/ath/ath12k/pci.c
+index 17f2b0b32c5f2..01c64e9e05eed 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.c
++++ b/drivers/net/wireless/ath/ath12k/pci.c
+@@ -1589,6 +1589,26 @@ int ath12k_pci_power_up(struct ath12k_base *ab)
+ 	return 0;
+ }
+ 
++/* bounded: the 7.5 MiB dump takes ~45 ms at the observed ~175 MB/s */
++#define ATH12K_PCI_RDDM_WAIT_MS	1000
++
++static void ath12k_pci_rddm_wait(struct ath12k_pci *ab_pci)
++{
++	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
++	u32 timeout_ms;
++
++	if (!mhi_ctrl || !mhi_ctrl->rddm_image ||
++	    !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab_pci->ab->dev_flags) ||
++	    mhi_get_exec_env(mhi_ctrl) != MHI_EE_RDDM)
++		return;
++
++	timeout_ms = mhi_ctrl->timeout_ms;
++	mhi_ctrl->timeout_ms = ATH12K_PCI_RDDM_WAIT_MS;
++	if (mhi_download_rddm_image(mhi_ctrl, false))
++		ath12k_warn(ab_pci->ab, "RDDM dump not complete before power down\n");
++	mhi_ctrl->timeout_ms = timeout_ms;
++}
++
+ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
+ {
+ 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+@@ -1607,6 +1627,17 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
+ 	ath12k_pci_aspm_restore(ab_pci);
+ 
+ 	ath12k_pci_force_wake(ab_pci->ab);
++
++	/*
++	 * A crashed firmware writes its RAM dump into the RDDM buffers on its
++	 * own. Without CONFIG_ATH12K_COREDUMP nothing waits for that transfer,
++	 * and MHI frees the buffers below while the chip is still writing:
++	 * every late write is an SMMU context fault. Wait (bounded, MSIs still
++	 * on for the completion wake-up) until the dump is done; it is dropped.
++	 */
++	if (!is_suspend && !IS_ENABLED(CONFIG_ATH12K_COREDUMP))
++		ath12k_pci_rddm_wait(ab_pci);
++
+ 	ath12k_pci_msi_disable(ab_pci);
+ 
+ 	/*
+-- 
+2.43.0
+

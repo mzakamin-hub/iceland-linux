@@ -205,6 +205,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc7-iceland-01033-ge53370454c27.
 # q92t (15 Dec 2026) = q92s + 0064-q92t: SDAM device size, QPT SDAM length check, nt36536 charger mode at info level.
 # Kernel 7.4.0-rc7-iceland-01036-g291d58878c07.
+# q92u (15 Dec 2026) = q92t + 0065-q92u: the pmdomain power-on error propagation reverted, ath12k waits for the RDDM dump before a recovery.
+# Kernel 7.4.0-rc7-iceland-01038-g621efa774e94.
 
 # Tree hash expected after each series on v7.4-rc7 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=b26ec8637d6fe28d4d249544c9e3b09e203c2e86
@@ -271,3 +273,4 @@ TREE_AFTER_0061_q92q=626505f99d6d6fac342b25efe7f66caa7539b6ee
 TREE_AFTER_0062_q92r=ccb32a8ca74569aeccd2d92518ffb3449d3a7b5b
 TREE_AFTER_0063_q92s=ab894f0d09a9ebc87e2c227c32b90f273ba86502
 TREE_AFTER_0064_q92t=a5f5a647fe89bf3b2be001135d301c15b55a45c4
+TREE_AFTER_0065_q92u=b4305b54c814667760a1078e50ae2ca8b00ef60e
