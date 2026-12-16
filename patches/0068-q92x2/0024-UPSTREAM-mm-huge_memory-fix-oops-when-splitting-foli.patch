@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "David Hildenbrand (Arm)" <david@kernel.org>
+Date: Tue, 15 Dec 2026 23:04:19 +0100
+Subject: [PATCH 24/27] UPSTREAM: mm/huge_memory: fix oops when splitting folio
+ while migration frees it
+
+The deferred split shrinker can race with migration of an unmapped
+anonymous THP that is about to be freed and trigger an oops.
+
+Migration will skip anon folios with a refcount of 1: when they just
+got unmapped by their user and are about to get freed.
+
+However, a THP stays on the deferred split queue when it's isolated for
+migration, unless migration manages to split it. If migration races with
+concurrent unmap (e.g., MADV_DONTNEED) that would free the folio, migration
+sees a refcount of 1, and drops the THP without putting it back on the LRU.
+
+If the shrinker grabs the THP at the wrong time, it can end up splitting
+the THP that is no longer on the LRU:
+
+  migrate_pages_batch()         deferred_split_scan()
+    folio_ref_count() == 1
+                                  folio_try_get()
+    list_del(&folio->lru)
+    migrate_folio_done()
+      folio_put() // 2 -> 1
+                                  split_folio()
+                                    folio_ref_freeze() // succeeds
+                                    lru_add_split_folio()
+                                      // oops on poisoned folio->lru
+
+This race was possible before commit fea0f0ed65e8 ("mm/huge_memory: move
+anon_vma handling into the anon split helper"), but harmless, as we didn't
+allow splitting unmapped anonymous THPs before that.
+
+Let's fix it by refusing to split folios that are about to get freed,
+which doesn't make sense in any case.
+
+Fixes: fea0f0ed65e8 ("mm/huge_memory: move anon_vma handling into the anon split helper")
+Reported-by: Chris Mason <mason@kernel.org>
+Closes: https://lore.kernel.org/r/20261215141331.35341-1-mason@kernel.org
+Signed-off-by: David Hildenbrand (Arm) <david@kernel.org>
+Reviewed-by: Zi Yan <ziy@nvidia.com>
+Signed-off-by: Linus Torvalds <torvalds@linux-foundation.org>
+(cherry picked from commit 0c96cc29d5403fd53da416cbb3689282fecf5b24)
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ mm/huge_memory.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/mm/huge_memory.c b/mm/huge_memory.c
+index d065b26a94dfa..1f104c351f613 100644
+--- a/mm/huge_memory.c
++++ b/mm/huge_memory.c
+@@ -4166,6 +4166,12 @@ static int __folio_freeze_split_anon(struct folio *folio,
+ 		ret = unmap_folio(folio);
+ 		if (ret)
+ 			goto out_unlock;
++	} else if (do_lru && !folio_test_swapcache(folio)) {
++		/*
++		 * Splitting an unused folio is pointless, and after isolation
++		 * it might not be back on the LRU.
++		 */
++		return -EBUSY;
+ 	}
+ 
+ 	local_irq_disable();
+-- 
+2.43.0
+

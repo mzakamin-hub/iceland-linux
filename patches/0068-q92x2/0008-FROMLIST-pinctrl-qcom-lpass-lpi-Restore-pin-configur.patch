@@ -1,0 +1,191 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shawn Guo <shengchao.guo@oss.qualcomm.com>
+Date: Mon, 14 Dec 2026 21:17:20 +0800
+Subject: [PATCH 08/27] FROMLIST: pinctrl: qcom: lpass-lpi: Restore pin
+ configuration after LPASS power collapse
+
+The LPASS LPI pin controller loses its register contents when the LPASS
+is power collapsed, which happens when the ADSP restarts while the audio
+blocks are idle. The driver never programs the pins again, so after an
+ADSP restart every pin is left in its reset state: an input with a pull
+down, muxed to function 0. On the Lenovo Yoga Slim 7x, this disconnects
+the clock and data pins of both speaker SoundWire buses and drives the
+SD_N lines of the four WSA884x amplifiers low. The amplifiers never
+attach again and playback stays silent.
+
+Keep a copy of the values written to the pin configuration, pin value
+and slew rate registers. On runtime resume, compare the configuration
+registers of the programmed pins with the copy and, if they no longer
+match, write all saved values back. Write the value registers before
+the configuration registers, as lpi_config_set() does, so that outputs
+don't glitch.
+
+The consumers of the pin controller resume it through their device
+links before they resume themselves, so the pins are restored before
+the SoundWire controllers restart their links. Pins are not restored if
+the LPASS is power collapsed while the pin controller is runtime active.
+
+Initialize the lock before enabling runtime PM, since the resume
+callback now takes it.
+
+Tested on the Lenovo Yoga Slim 7x by stopping and starting the ADSP
+through the remoteproc sysfs interface while audio was idle.
+
+Signed-off-by: Shawn Guo <shengchao.guo@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261214131721.52837-2-shengchao.guo@oss.qualcomm.com/
+[mzak: context only: our struct lpi_pinctrl has no gpio-reserved-ranges bitmap]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/pinctrl/qcom/pinctrl-lpass-lpi.c | 99 +++++++++++++++++++++++-
+ 1 file changed, 96 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+index 61ce71e31eacf..d16203dda49b4 100644
+--- a/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
++++ b/drivers/pinctrl/qcom/pinctrl-lpass-lpi.c
+@@ -36,6 +36,19 @@ struct lpi_pinctrl {
+ 	/* Protects from concurrent register updates */
+ 	struct mutex lock;
+ 	DECLARE_BITMAP(ever_gpio, MAX_NR_GPIO);
++	/*
++	 * Last values written to the pin and slew registers. The LPASS can be
++	 * power collapsed while the pin controller is runtime suspended, e.g.
++	 * across an ADSP restart, and its registers are then reset.
++	 */
++	u32 cfg_shadow[MAX_NR_GPIO];
++	u32 value_shadow[MAX_NR_GPIO];
++	DECLARE_BITMAP(cfg_valid, MAX_NR_GPIO);
++	DECLARE_BITMAP(value_valid, MAX_NR_GPIO);
++	u32 slew_shadow;
++	u32 spare_1_shadow;
++	bool slew_valid;
++	bool spare_1_valid;
+ 	const struct lpi_pinctrl_variant_data *data;
+ };
+ 
+@@ -63,6 +76,14 @@ static void lpi_gpio_write_reg(struct lpi_pinctrl *state,
+ 			       unsigned int val)
+ {
+ 	iowrite32(val, lpi_gpio_reg(state, pin, addr));
++
++	if (addr == LPI_GPIO_CFG_REG) {
++		state->cfg_shadow[pin] = val;
++		__set_bit(pin, state->cfg_valid);
++	} else if (addr == LPI_GPIO_VALUE_REG) {
++		state->value_shadow[pin] = val;
++		__set_bit(pin, state->value_valid);
++	}
+ }
+ 
+ static int lpi_gpio_read(struct lpi_pinctrl *state, unsigned int pin,
+@@ -259,6 +280,19 @@ static int lpi_config_set_slew_rate(struct lpi_pinctrl *pctrl,
+ 	sval |= slew << slew_offset;
+ 	iowrite32(sval, reg);
+ 
++	if (pctrl->data->flags & LPI_FLAG_SLEW_RATE_SAME_REG) {
++		if (reg == lpi_gpio_reg(pctrl, group, LPI_GPIO_CFG_REG)) {
++			pctrl->cfg_shadow[group] = sval;
++			__set_bit(group, pctrl->cfg_valid);
++		}
++	} else if (g->slew_base_spare_1) {
++		pctrl->spare_1_shadow = sval;
++		pctrl->spare_1_valid = true;
++	} else {
++		pctrl->slew_shadow = sval;
++		pctrl->slew_valid = true;
++	}
++
+ 	mutex_unlock(&pctrl->lock);
+ 
+ 	return pm_runtime_put_autosuspend(pctrl->dev);
+@@ -543,6 +577,9 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
+ 	if (ret < 0 && ret != -ENODEV)
+ 		return ret;
+ 
++	/* Taken by the runtime resume callback */
++	mutex_init(&pctrl->lock);
++
+ 	pm_runtime_set_autosuspend_delay(dev, 100);
+ 	pm_runtime_use_autosuspend(dev);
+ 	ret = devm_pm_runtime_enable(dev);
+@@ -563,8 +600,6 @@ int lpi_pinctrl_probe(struct platform_device *pdev)
+ 	pctrl->chip.label = dev_name(dev);
+ 	pctrl->chip.can_sleep = true;
+ 
+-	mutex_init(&pctrl->lock);
+-
+ 	pctrl->ctrl = devm_pinctrl_register(dev, &pctrl->desc, pctrl);
+ 	if (IS_ERR(pctrl->ctrl)) {
+ 		ret = PTR_ERR(pctrl->ctrl);
+@@ -603,9 +638,67 @@ void lpi_pinctrl_remove(struct platform_device *pdev)
+ }
+ EXPORT_SYMBOL_GPL(lpi_pinctrl_remove);
+ 
++/* The bits lpi_gpio_set_mux() and lpi_config_set() program */
++#define LPI_GPIO_CFG_MASK	(LPI_GPIO_PULL_MASK | LPI_GPIO_FUNCTION_MASK | \
++				 LPI_GPIO_OUT_STRENGTH_MASK | LPI_GPIO_OE_MASK)
++
++static bool lpi_pinctrl_lost_context(struct lpi_pinctrl *pctrl)
++{
++	unsigned int pin;
++	u32 val;
++
++	for_each_set_bit(pin, pctrl->cfg_valid, pctrl->data->npins) {
++		lpi_gpio_read_reg(pctrl, pin, LPI_GPIO_CFG_REG, &val);
++		if ((val ^ pctrl->cfg_shadow[pin]) & LPI_GPIO_CFG_MASK)
++			return true;
++	}
++
++	return false;
++}
++
++static void lpi_pinctrl_restore(struct lpi_pinctrl *pctrl)
++{
++	unsigned int pin;
++
++	/* As in lpi_config_set(), set the output value before enabling OE */
++	for_each_set_bit(pin, pctrl->value_valid, pctrl->data->npins)
++		iowrite32(pctrl->value_shadow[pin],
++			  lpi_gpio_reg(pctrl, pin, LPI_GPIO_VALUE_REG));
++
++	for_each_set_bit(pin, pctrl->cfg_valid, pctrl->data->npins)
++		iowrite32(pctrl->cfg_shadow[pin],
++			  lpi_gpio_reg(pctrl, pin, LPI_GPIO_CFG_REG));
++
++	if (pctrl->slew_valid)
++		iowrite32(pctrl->slew_shadow,
++			  pctrl->slew_base + LPI_SLEW_RATE_CTL_REG);
++	if (pctrl->spare_1_valid)
++		iowrite32(pctrl->spare_1_shadow,
++			  pctrl->slew_base + LPI_SPARE_1_REG);
++}
++
++static int lpi_pinctrl_runtime_resume(struct device *dev)
++{
++	struct lpi_pinctrl *pctrl = dev_get_drvdata(dev);
++	int ret;
++
++	ret = pm_clk_resume(dev);
++	if (ret)
++		return ret;
++
++	guard(mutex)(&pctrl->lock);
++
++	if (lpi_pinctrl_lost_context(pctrl)) {
++		dev_info(dev, "lost pin configuration while suspended, restoring\n");
++		lpi_pinctrl_restore(pctrl);
++	}
++
++	return 0;
++}
++
+ EXPORT_GPL_DEV_PM_OPS(lpi_pinctrl_pm_ops) = {
+ 	SYSTEM_SLEEP_PM_OPS(pm_runtime_force_suspend, pm_runtime_force_resume)
+-	RUNTIME_PM_OPS(pm_clk_suspend, pm_clk_resume, NULL)
++	RUNTIME_PM_OPS(pm_clk_suspend, lpi_pinctrl_runtime_resume, NULL)
+ };
+ 
+ MODULE_DESCRIPTION("QTI LPI GPIO pin control driver");
+-- 
+2.43.0
+

@@ -1,0 +1,117 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Roopak Houji <rhouji@qti.qualcomm.com>
+Date: Thu, 10 Dec 2026 17:58:23 +0530
+Subject: [PATCH 27/27] FROMGIT: Revert "ufs: ufs-qcom: Enable ICE before
+ enabling crypto support"
+
+Boot hangs are observed during early keyslot handling after
+ufs-qcom enables ICE from the crypto init path.
+
+The issue is exposed by the ICE runtime PM implementation. ICE
+register accesses made while handling the boot media in-use key
+eviction path are not fully covered by an active runtime PM window.
+Earlier firmware had an incorrect assumption about the boot media in
+use case, so the faulting path was skipped and the runtime PM gap
+remained hidden. A later firmware update fixed that assumption,
+allowing the full path to run and exposing NoC errors during boot.
+
+This ufs-qcom change enables ICE before crypto is enabled, which makes
+that early crypto/keyslot path reachable on affected UFS boot targets.
+Revert it for now while the ICE runtime PM gaps are addressed and
+formal fixes are prepared.
+
+This reverts commit 0378b1fa9f90edfb40cf9f202f720f57638cabfc.
+
+Signed-off-by: Roopak Houji <rhouji@qti.qualcomm.com>
+(cherry picked from commit eff1171801de2a0afa16e0193d8ab84aa6942356 https://github.com/qualcomm-linux/kernel.git qcom-next)
+[mzak: the third qcom-next revert of the set, 2f44a3fc5aa6 (sdhci-msm), has no counterpart here: no SDHCI on this board]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/ufs/host/ufs-qcom.c | 29 +++++++++--------------------
+ 1 file changed, 9 insertions(+), 20 deletions(-)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 755bc9944ecd0..30b8ceb19e240 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -177,16 +177,14 @@ static void ufs_qcom_config_ice_allocator(struct ufs_qcom_host *host)
+ 	ufshcd_writel(hba, config, REG_UFS_MEM_ICE_NUM_CORE);
+ }
+ 
+-static const struct blk_crypto_ll_ops ufs_qcom_crypto_ops; /* forward decl */
+-
+-static inline int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
++static inline void ufs_qcom_ice_enable(struct ufs_qcom_host *host)
+ {
+ 	if (host->hba->caps & UFSHCD_CAP_CRYPTO)
+-		return qcom_ice_enable(host->ice);
+-
+-	return 0;
++		qcom_ice_enable(host->ice);
+ }
+ 
++static const struct blk_crypto_ll_ops ufs_qcom_crypto_ops; /* forward decl */
++
+ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+ {
+ 	struct ufs_hba *hba = host->hba;
+@@ -209,12 +207,6 @@ static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+ 
+ 	host->ice = ice;
+ 
+-	err = qcom_ice_enable(host->ice);
+-	if (err) {
+-		dev_err(dev, "Failed to enable ICE: %d\n", err);
+-		return err;
+-	}
+-
+ 	/* Initialize the blk_crypto_profile */
+ 
+ 	caps.reg_val = cpu_to_le32(ufshcd_readl(hba, REG_UFS_CCAP));
+@@ -354,12 +346,11 @@ static const struct blk_crypto_ll_ops ufs_qcom_crypto_ops = {
+ 
+ #else
+ 
+-static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
++static inline void ufs_qcom_ice_enable(struct ufs_qcom_host *host)
+ {
+-	return 0;
+ }
+ 
+-static inline int ufs_qcom_ice_enable(struct ufs_qcom_host *host)
++static int ufs_qcom_ice_init(struct ufs_qcom_host *host)
+ {
+ 	return 0;
+ }
+@@ -678,15 +669,12 @@ static int ufs_qcom_hce_enable_notify(struct ufs_hba *hba,
+ 		 * is initialized.
+ 		 */
+ 		err = ufs_qcom_enable_lane_clks(host);
+-		if (err)
+-			return err;
+-
+-		err = ufs_qcom_ice_enable(host);
+ 		break;
+ 	case POST_CHANGE:
+ 		/* check if UFS PHY moved from DISABLED to HIBERN8 */
+ 		err = ufs_qcom_check_hibern8(hba);
+ 		ufs_qcom_enable_hw_clk_gating(hba);
++		ufs_qcom_ice_enable(host);
+ 		ufs_qcom_config_ice_allocator(host);
+ 		break;
+ 	default:
+@@ -705,9 +693,10 @@ static int ufs_qcom_fw_managed_hce_enable_notify(struct ufs_hba *hba,
+ 	switch (status) {
+ 	case PRE_CHANGE:
+ 		ufs_qcom_select_unipro_mode(host);
+-		return ufs_qcom_ice_enable(host);
++		break;
+ 	case POST_CHANGE:
+ 		ufs_qcom_enable_hw_clk_gating(hba);
++		ufs_qcom_ice_enable(host);
+ 		break;
+ 	default:
+ 		dev_err(hba->dev, "Invalid status %d\n", status);
+-- 
+2.43.0
+

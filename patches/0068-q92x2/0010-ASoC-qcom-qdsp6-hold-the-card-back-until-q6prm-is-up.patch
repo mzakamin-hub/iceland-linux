@@ -1,0 +1,225 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Wed, 16 Dec 2026 18:26:55 +0200
+Subject: [PATCH 10/27] ASoC: qcom: qdsp6: hold the card back until q6prm is up
+ after a DSP restart
+
+With the q6prm clock controller kept across DSP restarts by commit
+0ab927367ca4 ("ASoC: qcom: q6prm: Keep the clock controller across DSP restarts"),
+the LPASS macro and WCD codecs stay bound while the ADSP restarts. When it
+comes back, the GPR services are added in DT order: q6apm (service 1)
+first, then q6prm (service 2). Registering the q6apm components already
+completes the card, so it binds inside apm_probe(), before q6prm has
+attached. A codec probe that needs the LPASS clocks (the WCD939x
+component probe resumes the codec over SoundWire) then gets -EBUSY,
+which q6prm returns for every clock and vote request while it is down,
+and the bind fails:
+
+  qcom,apr ...: Adding APR/GPR dev: gprsvc:service:2:1
+  snd-sc8280xp sound: ASoC: failed to instantiate card -16
+  qcom,apr ...: Adding APR/GPR dev: gprsvc:service:2:2
+
+snd_soc_bind_card() puts a card back on the unbind list only for
+-EPROBE_DEFER, so after any other error it is never retried: the sound
+card stays gone until a reboot (OnePlus Pad 4, ADSP stop / start through
+remoteproc: SoundWire peripherals attach again, sound cards 1 -> 0).
+
+Hold the card back instead: q6apm notes whether a q6prm service sits
+next to it in the DT, and while that q6prm is down, the q6apm component
+and the back-end DAI component (the CPU side of every back-end link, so
+probed ahead of the link's codecs) return -EPROBE_DEFER from their probe.
+The card then goes back to the unbind list. q6prm reports itself up once
+its clocks are restored and registers an empty component, which makes
+the ASoC core retry the waiting card. At cold boot nothing changes in
+practice: the codecs need the q6prm clocks to probe, so the card cannot
+bind before q6prm anyway.
+
+Own fix (not from a list): neither 14 Dec series (Shawn Guo's lpass-lpi
+restore + swr re-init, Ajay Kumar Nandam's swr recovery) touches the card
+bind. Upstream x1e80100 boards do not hit this because there the codecs
+unbind with the clock controller and their re-registration, after q6prm,
+rebinds the card (see "ASoC: fix the x1e80100 card after an ADSP
+restart", v7.4-rc3).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ sound/soc/qcom/qdsp6/q6apm-lpass-dais.c | 10 +++++
+ sound/soc/qcom/qdsp6/q6apm.c            | 51 +++++++++++++++++++++++++
+ sound/soc/qcom/qdsp6/q6apm.h            |  2 +
+ sound/soc/qcom/qdsp6/q6prm.c            | 19 +++++++++
+ 4 files changed, 82 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index f73f9f8aa904f..3dca8c42db51f 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -466,8 +466,18 @@ static const struct snd_soc_dai_ops q6tdm_ops = {
+ 	.trigger	= q6apm_lpass_dai_trigger,
+ };
+ 
++/*
++ * The back-end DAIs are the CPU side of every back-end link, so this probe runs
++ * ahead of the link's codecs: hold the card back while q6prm is still down.
++ */
++static int q6apm_lpass_dai_component_probe(struct snd_soc_component *component)
++{
++	return q6apm_card_ready(component->dev);
++}
++
+ static const struct snd_soc_component_driver q6apm_lpass_dai_component = {
+ 	.name = "q6apm-be-dai-component",
++	.probe = q6apm_lpass_dai_component_probe,
+ 	.of_xlate_dai_name = q6dsp_audio_ports_of_xlate_dai_name,
+ 	.be_pcm_base = AUDIOREACH_BE_PCM_BASE,
+ 	.use_dai_pcm_id = true,
+diff --git a/sound/soc/qcom/qdsp6/q6apm.c b/sound/soc/qcom/qdsp6/q6apm.c
+index 4cae273784b2e..4d2e337ce4f7f 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.c
++++ b/sound/soc/qcom/qdsp6/q6apm.c
+@@ -31,6 +31,17 @@ struct apm_graph_mgmt_cmd {
+ 
+ static struct q6apm *g_apm;
+ 
++/*
++ * The q6prm service next to q6apm provides the LPASS clocks and hardware votes
++ * that the codecs of the card need in their probe. After a DSP restart, q6apm
++ * is added back before q6prm, and a card whose codecs stayed bound would bind
++ * as soon as the q6apm components are back, while every LPASS clock request
++ * still fails with -EBUSY. Such a failure drops the card for good, so hold the
++ * card back (-EPROBE_DEFER) until q6prm is up again; q6prm then retries it.
++ */
++static bool q6apm_prm_expected;
++static bool q6apm_prm_ready;
++
+ int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
+ 			uint32_t rsp_opcode)
+ {
+@@ -208,6 +219,39 @@ bool q6apm_is_adsp_ready(void)
+ }
+ EXPORT_SYMBOL_GPL(q6apm_is_adsp_ready);
+ 
++/* Called by q6prm once its LPASS clocks work again, and when it goes away */
++void q6apm_set_prm_ready(bool ready)
++{
++	WRITE_ONCE(q6apm_prm_ready, ready);
++}
++EXPORT_SYMBOL_GPL(q6apm_set_prm_ready);
++
++/* For the probe of the components a card binds: 0, or -EPROBE_DEFER */
++int q6apm_card_ready(struct device *dev)
++{
++	if (READ_ONCE(q6apm_prm_expected) && !READ_ONCE(q6apm_prm_ready)) {
++		dev_dbg(dev, "q6prm not up yet, deferring the card\n");
++		return -EPROBE_DEFER;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6apm_card_ready);
++
++static bool q6apm_has_prm(struct device *dev)
++{
++	struct device_node *gpr __free(device_node) = of_get_parent(dev->of_node);
++
++	if (!gpr)
++		return false;
++
++	for_each_available_child_of_node_scoped(gpr, np)
++		if (of_device_is_compatible(np, "qcom,q6prm"))
++			return true;
++
++	return false;
++}
++
+ static struct audioreach_module *__q6apm_find_module_by_mid(struct q6apm *apm,
+ 						    struct audioreach_graph_info *info,
+ 						    uint32_t mid)
+@@ -892,6 +936,12 @@ EXPORT_SYMBOL_GPL(q6apm_graph_flush);
+ 
+ static int q6apm_audio_probe(struct snd_soc_component *component)
+ {
++	int ret;
++
++	ret = q6apm_card_ready(component->dev);
++	if (ret)
++		return ret;
++
+ 	return audioreach_tplg_init(component);
+ }
+ 
+@@ -950,6 +1000,7 @@ static int apm_probe(gpr_device_t *gdev)
+ 
+ 	dev_set_drvdata(dev, apm);
+ 	g_apm = apm;
++	WRITE_ONCE(q6apm_prm_expected, q6apm_has_prm(dev));
+ 
+ 	/*
+ 	 * Once the component is registered a card can bind and send commands
+diff --git a/sound/soc/qcom/qdsp6/q6apm.h b/sound/soc/qcom/qdsp6/q6apm.h
+index 9092359ccf909..aba2d5350cbc4 100644
+--- a/sound/soc/qcom/qdsp6/q6apm.h
++++ b/sound/soc/qcom/qdsp6/q6apm.h
+@@ -154,6 +154,8 @@ int q6apm_send_cmd_sync(struct q6apm *apm, struct gpr_pkt *pkt,
+ struct audioreach_module *q6apm_find_module_by_mid(struct q6apm_graph *graph,
+ 						    uint32_t mid);
+ bool q6apm_is_adsp_ready(void);
++void q6apm_set_prm_ready(bool ready);
++int q6apm_card_ready(struct device *dev);
+ 
+ int q6apm_enable_compress_module(struct device *dev, struct q6apm_graph *graph, bool en);
+ int q6apm_remove_initial_silence(struct device *dev, struct q6apm_graph *graph, uint32_t samples);
+diff --git a/sound/soc/qcom/qdsp6/q6prm.c b/sound/soc/qcom/qdsp6/q6prm.c
+index 861d48bdb5eaf..a644d6903b95c 100644
+--- a/sound/soc/qcom/qdsp6/q6prm.c
++++ b/sound/soc/qcom/qdsp6/q6prm.c
+@@ -13,6 +13,7 @@
+ #include <linux/soc/qcom/apr.h>
+ #include <dt-bindings/soc/qcom,gpr.h>
+ #include <dt-bindings/sound/qcom,q6dsp-lpass-ports.h>
++#include <sound/soc.h>
+ #include "q6apm.h"
+ #include "q6dsp-lpass-clocks.h"
+ #include "q6prm.h"
+@@ -331,6 +332,11 @@ static int q6prm_clkctl_attach(struct q6prm *prm)
+ 	return 0;
+ }
+ 
++/* No DAIs: registering it only makes the ASoC core retry unbound cards */
++static const struct snd_soc_component_driver q6prm_component = {
++	.name = "q6prm",
++};
++
+ static int prm_probe(gpr_device_t *gdev)
+ {
+ 	struct device *dev = &gdev->dev;
+@@ -357,6 +363,17 @@ static int prm_probe(gpr_device_t *gdev)
+ 	if (cc->clkctl)
+ 		q6dsp_clock_dsp_up(&cc->clkctl->pdev->dev);
+ 
++	q6apm_set_prm_ready(true);
++
++	/*
++	 * q6apm held back a card that tried to bind while this service was
++	 * down after a DSP restart. Registering a component makes the ASoC
++	 * core retry such a card now that the LPASS clocks work again.
++	 */
++	ret = devm_snd_soc_register_component(dev, &q6prm_component, NULL, 0);
++	if (ret)
++		dev_warn(dev, "no card retry component: %d\n", ret);
++
+ 	return 0;
+ }
+ 
+@@ -365,6 +382,8 @@ static void prm_remove(gpr_device_t *gdev)
+ 	struct q6prm *prm = dev_get_drvdata(&gdev->dev);
+ 	struct q6prm_clkctl *ctl = prm->clkctl;
+ 
++	q6apm_set_prm_ready(false);
++
+ 	if (!ctl)
+ 		return;
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Tue, 15 Dec 2026 11:19:49 +0200
+Subject: [PATCH 12/27] FROMLIST: serial: qcom-geni: Select the sleep state
+ before requesting the wakeup IRQ
+
+Bluetooth fails to initialize during boot on the Qualcomm RB2 platform:
+
+  Bluetooth: hci0: command 0xfc00 tx timeout
+  Bluetooth: hci0: Reading QCA version information failed (-110)
+
+Qualcomm RB1 and RB3 Gen2 are affected too, but recover on the first retry.
+
+Requesting the wakeup IRQ muxes the RX pin to GPIO, but pinctrl still
+considers the default state to be selected. Selecting it again on runtime
+resume is a no-op, so the UART doesn't receive anything until the port
+goes through a runtime suspend.
+
+Commit fb47423dc7bf ("serial: qcom_geni: Fix BT failure regression on RB2
+platform") depended on uart_add_one_port() suspending the port before
+registering the serdev device. This is no longer the case, as probe now
+holds a runtime PM reference across that call.
+
+Select the sleep state, which has RX muxed to GPIO, before requesting the
+IRQ. The following runtime resume then switches the pins to the default
+state.
+
+Fixes: aee1f94dab13 ("serial: qcom-geni: remove .pm callback, use runtime PM in startup/shutdown")
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261215-rb2-bt-fix-v2-1-4917e6ff4a5d@oss.qualcomm.com/
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/tty/serial/qcom_geni_serial.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index 6b53654888c18..27d772f87efbf 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -20,6 +20,7 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/panic_notifier.h>
++#include <linux/pinctrl/consumer.h>
+ #include <linux/pm_opp.h>
+ #include <linux/platform_device.h>
+ #include <linux/pm_runtime.h>
+@@ -2009,6 +2010,11 @@ static int qcom_geni_serial_probe(struct platform_device *pdev)
+ 		goto error;
+ 
+ 	if (port->wakeup_irq > 0) {
++		/* The wakeup IRQ requires RX to be muxed to GPIO */
++		ret = pinctrl_pm_select_sleep_state(&pdev->dev);
++		if (ret)
++			goto error;
++
+ 		device_init_wakeup(&pdev->dev, true);
+ 		ret = dev_pm_set_dedicated_wake_irq(&pdev->dev,
+ 						port->wakeup_irq);
+-- 
+2.43.0
+

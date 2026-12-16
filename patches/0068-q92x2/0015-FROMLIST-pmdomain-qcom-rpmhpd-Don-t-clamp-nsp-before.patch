@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shawn Guo <shengchao.guo@oss.qualcomm.com>
+Date: Sun, 13 Dec 2026 22:31:51 +0800
+Subject: [PATCH 15/27] FROMLIST: pmdomain: qcom: rpmhpd: Don't clamp nsp
+ before sync_state
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Until rpmhpd's sync_state every vote is clamped to the highest corner,
+for both the active and the sleep set, so that hardware the bootloader
+left running keeps the rail level it needs until its driver takes over.
+Nothing the bootloader leaves behind runs on the NSP rail. Its only
+consumer is the CDSP, which Linux boots itself, so the clamp protects
+nothing there. Yet once the CDSP's proxy vote touches the rail, nsp.lvl
+is pinned at its top corner until sync_state.
+
+On X1E80100 that breaks the CDSP whenever it is booted before sync_state.
+This happens either because a consumer of rpmhpd has no driver and
+sync_state never happens (e.g. CONFIG_VIDEO_QCOM_IRIS disabled, so
+aa00000.video-codec never probes), or because the CDSP is booted early
+from the initramfs. The CDSP reaches "running" and announces its glink
+channels, then stops servicing the apps side without raising a fatal or
+watchdog interrupt:
+
+  qcom_q6v5_pas 32300000.remoteproc: timeout waiting for subsystem event response
+  qcom,fastrpc 32300000.remoteproc:glink-edge.fastrpcglink-apps-dsp.-1.-1: failed to create endpoint
+  qcom,fastrpc 32300000.remoteproc:glink-edge.fastrpcglink-apps-dsp.-1.-1: probe with driver qcom,fastrpc failed with error -12
+
+The CDSP votes NSP through its own RSC, the same way the GMU votes the
+GPU rails. Commit 89625a08484d ("pmdomain: qcom: rpmhpd: don't clamp gfx
+and gmxc before sync_state") excluded those rails from the clamp for the
+same reason. Exclude nsp as well.
+
+Tested on a Lenovo Yoga Slim 7x (X1E80100) running v7.4-rc6 with
+CONFIG_VIDEO_QCOM_IRIS disabled and the CDSP firmware in the initramfs.
+Without this change the CDSP wedges on every boot and /dev/fastrpc-cdsp
+never appears.
+
+Fixes: 3a39049f88e4 ("soc: qcom: rpmhpd: Use highest corner until sync_state")
+Cc: stable@vger.kernel.org
+Reported-by: Loïc Minier <loic.minier@oss.qualcomm.com>
+Link: https://github.com/qualcomm/fastrpc/issues/434
+Signed-off-by: Shawn Guo <shengchao.guo@oss.qualcomm.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261213143151.99447-1-shengchao.guo@oss.qualcomm.com/
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/pmdomain/qcom/rpmhpd.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/pmdomain/qcom/rpmhpd.c b/drivers/pmdomain/qcom/rpmhpd.c
+index 3f50e7d5dd109..ab0565bd12206 100644
+--- a/drivers/pmdomain/qcom/rpmhpd.c
++++ b/drivers/pmdomain/qcom/rpmhpd.c
+@@ -1006,7 +1006,7 @@ static int rpmhpd_aggregate_corner(struct rpmhpd *pd, unsigned int corner)
+ 	unsigned int peer_active_corner = 0, peer_sleep_corner = 0;
+ 	unsigned int peer_enabled_corner;
+ 
+-	if (pd->state_synced || pd == &gfx || pd == &gmxc) {
++	if (pd->state_synced || pd == &gfx || pd == &gmxc || pd == &nsp) {
+ 		to_active_sleep(pd, corner, &this_active_corner, &this_sleep_corner);
+ 	} else {
+ 		/* Clamp to highest corner if sync_state hasn't happened */
+-- 
+2.43.0
+

@@ -211,6 +211,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # Kernel 7.4.0-rc7-iceland-01041-gacfbc9f24662.
 # q92w (16 Dec 2026) = q92v + 0067-q92w: Bluetooth links kept across s2idle, GENI SPI panic path, a DDR floor with each bwmon vote, ath12k PCIe link-loss recovery, pmic_glink altmode ack retries, ath12k firmware off across sleep (optional).
 # Kernel 7.4.0-rc7-iceland-01047-g4c61e51d5829.
+# q92x2 (16 Dec 2026) = q92w + 0068-q92x2: SoundWire / LPASS LPI state after an ADSP restart, the sound card held until q6prm is up, the WCD headset jack recreated, GENI serial wake, hci_qca, rpmhpd NSP, UCSI, dwc3 wakeup, Adreno PDC, DP AUX, arm-smmu, UFS MCQ, THP, the qcom ICE runtime-PM reverts.
+# Kernel 7.4.0-rc7-iceland-01074-g93305fe31ae8.
 
 # Tree hash expected after each series on v7.4-rc7 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=b26ec8637d6fe28d4d249544c9e3b09e203c2e86
@@ -280,3 +282,4 @@ TREE_AFTER_0064_q92t=a5f5a647fe89bf3b2be001135d301c15b55a45c4
 TREE_AFTER_0065_q92u=b4305b54c814667760a1078e50ae2ca8b00ef60e
 TREE_AFTER_0066_q92v=831556a915322dbdb772e11052051ba0ad0a514f
 TREE_AFTER_0067_q92w=342d6be6873285e8a672fe76cec3bd873d09c712
+TREE_AFTER_0068_q92x2=d2043f34f01d4892435725fdc8fc6fac6c37c8d9

@@ -1,0 +1,83 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Chia-Lin Kao (AceLan)" <acelan.kao@canonical.com>
+Date: Wed, 16 Dec 2026 12:50:06 +0800
+Subject: [PATCH 16/27] BACKPORT: usb: typec: ucsi: Fix deadlock between port
+ unregistration and DP altmode work
+
+Since commit 7aa7d4bf9d3f ("usb: typec: ucsi: Fix race condition and
+ordering in port unregistration"), ucsi_unregister_port() holds
+con->lock while it unregisters the partner and its alternate modes.
+Unregistering the DisplayPort partner altmode ends in dp_altmode_remove(),
+which does cancel_work_sync(&dp->work).
+
+If dp->work is running at that point, it is waiting in
+ucsi_displayport_enter() -> ucsi_con_mutex_lock(). That helper only gives
+up when the connector reports disconnected. With a monitor still
+attached the connector stays connected, so the work spins on
+mutex_trylock()/msleep(20) forever and cancel_work_sync() never returns:
+
+  INFO: task kworker/u98:3:351 blocked for more than 368 seconds.
+  Workqueue: events_dfl_long ucsi_init_work [typec_ucsi]
+   cancel_work_sync
+   dp_altmode_remove
+   device_release_driver
+   device_del
+   typec_unregister_altmode
+   ucsi_unregister_altmodes
+   ucsi_unregister_partner
+   ucsi_unregister_port
+   ucsi_init
+   ucsi_init_work
+
+The altmode work itself does not show up in the hung task report
+because the trylock/msleep loop keeps scheduling.
+
+This is hit when ucsi_init() fails after the ports were registered (for
+example on a PPM command timeout) with a DP sink connected. The stuck
+worker also holds the device lock, so a later poweroff hangs in
+device_shutdown().
+
+Clear the cached UCSI_CONSTAT_CONNECTED bit in ucsi_unregister_port()
+before tearing down the partner, so ucsi_con_mutex_lock() sees the
+connector as disconnected, the altmode work bails out and
+cancel_work_sync() can complete. ucsi_con_mutex_lock() reads the bit
+without holding con->lock, so use test_bit() there to pair with the
+atomic clear_bit().
+
+Fixes: 7aa7d4bf9d3f ("usb: typec: ucsi: Fix race condition and ordering in port unregistration")
+Suggested-by: Andrei Kuchynski <akuchynski@chromium.org>
+Cc: stable@vger.kernel.org
+Reviewed-by: Andrei Kuchynski <akuchynski@chromium.org>
+Signed-off-by: Chia-Lin Kao (AceLan) <acelan.kao@canonical.com>
+Reviewed-by: Heikki Krogerus <heikki.krogerus@linux.intel.com>
+Link: https://lore.kernel.org/all/20261216045006.2076332-1-acelan@gmail.com/
+[mzak: test_bit() / clear_bit() are bitop() macros in this tree: the UCSI_CONSTAT_CONNECTED compound literal is parenthesised]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/usb/typec/ucsi/ucsi.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+index 94b83f7ee4afa..119b123a50a06 100644
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -2101,6 +2101,7 @@ static void ucsi_unregister_port(struct ucsi_connector *con)
+ 
+ 	if (con->wq) {
+ 		mutex_lock(&con->lock);
++		clear_bit((UCSI_CONSTAT_CONNECTED).offset, con->status);
+ 		ucsi_unregister_partner(con);
+ 		/*
+ 		 * queue delayed items immediately so they can execute
+@@ -2426,7 +2427,7 @@ bool ucsi_con_mutex_lock(struct ucsi_connector *con)
+ 
+ 	while (connected && !mutex_locked) {
+ 		mutex_locked = mutex_trylock(&con->lock) != 0;
+-		connected = UCSI_CONSTAT(con, CONNECTED);
++		connected = test_bit((UCSI_CONSTAT_CONNECTED).offset, con->status);
+ 		if (connected && !mutex_locked)
+ 			msleep(20);
+ 	}
+-- 
+2.43.0
+

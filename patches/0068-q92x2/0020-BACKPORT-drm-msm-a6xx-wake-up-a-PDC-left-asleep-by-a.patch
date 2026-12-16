@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuanjie Yang <yuanjie.yang@oss.qualcomm.com>
+Date: Tue, 15 Dec 2026 16:19:16 +0800
+Subject: [PATCH 20/27] BACKPORT: drm/msm/a6xx: wake up a PDC left asleep by a
+ previous GPU instance
+
+Since commit f248d5d5159a ("drm/msm/a6xx: Fix PDC sleep sequence") the
+PDC is only woken up when GMU_STATUS_PDC_SLEEP is set, i.e. after this
+instance put it to sleep. The PDC lives outside the GPU and stays
+asleep across a GPU unbind/bind, while gmu->status of the new instance
+starts out clear. The wake sequence is then skipped, the GMU cannot
+reach RPMh and the first GPU open after a rebind fails:
+
+  *ERROR* Message HFI_H2F_MSG_GX_BW_PERF_VOTE id 8 timed out waiting for
+  response
+  *ERROR* Timeout waiting for GMU OOB set GPU_SET: 0x0
+  *ERROR* gpu hw init failed: -110
+
+Set GMU_STATUS_PDC_SLEEP before the wake sequence if the RSC status
+reports the PDC asleep, using the same bit a6xx_rpmh_stop() waits for.
+a6xx_rpmh_stop() always sets the flag when it puts the PDC to sleep, so
+within one instance this only happens on the first GMU boot after a
+rebind, and the wake sequence still only follows a sleep. Move
+the bit selection into a helper shared with a6xx_rpmh_stop().
+
+Fixes: f248d5d5159a ("drm/msm/a6xx: Fix PDC sleep sequence")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yuanjie Yang <yuanjie.yang@oss.qualcomm.com>
+Reviewed-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261215-dpu_unbind_rebind_display-v2-6-c54133fdf882@oss.qualcomm.com/
+[mzak: our tree has no adreno_is_a829(): the helper keeps our A840 / A850-family condition; our system power-off early return in a6xx_rpmh_stop() (fd51ebc25e94) kept]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 20 ++++++++++++++++----
+ 1 file changed, 16 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index a9340ec07ad46..adb56cdc46a62 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -723,6 +723,14 @@ static int a6xx_gmu_notify_slumber(struct a6xx_gmu *gmu)
+ 	return ret;
+ }
+ 
++static u32 a6xx_rsc_sleep_mask(struct adreno_gpu *adreno_gpu)
++{
++	if (adreno_is_a840(adreno_gpu) || adreno_is_a850_family(adreno_gpu))
++		return BIT(30);
++
++	return BIT(16);
++}
++
+ static int a6xx_rpmh_start(struct a6xx_gmu *gmu)
+ {
+ 	int ret;
+@@ -757,7 +765,7 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
+ {
+ 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+ 	struct adreno_gpu *adreno_gpu = &a6xx_gpu->base;
+-	u32 bitmask = BIT(16);
++	u32 bitmask = a6xx_rsc_sleep_mask(adreno_gpu);
+ 	int ret;
+ 	u32 val;
+ 
+@@ -768,9 +776,6 @@ static void a6xx_rpmh_stop(struct a6xx_gmu *gmu)
+ 	if (system_state == SYSTEM_POWER_OFF || system_state == SYSTEM_HALT)
+ 		return;
+ 
+-	if (adreno_is_a840(adreno_gpu) || adreno_is_a850_family(adreno_gpu))
+-		bitmask = BIT(30);
+-
+ 	gmu_write(gmu, REG_A6XX_GMU_RSCC_CONTROL_REQ, 1);
+ 
+ 	ret = gmu_poll_timeout_rscc(gmu, REG_A6XX_GPU_RSCC_RSC_STATUS0_DRV0,
+@@ -1075,6 +1080,13 @@ static int a6xx_gmu_fw_start(struct a6xx_gmu *gmu, unsigned int state)
+ 	else if (!adreno_is_a8xx(adreno_gpu))
+ 		gmu_write(gmu, REG_A6XX_GMU_GENERAL_7, 1);
+ 
++	if (!test_bit(GMU_STATUS_PDC_SLEEP, &gmu->status) &&
++	    (gmu_read_rscc(gmu, REG_A6XX_GPU_RSCC_RSC_STATUS0_DRV0) &
++	     a6xx_rsc_sleep_mask(adreno_gpu))) {
++		DRM_DEV_DEBUG_DRIVER(gmu->dev, "GPU RSC left asleep, waking it up\n");
++		set_bit(GMU_STATUS_PDC_SLEEP, &gmu->status);
++	}
++
+ 	ret = a6xx_rpmh_start(gmu);
+ 	if (ret)
+ 		return ret;
+-- 
+2.43.0
+

@@ -1,0 +1,43 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Ijtsma <robertijtsma@gmail.com>
+Date: Mon, 14 Dec 2026 23:05:22 +0100
+Subject: [PATCH 21/27] FROMLIST: drm/msm/dp: reset AUX controller on hardware
+ DP_AUX_ERR_TOUT
+
+When an AUX transaction ends with a hardware timeout interrupt
+(DP_AUX_ERR_TOUT), msm_dp_aux_cmd_fifo_tx() returns without hitting the
+software completion timeout, so msm_dp_aux_transfer() takes the
+non-error branch and returns -ETIMEDOUT without resetting the AUX
+controller. Only software completion timeouts reset it today.
+
+Reset the AUX controller on hardware timeouts as well, under the same
+msm_dp_aux_should_reset() condition. Keep the periodic phy_calibrate()
+limited to the existing software timeout path: a DPCD access can time
+out after msm_dp_display_unprepare() has already exited the PHY, and
+calibrating an exited PHY would write to unclocked registers.
+
+Fixes: 0b324564ff74 ("drm/msm/dp: reset aux controller after dp_aux_cmd_fifo_tx() failed.")
+Signed-off-by: Robert Ijtsma <robertijtsma@gmail.com>
+Link: https://lore.kernel.org/all/20261214-drm-msm-dp-aux-resume-v5-4-335e447a02e4@gmail.com/
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/dp/dp_aux.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_aux.c b/drivers/gpu/drm/msm/dp/dp_aux.c
+index 2513f788fb090..06a461414100f 100644
+--- a/drivers/gpu/drm/msm/dp/dp_aux.c
++++ b/drivers/gpu/drm/msm/dp/dp_aux.c
+@@ -458,6 +458,9 @@ static ssize_t msm_dp_aux_transfer(struct drm_dp_aux *msm_dp_aux,
+ 			break;
+ 		case DP_AUX_ERR_TOUT:
+ 			ret = -ETIMEDOUT;
++			/* A hardware timeout can leave the AUX controller stuck too */
++			if (msm_dp_aux_should_reset(aux))
++				msm_dp_aux_reset(aux);
+ 			break;
+ 		}
+ 	}
+-- 
+2.43.0
+
