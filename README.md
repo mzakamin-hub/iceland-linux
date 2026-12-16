@@ -1,7 +1,7 @@
 # iceland-linux
 
 The Linux kernel for the OnePlus Pad 4 (`iceland`, Qualcomm SM8850P "kaanapali"). The kernel is kept as a patch queue
-on an upstream tag, Linux `v7.4-rc4` on the current branch, so every commit keeps its original author. This is the same approach as the
+on an upstream tag, Linux `v7.4-rc7` on the current branch, so every commit keeps its original author. This is the same approach as the
 postmarketOS kernel packages and other tablet ports.
 
 This repository is one part of the project. The boot chain and the install are described in the hub,
@@ -10,17 +10,20 @@ This repository is one part of the project. The boot chain and the install are d
 
 ## Current kernel
 
-- **Branch:** [`iceland-7.4-rc4`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc4) (tag `q92n`).
+- **Branch:** [`iceland-7.4-rc7`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc7) (tag `q92x2`).
   Build from that branch; its README describes the queue, the build and the Arch Linux ARM package.
-- **Queue:** q92n, kernel release `7.4.0-rc4-iceland-01008-g8132efa41eb1`, on Linux `v7.4-rc4`, packaged for Arch
-  Linux ARM as `linux-iceland-q92n`. New in q92n: two monitors through a USB-C MST dock (DisplayPort MST).
+- **Queue:** q92x2, kernel release `7.4.0-rc7-iceland-01074-g93305fe31ae8`, on Linux `v7.4-rc7`, packaged for Arch
+  Linux ARM as `linux-iceland-q92x2`. New since q92n: the base `v7.4-rc7`, the sound card back after an ADSP
+  restart, ath12k recovery fixes, Bluetooth across s2idle, FastRPC fixes and sleep / power fixes. Packages from
+  q92x2 on are signed with a new key (`48B808A99063D842955361C791473B971D63357D`, public key in the branch's
+  `keys/` folder).
 - **`main`** holds the older queue q89g, the kernel of the first install image. Later queues are on the
-  `iceland-*` branches: `iceland-7.4-rc4` (q92d to q92n), `iceland-7.4-rc1` (q91c to q91n), `iceland-7.3-rc7-next` (q89h to
-  q90z).
+  `iceland-*` branches: `iceland-7.4-rc7` (q92o to q92x2), `iceland-7.4-rc4` (q92d to q92n), `iceland-7.4-rc1` (q91c
+  to q91n), `iceland-7.3-rc7-next` (q89h to q90z).
 
 ## Download
 
-The newest release is q92n: the [`q92n` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92n) has
+The newest release is q92n (q92x2 is tagged but has no release yet): the [`q92n` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92n) has
 the Arch Linux ARM package `linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst`, its signature,
 the optional device tree, the repository at tag `q92n` and `SHA256SUMS`. Install it with
 `sudo pacman -U linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst` (see the
