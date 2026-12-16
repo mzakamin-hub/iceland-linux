@@ -1,7 +1,7 @@
 # Arch Linux ARM packaging
 
 `linux-iceland/` packages the kernel of this repository for Arch Linux ARM (aarch64). The package name carries the
-queue, for example `linux-iceland-q92n`. Each kernel's files are all below `/usr/lib/modules/<release>/`, so kernels
+queue, for example `linux-iceland-q92x2`. Each kernel's files are all below `/usr/lib/modules/<release>/`, so kernels
 install side by side.
 
 The boot entry and the initramfs come from `iceland-coexist`
@@ -16,17 +16,17 @@ changes the default entry.
   - `native`: `makepkg` on an aarch64 Arch system fetches the tag, then runs `scripts/prepare.sh` and `kbuild.sh`
     itself.
 - `linux-iceland/kbuild.sh SRC OUT TARBALL`: runs `scripts/build.sh` and checks that the resulting `.config` equals
-  `config-q92n` (the toolchain version lines are ignored). It then builds the optional device trees from
+  `config-q92x2` (the toolchain version lines are ignored). It then builds the optional device trees from
   `optional/*/`, stages `usr/lib/modules/<release>/` and packs the result into `TARBALL`.
-- `linux-iceland/config-q92n`: the config of the q92n package.
+- `linux-iceland/config-q92x2`: the config of the q92x2 package.
 - `linux-iceland/linux-iceland.install`: runs `depmod` after the install.
 
 ## Cross build on a PC (as for the project's package)
 
 ```bash
-git clone --branch q92n https://github.com/mzakamin-hub/iceland-linux && cd iceland-linux
+git clone --branch q92x2 https://github.com/mzakamin-hub/iceland-linux && cd iceland-linux
 scripts/prepare.sh ./src
-packaging/arch/linux-iceland/kbuild.sh ./src ./out packaging/arch/linux-iceland/kbuild-q92n.tar.zst
+packaging/arch/linux-iceland/kbuild.sh ./src ./out packaging/arch/linux-iceland/kbuild-q92x2.tar.zst
 # then, in an Arch Linux ARM aarch64 environment (a container is enough), as a normal user:
 cd packaging/arch/linux-iceland && makepkg --sign      # or without --sign
 ```
@@ -46,7 +46,7 @@ cd packaging/arch/linux-iceland && ICELAND_KERNEL_MODE=native makepkg -s
 ## Install
 
 ```bash
-sudo pacman -U linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst
+sudo pacman -U linux-iceland-q92x2-7.4.0rc7.01074.g93305fe31ae8-1-aarch64.pkg.tar.zst
 ```
 
 With `iceland-coexist` installed, the new kernel gets its own boot entry next to the running one.

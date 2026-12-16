@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-2.0-only
 # Maintainer: iceland project <noreply@iceland.invalid>
 #
-# linux-iceland-q92n: the OnePlus Pad 4 kernel q92n (7.4.0-rc4-iceland-01008-g8132efa41eb1 in the project's package),
-# built from tag q92n of github.com/mzakamin-hub/iceland-linux. Each queue gets its own package name, so kernels
+# linux-iceland-q92x2: the OnePlus Pad 4 kernel q92x2 (7.4.0-rc7-iceland-01074-g93305fe31ae8 in the project's package),
+# built from tag q92x2 of github.com/mzakamin-hub/iceland-linux. Each queue gets its own package name, so kernels
 # install side by side: every file is below /usr/lib/modules/<release>/. The boot entry and the initramfs come from
 # iceland-coexist's pacman hook (iceland-mainline, packaging/arch/iceland-coexist), which never changes the default.
 #
@@ -13,17 +13,17 @@
 # Two ways to build, one layout:
 #  (a) ICELAND_KERNEL_MODE=cross (default; how the project's package was made): on a PC,
 #        scripts/prepare.sh ./src
-#        packaging/arch/linux-iceland/kbuild.sh ./src ./out packaging/arch/linux-iceland/kbuild-q92n.tar.zst
+#        packaging/arch/linux-iceland/kbuild.sh ./src ./out packaging/arch/linux-iceland/kbuild-q92x2.tar.zst
 #      then makepkg in an Arch Linux ARM aarch64 environment (a container works) only packages that tree.
 #      The project's package was cross-built with Android clang r596125 (LLVM=1).
 #  (b) ICELAND_KERNEL_MODE=native: makepkg on an aarch64 Arch system fetches the tag, runs scripts/prepare.sh
-#      (clones v7.4-rc4 from kernel.org) and kbuild.sh with Arch's clang / lld. Same config and layout; a different
+#      (clones v7.4-rc7 from kernel.org) and kbuild.sh with Arch's clang / lld. Same config and layout; a different
 #      compiler, so Image and modules are not byte-comparable with (a).
-pkgname=linux-iceland-q92n
-_tag=q92n
-pkgver=7.4.0rc4.01008.g8132efa41eb1
+pkgname=linux-iceland-q92x2
+_tag=q92x2
+pkgver=7.4.0rc7.01074.g93305fe31ae8
 pkgrel=1
-pkgdesc='Linux for the OnePlus Pad 4 (iceland, SM8850): kernel q92n, installs next to other linux-iceland kernels'
+pkgdesc='Linux for the OnePlus Pad 4 (iceland, SM8850): kernel q92x2, installs next to other linux-iceland kernels'
 arch=(aarch64)
 url='https://github.com/mzakamin-hub/iceland-linux'
 license=('GPL-2.0-only')
@@ -32,19 +32,18 @@ optdepends=('iceland-coexist: kernel-install plugin + boot entry on the shared b
             'iceland-firmware: the Pad 4 firmware')
 options=(!strip !debug)
 install=linux-iceland.install
-# the default device tree of q92n (the project's package)
-_dtb_sha256=27bbb409dc3657556e57493a74de5eef80daae342b85f56459295b2b04db284f
+# the default device tree of q92x2 (the project's package)
+_dtb_sha256=a7a3af59893b5021c16c4e42d2160fdbf1980c894a9f86392e9374734637459c
 _mode=${ICELAND_KERNEL_MODE:-cross}
 if [ "$_mode" = native ]; then
   makedepends=(git clang lld llvm bc bison flex perl python pahole cpio xz zstd)
-  source=("iceland-linux::git+https://github.com/mzakamin-hub/iceland-linux.git#tag=${_tag}" config-q92n)
-  sha256sums=('SKIP' '562bcd9d21d9f3f7828c4d03fb3a395ad7198cd98069aa9c267f477c30e73ac7')
+  source=("iceland-linux::git+https://github.com/mzakamin-hub/iceland-linux.git#tag=${_tag}" config-q92x2)
+  sha256sums=('SKIP' '1013e3a3275259a5b527c1405005590b018487765730647f9c89618015df65a2')
 else
-  # the tarball from kbuild.sh; its sha256 depends on the build (the project's q92n package's was
-  # a0ccf5db7ca47562a2dca15ec4ce4ece470a59da84a435169d44af3c96e26471)
-  noextract=(kbuild-q92n.tar.zst)
-  source=(kbuild-q92n.tar.zst config-q92n)
-  sha256sums=('SKIP' '562bcd9d21d9f3f7828c4d03fb3a395ad7198cd98069aa9c267f477c30e73ac7')
+  # the tarball from kbuild.sh; its sha256 depends on the build
+  noextract=(kbuild-q92x2.tar.zst)
+  source=(kbuild-q92x2.tar.zst config-q92x2)
+  sha256sums=('SKIP' '1013e3a3275259a5b527c1405005590b018487765730647f9c89618015df65a2')
 fi
 
 prepare() {
@@ -54,11 +53,11 @@ prepare() {
 
 build() {
   [ "$_mode" = native ] || return 0
-  "$srcdir/iceland-linux/packaging/arch/linux-iceland/kbuild.sh" "$srcdir/src" "$srcdir/out" "$srcdir/kbuild-q92n.tar.zst"
+  "$srcdir/iceland-linux/packaging/arch/linux-iceland/kbuild.sh" "$srcdir/src" "$srcdir/out" "$srcdir/kbuild-q92x2.tar.zst"
 }
 
 package() {
-  bsdtar -xpf "$srcdir/kbuild-q92n.tar.zst" -C "$pkgdir"
+  bsdtar -xpf "$srcdir/kbuild-q92x2.tar.zst" -C "$pkgdir"
   local kver
   kver=$(ls "$pkgdir/usr/lib/modules")
   [ "$(echo "$kver" | wc -l)" = 1 ] || { echo "expected one module directory, got: $kver"; return 1; }
@@ -66,14 +65,14 @@ package() {
   test -f "$m/vmlinuz"
   test -f "$m/dtb/qcom/kaanapali-oneplus-iceland.dtb"
   # the package config (toolchain version lines aside)
-  local re='^(# )?CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|BINDGEN|PAHOLE|GCC_VERSION|CC_IS|LD_IS|AS_IS|CC_HAS|TOOLS_SUPPORT)'
-  diff <(grep -E '^CONFIG_|^# CONFIG_.* is not set' "$srcdir/config-q92n" | grep -vE "$re" | sort) \
+  local re='^(# )?CONFIG_(CC_VERSION_TEXT|CLANG_VERSION|LLD_VERSION|AS_VERSION|LD_VERSION|RUSTC|BINDGEN|PAHOLE|GCC_VERSION|CC_IS|LD_IS|AS_IS|CC_HAS|TOOLS_SUPPORT|CC_OPT_|LD_OPT_|LD_CAN_)'
+  diff <(grep -E '^CONFIG_|^# CONFIG_.* is not set' "$srcdir/config-q92x2" | grep -vE "$re" | sort) \
        <(grep -E '^CONFIG_|^# CONFIG_.* is not set' "$m/config" | grep -vE "$re" | sort) > /dev/null ||
-    { echo "the kernel config differs from config-q92n"; return 1; }
+    { echo "the kernel config differs from config-q92x2"; return 1; }
   if echo "$_dtb_sha256  $m/dtb/qcom/kaanapali-oneplus-iceland.dtb" | sha256sum -c --quiet 2>/dev/null; then
-    echo "default DTB = the q92n package's DTB"
+    echo "default DTB = the q92x2 package's DTB"
   else
-    echo "note: the default DTB differs from the q92n package's DTB (another dtc / preprocessor?)"
+    echo "note: the default DTB differs from the q92x2 package's DTB (another dtc / preprocessor?)"
   fi
   # Arch convention: the package base in the module dir (iceland-coexist's pacman hook keys on it)
   echo "$pkgname" > "$m/pkgbase"
