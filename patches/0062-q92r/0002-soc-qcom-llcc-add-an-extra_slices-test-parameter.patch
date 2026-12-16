@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 14 Dec 2026 11:27:56 +0200
+Subject: [PATCH 2/4] soc: qcom: llcc: add an extra_slices test parameter
+
+Test aid for the OnePlus Pad 4 (Kaanapali) NPU work: activate, at probe,
+LLCC slices that no in-tree client claims, so that an A/B run can show
+whether NPU inference gains from them. The compute slices are LLCC_CMPT
+(usecase 10, SCID 34) and LLCC_COMPUTE1 (usecase 87, SCID 22); also
+LLCC_CMPTHCP (39, SCID 15) and LLCC_AENPU (45, SCID 3).
+
+  llcc_qcom.extra_slices=10,87
+
+Unset (the default) changes nothing. Each listed usecase is looked up in
+the SoC's table and activated with llcc_slice_activate(); unknown or
+malformed ids are reported and skipped.
+
+Local test aid, not for upstream: a parameter that activates slices is
+policy in the wrong place. The upstream form is activate_on_init for the
+slices the A/B shows a gain for.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/soc/qcom/llcc-qcom.c | 47 ++++++++++++++++++++++++++++++++++++
+ 1 file changed, 47 insertions(+)
+
+diff --git a/drivers/soc/qcom/llcc-qcom.c b/drivers/soc/qcom/llcc-qcom.c
+index ff9a8855ce4e8..2547bab5ea59d 100644
+--- a/drivers/soc/qcom/llcc-qcom.c
++++ b/drivers/soc/qcom/llcc-qcom.c
+@@ -18,6 +18,16 @@
+ #include <linux/sizes.h>
+ #include <linux/slab.h>
+ #include <linux/soc/qcom/llcc-qcom.h>
++#include <linux/string.h>
++
++/*
++ * Test aid (iceland): activate extra slices at probe, e.g.
++ * llcc_qcom.extra_slices=10,87 for the compute slices (LLCC_CMPT, LLCC_COMPUTE1).
++ * Unset (the default) changes nothing.
++ */
++static char *extra_slices;
++module_param(extra_slices, charp, 0444);
++MODULE_PARM_DESC(extra_slices, "Comma-separated LLCC usecase IDs to activate at probe (test aid)");
+ 
+ #define ACTIVATE                      BIT(0)
+ #define DEACTIVATE                    BIT(1)
+@@ -5672,6 +5682,41 @@ static struct regmap *qcom_llcc_init_mmio(struct platform_device *pdev, u8 index
+ 	return devm_regmap_init_mmio(&pdev->dev, base, &llcc_regmap_config);
+ }
+ 
++static void qcom_llcc_activate_extra(struct device *dev)
++{
++	char *buf, *p, *tok;
++
++	if (!extra_slices || !*extra_slices)
++		return;
++
++	buf = kstrdup(extra_slices, GFP_KERNEL);
++	if (!buf)
++		return;
++
++	p = buf;
++	while ((tok = strsep(&p, ",")) != NULL) {
++		struct llcc_slice_desc *desc;
++		u32 uid;
++		int ret;
++
++		if (!*tok)
++			continue;
++		if (kstrtou32(tok, 0, &uid)) {
++			dev_warn(dev, "extra_slices: bad usecase id '%s'\n", tok);
++			continue;
++		}
++		desc = llcc_slice_getd(uid);
++		if (IS_ERR_OR_NULL(desc)) {
++			dev_warn(dev, "extra_slices: usecase %u not in this SoC's table\n", uid);
++			continue;
++		}
++		ret = llcc_slice_activate(desc);
++		dev_info(dev, "extra_slices: usecase %u scid %d size %zu KiB activate: %d\n",
++			 uid, llcc_get_slice_id(desc), llcc_get_slice_size(desc), ret);
++	}
++	kfree(buf);
++}
++
+ static int qcom_llcc_probe(struct platform_device *pdev)
+ {
+ 	u32 num_banks;
+@@ -5817,6 +5862,8 @@ static int qcom_llcc_probe(struct platform_device *pdev)
+ 			dev_err(dev, "Failed to register LLCC EDAC driver\n");
+ 	}
+ 
++	qcom_llcc_activate_extra(dev);
++
+ 	platform_set_drvdata(pdev, drv_data);
+ 
+ 	return 0;
+-- 
+2.43.0
+
