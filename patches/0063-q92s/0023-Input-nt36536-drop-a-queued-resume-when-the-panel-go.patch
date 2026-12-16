@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Mon, 14 Dec 2026 15:00:50 +0200
+Subject: [PATCH 23/23] Input: nt36536: drop a queued resume when the panel
+ goes off
+
+panel_disabling() flushed the event queue before suspending the
+controller. A resume queued by a panel_enabled() just before then ran
+first: a full firmware download into a panel that is being turned off,
+inside the display commit that turns it off.
+
+Cancel the queued resume instead. A resume that already runs is still
+waited for, and the controller is then suspended as before; a cancelled
+one leaves the controller suspended, which nvt_ts_suspend() already
+handles.
+
+Idea from the SunUEFI nt36532e driver (cancel only the resume work at
+panel shutdown); the code is our own.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 7adaed5760a59..976df01a0a719 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -2266,8 +2266,12 @@ static int panel_disabling(struct drm_panel_follower *follower)
+ 
+ 	ts->panel_on = false;
+ 
++	/*
++	 * A resume still queued would download the firmware into a panel that is going off: drop it, and wait
++	 * only for one that already runs.
++	 */
+ 	if (ts->event_wq)
+-		flush_workqueue(ts->event_wq);
++		cancel_work_sync(&ts->resume_work);
+ 	return nvt_ts_suspend(&ts->client->dev);
+ }
+ 
+-- 
+2.43.0
+
