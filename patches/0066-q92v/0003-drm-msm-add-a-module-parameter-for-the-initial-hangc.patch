@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 15 Dec 2026 14:39:23 +0200
+Subject: [PATCH 3/3] drm/msm: add a module parameter for the initial hangcheck
+ period
+
+The hangcheck kills a submit when its fence makes no progress for a few
+hangcheck periods. On A8XX (A840), which has no context timestamp and
+whose progress() hook always reports progress, a single job that runs
+longer than about four half-periods (2 x 500 ms, so about 1 s) is killed
+as hung and the client sees a lost device. Long compute dispatches, as
+llama.cpp's Vulkan and OpenCL back ends issue for large matrix
+multiplications, can run longer than that without being hung. The period
+can be raised through debugfs (hangcheck_period_ms), but that is not
+available to an ordinary installation and is lost on every boot.
+
+Add msm.hangcheck_period_ms, read when the GPU is initialised: 0 (the
+default) keeps DRM_MSM_HANGCHECK_DEFAULT_PERIOD, any other value replaces
+it before the progress-detection halving. Nothing changes unless the
+parameter is set.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/msm_gpu.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gpu.c b/drivers/gpu/drm/msm/msm_gpu.c
+index 4eec05140dbe4..20b35ca2a21bb 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -179,6 +179,17 @@ module_param_named(wedge_failed_recovery, msm_wedge_failed_recovery, bool, 0400)
+ MODULE_PARM_DESC(wedge_failed_recovery,
+ 		 "Wedge the GPU when its recovery fails and keep unfinished fences until CX collapsed (default off)");
+ 
++/*
++ * The initial hangcheck period, in ms, before the progress-detection halving.
++ * 0 keeps DRM_MSM_HANGCHECK_DEFAULT_PERIOD. Long compute jobs (one dispatch
++ * that runs for seconds) are otherwise killed as hung; the period can still
++ * be changed at run time through debugfs hangcheck_period_ms.
++ */
++static unsigned int msm_hangcheck_period_ms;
++module_param_named(hangcheck_period_ms, msm_hangcheck_period_ms, uint, 0400);
++MODULE_PARM_DESC(hangcheck_period_ms,
++		 "Initial GPU hangcheck period in ms (0 = driver default of 500)");
++
+ int msm_gpu_hw_init(struct msm_gpu *gpu)
+ {
+ 	int ret;
+@@ -1178,7 +1189,8 @@ int msm_gpu_init(struct drm_device *drm, struct platform_device *pdev,
+ 	kthread_init_work(&gpu->retire_work, retire_worker);
+ 	kthread_init_work(&gpu->recover_work, recover_worker);
+ 
+-	priv->hangcheck_period = DRM_MSM_HANGCHECK_DEFAULT_PERIOD;
++	priv->hangcheck_period = msm_hangcheck_period_ms ? :
++				 DRM_MSM_HANGCHECK_DEFAULT_PERIOD;
+ 
+ 	/*
+ 	 * If progress detection is supported, halve the hangcheck timer
+-- 
+2.43.0
+
