@@ -1,0 +1,249 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 15 Dec 2026 16:00:47 +0200
+Subject: [PATCH 6/6] wifi: ath12k: optionally leave the firmware off across a
+ resume with Wi-Fi down
+
+With no interface up, a system suspend powers the WCN7850 firmware down
+in suspend_late and resume_early powers it up again; ath12k_core_resume()
+then waits for the firmware boot (QMI, restart work), about a second of
+every resume. With Wi-Fi switched off nothing uses that firmware until
+userspace starts an interface again, and every background wake of an
+idle tablet pays for the boot.
+
+Add ath12k.defer_fw_boot (bool, 0644, default off). When it is set and
+no interface is up at resume_early, the firmware stays off and the
+device is marked fw_deferred:
+ - resume_early and resume return at once;
+ - a later suspend_late has nothing to stop;
+ - ath12k_wmi_cmd_send() fails with -ESHUTDOWN instead of waiting for
+   credits from a firmware that is not running (hwmon, regulatory,
+   debugfs callers);
+ - ath12k_mac_op_start() boots the firmware first, through the same
+   hif power up and restart work as a resume, and waits for it
+   (ATH12K_RESET_TIMEOUT_HZ). For a hw that is off these workers take
+   neither the wiphy lock that op_start holds nor the hw mutex, which is
+   taken only after the boot.
+The power down stays the suspend-time one (MHI devices kept), so the
+later power up pairs with it exactly as resume_early's does. Clearing
+the parameter while the firmware is off boots it at the next resume.
+
+The PCI error handlers of the previous commit leave a deferred device
+alone after a link reset: there is no ring to flush, and the next start
+boots the firmware on the power-cycled chip.
+
+The PCIe link and the endpoint are still resumed on every wake; keeping
+the host controller off as well (their patch 0343, PCI core + DWC +
+pcie-qcom) is not part of this change.
+
+Based on the approach in Reixo0/nx809j-mainline patch 0338 (no
+Signed-off-by upstream; re-implemented: the firmware is left off at
+resume_early instead of being powered down from a PM notifier, and the
+switch defaults to off). Their measurement on the same SoC: Wi-Fi-off
+kernel resume 1.35 s -> 0.46 s.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/core.c | 69 ++++++++++++++++++++++++++
+ drivers/net/wireless/ath/ath12k/core.h |  3 ++
+ drivers/net/wireless/ath/ath12k/mac.c  |  7 +++
+ drivers/net/wireless/ath/ath12k/pci.c  | 12 ++++-
+ drivers/net/wireless/ath/ath12k/wmi.c  |  4 ++
+ 5 files changed, 93 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index cb3ee6b71a89c..d6a65943eef73 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -30,6 +30,17 @@ module_param_named(debug_mask, ath12k_debug_mask, uint, 0644);
+ MODULE_PARM_DESC(debug_mask, "Debugging mask");
+ EXPORT_SYMBOL(ath12k_debug_mask);
+ 
++/*
++ * With no interface up across a system suspend the firmware is powered down
++ * in suspend_late and booted again in resume_early, about a second of every
++ * resume, also when Wi-Fi is switched off. With defer_fw_boot it stays off
++ * until mac80211 starts the hw again.
++ */
++static bool ath12k_defer_fw_boot;
++module_param_named(defer_fw_boot, ath12k_defer_fw_boot, bool, 0644);
++MODULE_PARM_DESC(defer_fw_boot,
++		 "Leave the firmware off after a system resume with no interface up; boot it at the next start (default: off)");
++
+ bool ath12k_ftm_mode;
+ module_param_named(ftm_mode, ath12k_ftm_mode, bool, 0444);
+ MODULE_PARM_DESC(ftm_mode, "Boots up in factory test mode");
+@@ -229,6 +240,10 @@ int ath12k_core_suspend_late(struct ath12k_base *ab)
+ 		return ret;
+ 	}
+ 
++	/* still off since the last resume (defer_fw_boot): nothing to stop */
++	if (READ_ONCE(ab->fw_deferred))
++		return 0;
++
+ 	ath12k_acpi_stop(ab);
+ 
+ 	ath12k_hif_irq_disable(ab);
+@@ -256,6 +271,16 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
+ 	if (ret <= 0)
+ 		return ret;
+ 
++	/* no interface is up: the next start boots the firmware */
++	if (READ_ONCE(ath12k_defer_fw_boot)) {
++		WRITE_ONCE(ab->fw_deferred, true);
++		ath12k_dbg(ab, ATH12K_DBG_BOOT, "firmware boot deferred to the next start\n");
++		return 0;
++	}
++
++	/* the parameter may have been cleared while the firmware was off */
++	WRITE_ONCE(ab->fw_deferred, false);
++
+ 	reinit_completion(&ab->restart_completed);
+ 	WRITE_ONCE(ab->resuming, true);
+ 	ret = ath12k_hif_power_up(ab);
+@@ -266,6 +291,47 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
+ }
+ EXPORT_SYMBOL(ath12k_core_resume_early);
+ 
++/**
++ * ath12k_core_fw_deferred_start() - boot a firmware left off by the resume
++ * @ab: device
++ *
++ * Called by the mac80211 start of the hw, before anything talks to the
++ * firmware. The boot runs in the QMI and restart workers as in a resume;
++ * for a hw that is off they take neither the wiphy lock nor the hw mutex.
++ *
++ * Return: 0 when the firmware runs (or was never left off), else an error.
++ */
++int ath12k_core_fw_deferred_start(struct ath12k_base *ab)
++{
++	long time_left;
++	int ret;
++
++	if (!READ_ONCE(ab->fw_deferred))
++		return 0;
++
++	WRITE_ONCE(ab->fw_deferred, false);
++	reinit_completion(&ab->restart_completed);
++
++	ret = ath12k_hif_power_up(ab);
++	if (ret) {
++		ath12k_warn(ab, "failed to power up the deferred firmware: %d\n", ret);
++		WRITE_ONCE(ab->fw_deferred, true);
++		return ret;
++	}
++
++	time_left = wait_for_completion_timeout(&ab->restart_completed,
++						ATH12K_RESET_TIMEOUT_HZ);
++	if (!time_left) {
++		ath12k_warn(ab, "timeout waiting for the deferred firmware\n");
++		return -ETIMEDOUT;
++	}
++
++	ath12k_dbg(ab, ATH12K_DBG_BOOT, "deferred firmware up\n");
++
++	return 0;
++}
++EXPORT_SYMBOL(ath12k_core_fw_deferred_start);
++
+ int ath12k_core_resume(struct ath12k_base *ab)
+ {
+ 	long time_left;
+@@ -275,6 +341,9 @@ int ath12k_core_resume(struct ath12k_base *ab)
+ 	if (ret <= 0)
+ 		return ret;
+ 
++	if (READ_ONCE(ab->fw_deferred))
++		return 0;
++
+ 	time_left = wait_for_completion_timeout(&ab->restart_completed,
+ 						ATH12K_RESET_TIMEOUT_HZ);
+ 	WRITE_ONCE(ab->resuming, false);
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index 10c157d8890e2..a7146002ae822 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -1066,6 +1066,8 @@ struct ath12k_base {
+ 	int reset_radios;
+ 	bool is_reset;
+ 	bool resuming;
++	/* firmware left off by a resume with no interface up, see defer_fw_boot */
++	bool fw_deferred;
+ 	struct completion reset_complete;
+ 	/* continuous recovery fail count */
+ 	atomic_t fail_cont_count;
+@@ -1283,6 +1285,7 @@ int ath12k_core_check_smbios(struct ath12k_base *ab);
+ void ath12k_core_halt(struct ath12k *ar);
+ void ath12k_core_reset_done(struct ath12k_base *ab);
+ int ath12k_core_resume_early(struct ath12k_base *ab);
++int ath12k_core_fw_deferred_start(struct ath12k_base *ab);
+ int ath12k_core_resume(struct ath12k_base *ab);
+ int ath12k_core_suspend(struct ath12k_base *ab);
+ int ath12k_core_suspend_late(struct ath12k_base *ab);
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index fcef29532ea2b..20be686cb8152 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -10096,6 +10096,13 @@ int ath12k_mac_op_start(struct ieee80211_hw *hw)
+ 
+ 	lockdep_assert_wiphy(hw->wiphy);
+ 
++	/* a resume with no interface up left the firmware off (defer_fw_boot) */
++	for_each_ar(ah, ar, i) {
++		ret = ath12k_core_fw_deferred_start(ar->ab);
++		if (ret)
++			return ret;
++	}
++
+ 	ath12k_drain_tx(ah);
+ 
+ 	guard(mutex)(&ah->hw_mutex);
+diff --git a/drivers/net/wireless/ath/ath12k/pci.c b/drivers/net/wireless/ath/ath12k/pci.c
+index 890c0be9acaba..a412401f8b7f8 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.c
++++ b/drivers/net/wireless/ath/ath12k/pci.c
+@@ -2057,8 +2057,12 @@ static pci_ers_result_t ath12k_pci_error_detected(struct pci_dev *pdev,
+ 	ath12k_warn(ab, "PCI link lost, waiting for the slot reset\n");
+ 
+ 	set_bit(ATH12K_PCI_FLAG_LINK_RESET, &ab_pci->flags);
+-	set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
+-	set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
++
++	/* firmware off (defer_fw_boot): no ring is in use, the next start boots it */
++	if (!READ_ONCE(ab->fw_deferred)) {
++		set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++		set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
++	}
+ 
+ 	return PCI_ERS_RESULT_NEED_RESET;
+ }
+@@ -2099,6 +2103,10 @@ static void ath12k_pci_error_resume(struct pci_dev *pdev)
+ 	    test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))
+ 		return;
+ 
++	/* left off by a resume: ath12k_core_fw_deferred_start() boots it */
++	if (READ_ONCE(ab->fw_deferred))
++		return;
++
+ 	ath12k_info(ab, "PCI link back, restarting the firmware\n");
+ 	queue_work(ab->workqueue_aux, &ab->reset_work);
+ }
+diff --git a/drivers/net/wireless/ath/ath12k/wmi.c b/drivers/net/wireless/ath/ath12k/wmi.c
+index 01b824db03d67..8562e4ac2d05a 100644
+--- a/drivers/net/wireless/ath/ath12k/wmi.c
++++ b/drivers/net/wireless/ath/ath12k/wmi.c
+@@ -418,6 +418,10 @@ int ath12k_wmi_cmd_send(struct ath12k_wmi_pdev *wmi, struct sk_buff *skb,
+ 
+ 	might_sleep();
+ 
++	/* Left off after a resume with Wi-Fi down (ath12k.defer_fw_boot) */
++	if (READ_ONCE(wmi_ab->ab->fw_deferred))
++		return -ESHUTDOWN;
++
+ 	/* Before its ready event the firmware takes the init command only.
+ 	 * That holds again while the driver sets the firmware up after a
+ 	 * firmware crash, when mac80211 does not know of the restart yet.
+-- 
+2.43.0
+

@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 15 Dec 2026 15:55:45 +0200
+Subject: [PATCH 2/6] spi: geni-qcom: do not stop GPI DMA from the panic
+ notifier
+
+The panic notifier added by commit b7b192e58f35 calls
+dmaengine_terminate_async() on both GPI channels when a transfer in
+GPI DMA mode is active. The GPI driver's terminate_all takes
+gpii->ctrl_lock (a mutex) and waits for the channel commands to
+complete, so it sleeps. Panic notifiers run atomically; after a
+watchdog bark the panic comes from the idle task, the wait reports
+scheduling while atomic, and the panic does not get to its reboot: the
+device hangs and the console log is overwritten.
+
+Return early for GPI DMA. The FIFO and SE DMA paths, which only poll
+registers with readl_poll_timeout_atomic(), are unchanged. A GPI
+transfer is left to the reset that follows the panic.
+
+Fixes: b7b192e58f35 ("spi: qcom-geni: Add panic notifier to cancel and reset DMA during panic")
+Based on the approach in Reixo0/nx809j-mainline patch 0323 (no
+Signed-off-by upstream; re-implemented).
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/spi/spi-geni-qcom.c | 12 ++++++++----
+ 1 file changed, 8 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/spi/spi-geni-qcom.c b/drivers/spi/spi-geni-qcom.c
+index 1d80e83608b19..b4b17167acabe 100644
+--- a/drivers/spi/spi-geni-qcom.c
++++ b/drivers/spi/spi-geni-qcom.c
+@@ -1121,11 +1121,15 @@ static int spi_geni_panic_notifier(struct notifier_block *nb,
+ 	if (!pm_runtime_active(mas->dev))
+ 		return NOTIFY_OK;
+ 
+-	if (mas->cur_xfer_mode == GENI_GPI_DMA) {
+-		dmaengine_terminate_async(mas->tx);
+-		dmaengine_terminate_async(mas->rx);
++	/*
++	 * Panic notifiers run atomically, but stopping a GPI channel cannot:
++	 * gpi_terminate_all() takes a mutex and waits for the GPI command
++	 * completions. Called from the idle task (a watchdog bark) it keeps
++	 * reporting "scheduling while atomic" and the panic never reaches its
++	 * reboot. Leave a GPI transfer to the reset that follows the panic.
++	 */
++	if (mas->cur_xfer_mode == GENI_GPI_DMA)
+ 		return NOTIFY_OK;
+-	}
+ 
+ 	if (!(readl_relaxed(se->base + SE_GENI_STATUS) & M_GENI_CMD_ACTIVE))
+ 		return NOTIFY_OK;
+-- 
+2.43.0
+

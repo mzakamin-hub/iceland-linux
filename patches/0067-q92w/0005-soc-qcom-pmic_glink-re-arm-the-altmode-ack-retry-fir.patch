@@ -1,0 +1,121 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 15 Dec 2026 15:58:32 +0200
+Subject: [PATCH 5/6] soc: qcom: pmic_glink: re-arm the altmode ack, retry
+ first requests
+
+pmic_glink_altmode_request() serialises the USBC_CMD_WRITE_REQ requests
+because the ack does not say which request it belongs to, but it never
+re-arms the completion. If a request times out and its ack arrives
+later, that ack completes the wait of the next request, which then
+returns before the firmware has handled it. Re-initialise the
+completion before each send.
+
+Some firmware also holds a request that reaches it right after the
+channel came up until another message arrives, so the ALTMODE_PAN_EN
+sent from the enable worker can time out and altmode notifications stay
+off. Send it up to three times while it times out. On the same
+firmware, ucsi_glink's first request (the UCSI version read in
+ucsi_register()) can time out for the same reason; it fails before
+ucsi_register() sets anything up, so retry it up to three times too,
+and log a registration that still fails instead of dropping the error.
+
+Each attempt keeps its 5 s timeout; both retries run in work items.
+
+Based on the approach in Reixo0/nx809j-mainline patches 0285 and 0286
+(Doctor Logix / perpetua, no Signed-off-by upstream; re-implemented).
+For an upstream submission this splits into the altmode and the
+ucsi_glink patch.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/soc/qcom/pmic_glink_altmode.c | 18 +++++++++++++++++-
+ drivers/usb/typec/ucsi/ucsi_glink.c   | 19 ++++++++++++++++++-
+ 2 files changed, 35 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soc/qcom/pmic_glink_altmode.c b/drivers/soc/qcom/pmic_glink_altmode.c
+index 18c4a2e5ce5c2..0ed4357839a4b 100644
+--- a/drivers/soc/qcom/pmic_glink_altmode.c
++++ b/drivers/soc/qcom/pmic_glink_altmode.c
+@@ -33,6 +33,9 @@
+ #define ALTMODE_PAN_EN		0x10
+ #define ALTMODE_PAN_ACK		0x11
+ 
++/* ALTMODE_PAN_EN requests sent before giving up on notifications */
++#define PMIC_GLINK_ALTMODE_EN_TRIES	3
++
+ struct usbc_write_req {
+ 	struct pmic_glink_hdr   hdr;
+ 	__le32 cmd;
+@@ -171,6 +174,12 @@ static int pmic_glink_altmode_request(struct pmic_glink_altmode *altmode, u32 cm
+ 	req.cmd = cpu_to_le32(cmd);
+ 	req.arg = cpu_to_le32(arg);
+ 
++	/*
++	 * An ack that arrives after its request timed out would otherwise
++	 * complete the wait of the next request.
++	 */
++	reinit_completion(&altmode->pan_ack);
++
+ 	ret = pmic_glink_send(altmode->client, &req, sizeof(req));
+ 	if (ret) {
+ 		dev_err(altmode->dev, "failed to send altmode request: %#x (%d)\n", cmd, ret);
+@@ -645,9 +654,16 @@ static void pmic_glink_altmode_disable_work(void *data)
+ static void pmic_glink_altmode_enable_worker(struct work_struct *work)
+ {
+ 	struct pmic_glink_altmode *altmode = work_to_altmode(work);
++	int attempt = 0;
+ 	int ret;
+ 
+-	ret = pmic_glink_altmode_request(altmode, ALTMODE_PAN_EN, 0);
++	/*
++	 * Some firmware leaves a request that reaches it right after the
++	 * channel came up unanswered until the next message; ask again.
++	 */
++	do {
++		ret = pmic_glink_altmode_request(altmode, ALTMODE_PAN_EN, 0);
++	} while (ret == -ETIMEDOUT && ++attempt < PMIC_GLINK_ALTMODE_EN_TRIES);
+ 	if (ret)
+ 		dev_err(altmode->dev, "failed to request altmode notifications: %d\n", ret);
+ }
+diff --git a/drivers/usb/typec/ucsi/ucsi_glink.c b/drivers/usb/typec/ucsi/ucsi_glink.c
+index 70a789e6bfc95..008e2e3750109 100644
+--- a/drivers/usb/typec/ucsi/ucsi_glink.c
++++ b/drivers/usb/typec/ucsi/ucsi_glink.c
+@@ -17,6 +17,9 @@
+ 
+ #define PMIC_GLINK_MAX_PORTS		3
+ 
++/* version reads before giving up on a fresh channel */
++#define PMIC_GLINK_UCSI_REGISTER_TRIES	3
++
+ #define UCSI_BUF_V1_SIZE		(UCSI_MESSAGE_OUT + (UCSI_MESSAGE_OUT - UCSI_MESSAGE_IN))
+ #define UCSI_BUF_V2_SIZE		(UCSIv2_MESSAGE_OUT + (UCSIv2_MESSAGE_OUT - UCSI_MESSAGE_IN))
+ 
+@@ -340,7 +343,21 @@ static void pmic_glink_ucsi_register(struct work_struct *work)
+ 	}
+ 
+ 	if (!ucsi->ucsi_registered && pd_running) {
+-		ucsi_register(ucsi->ucsi);
++		int attempt = 0;
++		int ret;
++
++		/*
++		 * The version read is the first request on a fresh channel;
++		 * some firmware answers it only once another message arrives.
++		 * A read that timed out failed before anything was set up, so
++		 * it can simply be tried again.
++		 */
++		do {
++			ret = ucsi_register(ucsi->ucsi);
++		} while (ret == -ETIMEDOUT &&
++			 ++attempt < PMIC_GLINK_UCSI_REGISTER_TRIES);
++		if (ret)
++			dev_err(ucsi->dev, "failed to register UCSI: %d\n", ret);
+ 		ucsi->ucsi_registered = true;
+ 	}
+ }
+-- 
+2.43.0
+

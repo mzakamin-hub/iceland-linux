@@ -1,0 +1,235 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Tue, 15 Dec 2026 15:57:46 +0200
+Subject: [PATCH 4/6] wifi: ath12k: recover from a PCIe link loss through the
+ PCI error handlers
+
+When the PCIe link to the WCN7850-family chip goes down, pcie-qcom
+reports it with pci_host_handle_link_down(), and the PCI core runs the
+error recovery: with CONFIG_PCIEAER it resets the Root Port, which with
+pwrctrl power-cycles the chip. ath12k has no pci_error_handlers, so the
+core answers "can't recover (no error_detected callback)", leaves the
+function disconnected, and Wi-Fi stays dead until a reboot.
+
+Add the three callbacks:
+ - error_detected: for a frozen channel (link down) mark the device
+   (ATH12K_PCI_FLAG_LINK_RESET) and flag the crash (CRASH_FLUSH,
+   RECOVERY) so the data path and WMI stop using the rings of the dead
+   chip, and ask for the reset. A normal channel needs no reset, a
+   permanent failure disconnects.
+ - slot_reset: the chip came back from a power cycle with an empty
+   config space; write back the state saved at the end of probe
+   (pci_store_saved_state(), kept until remove).
+ - resume: queue the existing crash recovery work (reset_work), which
+   powers the firmware down and boots it again from scratch, as after an
+   RDDM crash. Only after a link reset: a non-fatal error that took the
+   CAN_RECOVER path does not restart the firmware.
+
+Interaction with the RDDM dump wait of commit 621efa774e94 ("wifi:
+ath12k: wait for the RDDM dump before a recovery power down"): the
+recovery power down after a link reset skips that wait, as the chip was
+power-cycled and no dump can be in flight; the flag is cleared at the
+next power up. The cold_restart path is unchanged.
+
+Not exercised on hardware yet: there is no safe way here to force a link
+down on the tablet.
+
+Based on the approach in Reixo0/nx809j-mainline patch 0318 (no
+Signed-off-by upstream; re-implemented).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/net/wireless/ath/ath12k/pci.c | 110 ++++++++++++++++++++++++++
+ drivers/net/wireless/ath/ath12k/pci.h |   5 ++
+ 2 files changed, 115 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/pci.c b/drivers/net/wireless/ath/ath12k/pci.c
+index 01c64e9e05eed..890c0be9acaba 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.c
++++ b/drivers/net/wireless/ath/ath12k/pci.c
+@@ -1560,6 +1560,9 @@ int ath12k_pci_power_up(struct ath12k_base *ab)
+ 	if (test_and_clear_bit(ATH12K_PCI_FLAG_DMA_STOPPED, &ab_pci->flags))
+ 		pci_set_master(ab_pci->pdev);
+ 
++	/* a recovery after a link loss is booting the firmware afresh */
++	clear_bit(ATH12K_PCI_FLAG_LINK_RESET, &ab_pci->flags);
++
+ 	if (READ_ONCE(ath12k_pcie_ltr_off))
+ 		ath12k_pci_ltr_apply(ab_pci->pdev, true);
+ 
+@@ -1597,6 +1600,13 @@ static void ath12k_pci_rddm_wait(struct ath12k_pci *ab_pci)
+ 	struct mhi_controller *mhi_ctrl = ab_pci->mhi_ctrl;
+ 	u32 timeout_ms;
+ 
++	/*
++	 * After a link loss the slot reset has power-cycled the chip: there is
++	 * no dump in flight, and the old RDDM buffers were never handed to it.
++	 */
++	if (test_bit(ATH12K_PCI_FLAG_LINK_RESET, &ab_pci->flags))
++		return;
++
+ 	if (!mhi_ctrl || !mhi_ctrl->rddm_image ||
+ 	    !test_bit(ATH12K_FLAG_CRASH_FLUSH, &ab_pci->ab->dev_flags) ||
+ 	    mhi_get_exec_env(mhi_ctrl) != MHI_EE_RDDM)
+@@ -1815,6 +1825,16 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
+ 		goto err_free_irq;
+ 	}
+ 
++	/*
++	 * Keep a copy of the configured config space for the error recovery:
++	 * a slot reset after a link loss power-cycles the chip, which comes
++	 * back with its BARs and command register cleared.
++	 */
++	pci_save_state(pdev);
++	ab_pci->saved_state = pci_store_saved_state(pdev);
++	if (!ab_pci->saved_state)
++		ath12k_warn(ab, "no saved PCI state, link loss recovery disabled\n");
++
+ 	/* Invoke arch_init here so that arch-specific init operations
+ 	 * can utilize already initialized ab fields, such as HAL SRNGs.
+ 	 */
+@@ -1835,6 +1855,8 @@ static int ath12k_pci_probe(struct pci_dev *pdev,
+ 	ab_pci->device_family_ops->arch_deinit(ab);
+ 
+ err_free_irq:
++	kfree(ab_pci->saved_state);
++	ab_pci->saved_state = NULL;
+ 	/* __free_irq() expects the caller to have cleared the affinity hint */
+ 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
+ 	ath12k_pci_free_irq(ab);
+@@ -1891,6 +1913,8 @@ static void ath12k_pci_remove(struct pci_dev *pdev)
+ 	ath12k_pci_free_irq(ab);
+ 	ath12k_pci_msi_free(ab_pci);
+ 	ath12k_pci_free_region(ab_pci);
++	kfree(ab_pci->saved_state);
++	ab_pci->saved_state = NULL;
+ 
+ 	ath12k_hal_srng_deinit(ab);
+ 	ath12k_ce_free_pipes(ab);
+@@ -2000,6 +2024,91 @@ static const struct dev_pm_ops __maybe_unused ath12k_pci_pm_ops = {
+ 				     ath12k_pci_pm_resume_early)
+ };
+ 
++/*
++ * PCI error recovery. When the link goes down the host controller driver
++ * (pcie-qcom: pci_host_handle_link_down()) recovers the Root Port, and with
++ * pwrctrl the bus reset power-cycles the chip. Without these callbacks the
++ * PCI core gives the function up and Wi-Fi stays dead until a reboot.
++ *
++ * error_detected: only a frozen channel (link down) needs the reset; the
++ * driver marks the crash so the data path and WMI leave the rings alone.
++ * slot_reset: write back the config space saved at probe.
++ * resume: boot the firmware from scratch through the crash recovery work.
++ */
++static pci_ers_result_t ath12k_pci_error_detected(struct pci_dev *pdev,
++						  pci_channel_state_t state)
++{
++	struct ath12k_base *ab = pci_get_drvdata(pdev);
++	struct ath12k_pci *ab_pci;
++
++	if (!ab)
++		return PCI_ERS_RESULT_DISCONNECT;
++
++	ab_pci = ath12k_pci_priv(ab);
++
++	if (state == pci_channel_io_normal)
++		return PCI_ERS_RESULT_CAN_RECOVER;
++
++	if (state == pci_channel_io_perm_failure) {
++		ath12k_err(ab, "PCI channel failed permanently\n");
++		return PCI_ERS_RESULT_DISCONNECT;
++	}
++
++	ath12k_warn(ab, "PCI link lost, waiting for the slot reset\n");
++
++	set_bit(ATH12K_PCI_FLAG_LINK_RESET, &ab_pci->flags);
++	set_bit(ATH12K_FLAG_CRASH_FLUSH, &ab->dev_flags);
++	set_bit(ATH12K_FLAG_RECOVERY, &ab->dev_flags);
++
++	return PCI_ERS_RESULT_NEED_RESET;
++}
++
++static pci_ers_result_t ath12k_pci_slot_reset(struct pci_dev *pdev)
++{
++	struct ath12k_base *ab = pci_get_drvdata(pdev);
++	struct ath12k_pci *ab_pci;
++
++	if (!ab)
++		return PCI_ERS_RESULT_DISCONNECT;
++
++	ab_pci = ath12k_pci_priv(ab);
++
++	if (!ab_pci->saved_state || !pci_device_is_present(pdev))
++		return PCI_ERS_RESULT_DISCONNECT;
++
++	/* power-cycled: BARs, command register and MSI are gone */
++	if (pci_load_saved_state(pdev, ab_pci->saved_state))
++		return PCI_ERS_RESULT_DISCONNECT;
++	pci_restore_state(pdev);
++
++	return PCI_ERS_RESULT_RECOVERED;
++}
++
++static void ath12k_pci_error_resume(struct pci_dev *pdev)
++{
++	struct ath12k_base *ab = pci_get_drvdata(pdev);
++	struct ath12k_pci *ab_pci;
++
++	if (!ab)
++		return;
++
++	ab_pci = ath12k_pci_priv(ab);
++
++	/* a non-fatal error that needed no reset: the firmware is fine */
++	if (!test_bit(ATH12K_PCI_FLAG_LINK_RESET, &ab_pci->flags) ||
++	    test_bit(ATH12K_FLAG_UNREGISTERING, &ab->dev_flags))
++		return;
++
++	ath12k_info(ab, "PCI link back, restarting the firmware\n");
++	queue_work(ab->workqueue_aux, &ab->reset_work);
++}
++
++static const struct pci_error_handlers ath12k_pci_err_handler = {
++	.error_detected = ath12k_pci_error_detected,
++	.slot_reset = ath12k_pci_slot_reset,
++	.resume = ath12k_pci_error_resume,
++};
++
+ int ath12k_pci_register_driver(const enum ath12k_device_family device_id,
+ 			       struct ath12k_pci_driver *driver)
+ {
+@@ -2026,6 +2135,7 @@ int ath12k_pci_register_driver(const enum ath12k_device_family device_id,
+ 	pci_driver->remove = ath12k_pci_remove;
+ 	pci_driver->shutdown = ath12k_pci_shutdown;
+ 	pci_driver->driver.pm = &ath12k_pci_pm_ops;
++	pci_driver->err_handler = &ath12k_pci_err_handler;
+ 
+ 	return pci_register_driver(pci_driver);
+ }
+diff --git a/drivers/net/wireless/ath/ath12k/pci.h b/drivers/net/wireless/ath/ath12k/pci.h
+index 7a393b8925f78..9dff769b09e66 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.h
++++ b/drivers/net/wireless/ath/ath12k/pci.h
+@@ -95,6 +95,8 @@ enum ath12k_pci_flags {
+ 	ATH12K_PCI_FLAG_MULTI_MSI_VECTORS,
+ 	ATH12K_PCI_FLAG_COLD_RESTART,
+ 	ATH12K_PCI_FLAG_DMA_STOPPED,
++	/* the link went down and the slot is being reset: the chip loses power */
++	ATH12K_PCI_FLAG_LINK_RESET,
+ };
+ 
+ struct ath12k_pci_ops {
+@@ -139,6 +141,9 @@ struct ath12k_pci {
+ 	const struct ath12k_pci_reg_base *reg_base;
+ 
+ 	u32 window_reg_addr;
++
++	/* config space at probe, written back after a slot reset */
++	struct pci_saved_state *saved_state;
+ };
+ 
+ struct ath12k_pci_driver {
+-- 
+2.43.0
+
