@@ -1,0 +1,123 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheMojoMan <themojoman@gmx.net>
+Date: Sun, 29 Nov 2026 12:55:53 +0100
+Subject: [PATCH 7/8] drm/msm/dsi: fail the command transfer when the
+ controller is not up
+
+msm_dsi_host_xfer_prepare() ignored both the runtime-PM resume result and the
+link-clock enable result, then wrote DSI_CTRL and triggered a command DMA
+anyway.  On erhai a single occurrence of that path (seen after a blank with
+the internal panel off) made every command DMA time out with no DSI error
+interrupt at all: the panel driver aborted its init sequence and the whole
+display stayed dead (DPU CTL reset/vblank timeouts) until the next reboot.
+
+Propagate both failures so the transfer is not attempted, and dump the
+controller registers plus the clock rates and runtime-PM state when a command
+DMA still times out; that distinguishes an unclocked controller from a
+stalled one.
+
+Signed-off-by: TheMojoMan <themojoman@gmx.net>
+
+[mzak: from TheMojoMan/oneplus-erhai-linux eb2d1c5ac39f ("drm/msm/dsi: fail
+ the command transfer when the controller is not up"), author's
+ Signed-off-by kept. Adapted: the timeout dump sits in our dsi_cmd_dma_tx()
+ (which has the DMA statistics after the wait); a failed
+ pm_runtime_get_sync() now also drops the usage count it raised
+ (pm_runtime_put_noidle()). The only caller, msm_dsi_manager_cmd_xfer(),
+ already propagates a failing prepare and restores the other link.]
+[mzak: neutral log prefixes, pm_runtime_put_noidle on a failed resume]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/dsi/dsi_host.c | 58 +++++++++++++++++++++++++++---
+ 1 file changed, 54 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index 59b2627447199..be2385a68c467 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -1544,10 +1544,34 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
+ 		ret = wait_for_completion_timeout(&msm_host->dma_comp,
+ 					msecs_to_jiffies(200));
+ 		DBG("ret=%d", ret);
+-		if (ret == 0)
++		if (ret == 0) {
++			/*
++			 * No completion means the command engine never
++			 * ran (the same signature as the dead display after an
++			 * unblank: no DSI error IRQ either).  Dump enough state
++			 * to tell an unclocked controller (clocks/PLL/power
++			 * domain) from a stalled one.
++			 */
++			dev_err(&msm_host->pdev->dev,
++				"dsi%d: cmd dma timeout: ctrl=%08x status0=%08x trig=%08x len=%08x intr=%08x byte=%lu pixel=%lu esc=%lu pm=%s/%s\n",
++				msm_host->id,
++				dsi_read(msm_host, REG_DSI_CTRL),
++				dsi_read(msm_host, REG_DSI_STATUS0),
++				dsi_read(msm_host, REG_DSI_TRIG_DMA),
++				dsi_read(msm_host, REG_DSI_DMA_LEN),
++				dsi_read(msm_host, REG_DSI_INTR_CTRL),
++				clk_get_rate(msm_host->byte_clk),
++				clk_get_rate(msm_host->pixel_clk),
++				clk_get_rate(msm_host->esc_clk),
++				pm_runtime_active(&msm_host->pdev->dev) ?
++					"active" : "susp",
++				msm_host->pdev->dev.parent &&
++				pm_runtime_active(msm_host->pdev->dev.parent) ?
++					"parent-active" : "parent-susp");
+ 			ret = -ETIMEDOUT;
+-		else
++		} else {
+ 			ret = len;
++		}
+ 
+ 		us = ktime_us_delta(ktime_get(), t0);
+ 		for (i = 0; i < ARRAY_SIZE(dsi_dma_hist_us); i++)
+@@ -2346,6 +2370,7 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+ 	const struct msm_dsi_cfg_handler *cfg_hnd = msm_host->cfg_hnd;
++	int ret;
+ 
+ 	/* TODO: make sure dsi_cmd_mdp is idle.
+ 	 * Since DSI6G v1.2.0, we can set DSI_TRIG_CTRL.BLOCK_DMA_WITHIN_FRAME
+@@ -2356,10 +2381,35 @@ int msm_dsi_host_xfer_prepare(struct mipi_dsi_host *host,
+ 	/*
+ 	 * mdss interrupt is generated in mdp core clock domain
+ 	 * mdp clock need to be enabled to receive dsi interrupt
++	 *
++	 * The results used to be ignored.  When either the runtime
++	 * resume or the link clock enable failed, the command was still
++	 * written into a DSI controller that was not running: every command
++	 * DMA timed out (no interrupt at all), the panel driver aborted its
++	 * init and the display stayed dead until the next reboot.
+ 	 */
+-	pm_runtime_get_sync(&msm_host->pdev->dev);
++	ret = pm_runtime_get_sync(&msm_host->pdev->dev);
++	if (ret < 0) {
++		dev_err(&msm_host->pdev->dev,
++			"dsi: resume failed (%d), parent %s\n", ret,
++			msm_host->pdev->dev.parent &&
++			pm_runtime_active(msm_host->pdev->dev.parent) ?
++			"active" : "suspended");
++		/* pm_runtime_get_sync() raised the usage count even though it failed */
++		pm_runtime_put_noidle(&msm_host->pdev->dev);
++		return ret;
++	}
+ 	cfg_hnd->ops->link_clk_set_rate(msm_host);
+-	cfg_hnd->ops->link_clk_enable(msm_host);
++	ret = cfg_hnd->ops->link_clk_enable(msm_host);
++	if (ret) {
++		dev_err(&msm_host->pdev->dev,
++			"dsi: link clk enable failed (%d), byte=%lu pixel=%lu esc=%lu\n",
++			ret, clk_get_rate(msm_host->byte_clk),
++			clk_get_rate(msm_host->pixel_clk),
++			clk_get_rate(msm_host->esc_clk));
++		pm_runtime_put(&msm_host->pdev->dev);
++		return ret;
++	}
+ 
+ 	/* TODO: vote for bus bandwidth */
+ 
+-- 
+2.43.0
+
