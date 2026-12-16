@@ -191,6 +191,8 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # from the replay of q92n's 1008 patches (same file names, numbers kept with gaps): 962 kept, 46 merged upstream or
 # replaced by the upstream version by v7.4-rc7 (docs/Q92X2-QUEUE.md). The tree hashes after 0001-0057 on
 # v7.4-rc4 are in the history of this file (branch iceland-7.4-rc4).
+# q92o (13 Dec 2026) = q92n + 0058-q92o: sound card system sleep PM, nt36536 deep sleep, ath12k scan / MHI / TX status rings, DPU CTM -> PCC, DP audio stop, aux-bridge runtime PM, PD 9 V as stock, ramoops, UFS, memlat limits.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01030-gc0c6edddcfbf; replayed on v7.4-rc7.
 
 # Tree hash expected after each series on v7.4-rc7 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=b26ec8637d6fe28d4d249544c9e3b09e203c2e86
@@ -250,3 +252,4 @@ TREE_AFTER_0054_q92k=bf9de09d8ac81702aca6f4f699c6ab09966979d1
 TREE_AFTER_0055_q92l=af4cc51f2eecf360491ffcc6798a1afd7487cd59
 TREE_AFTER_0056_q92m=443b0f27e70dcdeedacc09f3ae7f6340e49671ba
 TREE_AFTER_0057_q92n=d9298af2f4b965bc0587631bebab985fa929bf2e
+TREE_AFTER_0058_q92o=4d4661195c30b8f3532d2a55dedf8934f84bcc7c

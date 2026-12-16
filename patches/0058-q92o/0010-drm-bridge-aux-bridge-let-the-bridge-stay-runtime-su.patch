@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: taygoth <taygoth@gmail.com>
+Date: Wed, 2 Dec 2026 04:14:03 +0500
+Subject: [PATCH 10/13] drm/bridge: aux-bridge: let the bridge stay runtime
+ suspended
+
+drm_aux_bridge_register() gives the auxiliary device the OF node of its
+parent, so the auxiliary bus attaches it to the parent's power domain and
+powers that on. With runtime PM never enabled the bridge never counts as
+suspended, and genpd keeps the domain on for good.
+
+On Kaanapali the QMP USB3/DP combo PHY registers such a bridge, and its
+GCC_USB3_PHY_GDSC stays on even when the PHY itself is runtime suspended.
+
+The bridge only passes the chain on and touches no hardware: enable
+runtime PM and leave it suspended, so the domain follows the PHY.
+
+Signed-off-by: taygoth <taygoth@gmail.com>
+[iceland: taken from denialwm/linux-perpetua 554794285b; applied as filed. Separate, easy-to-drop block: revert this one commit]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/bridge/aux-bridge.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/gpu/drm/bridge/aux-bridge.c b/drivers/gpu/drm/bridge/aux-bridge.c
+index 90f76bb529cc2..a5212e88f7c81 100644
+--- a/drivers/gpu/drm/bridge/aux-bridge.c
++++ b/drivers/gpu/drm/bridge/aux-bridge.c
+@@ -8,6 +8,7 @@
+ #include <linux/export.h>
+ #include <linux/module.h>
+ #include <linux/of.h>
++#include <linux/pm_runtime.h>
+ 
+ #include <drm/drm_atomic_helper.h>
+ #include <drm/drm_bridge.h>
+@@ -116,6 +117,17 @@ static int drm_aux_bridge_probe(struct auxiliary_device *auxdev,
+ 				const struct auxiliary_device_id *id)
+ {
+ 	struct drm_aux_bridge_data *data;
++	int ret;
++
++	/*
++	 * The bridge shares the OF node of its parent, so the auxiliary bus
++	 * attaches it to the parent's power domain. The bridge itself drives
++	 * no hardware: let it stay runtime suspended so it does not keep that
++	 * domain on forever.
++	 */
++	ret = devm_pm_runtime_enable(&auxdev->dev);
++	if (ret)
++		return ret;
+ 
+ 	data = devm_drm_bridge_alloc(&auxdev->dev, struct drm_aux_bridge_data,
+ 				     bridge, &drm_aux_bridge_funcs);
+-- 
+2.43.0
+

@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 04:26:55 +0200
+Subject: [PATCH 12/13] arm64: dts: qcom: kaanapali-oneplus-iceland, scsi: ufs:
+ qcom: UFS idles at G2 as stock, scale_polling_ms
+
+The UFS clock scaling had three steps, 75 / 100 / 403 MHz (HS-G1 / G2 /
+G5), polled every 60 ms. Stock has no 75 MHz step: its lowest is 100 MHz
+(HS-G2). With the extra step the host idled at G1 and every burst of
+I/O ramped up from there, which short and queue-depth-1 transfers
+mostly measure.
+
+- drop the 75 MHz operating point of the UFS table for this board, so
+  the lowest step is 100 MHz as on stock;
+- add the module parameter ufs_qcom.scale_polling_ms (default 60, as
+  before) for the devfreq polling interval, so shorter intervals can be
+  compared from the kernel command line without a rebuild.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ .../boot/dts/qcom/kaanapali-oneplus-iceland.dts      |  9 +++++++++
+ drivers/ufs/host/ufs-qcom.c                          | 12 +++++++++++-
+ 2 files changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index 2181be30b3c40..197762beae9a4 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -2523,6 +2523,15 @@ &ufs_mem_phy {
+ 	status = "okay";
+ };
+ 
++/*
++ * Stock has no 75 MHz (HS-G1) UFS clock step: its lowest is 100 MHz (HS-G2).
++ * With the 75 MHz step the tablet idled at G1 and every burst ramped up from
++ * there, so the lowest step here is 100 MHz, as on stock.
++ */
++&ufs_opp_table {
++	/delete-node/ opp-75000000;
++};
++
+ &usb {
+ 	/*
+ 	 * The USB controller does not wake the tablet: in host mode a USB 2
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 2a18d7713ce79..755bc9944ecd0 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -49,6 +49,16 @@ module_param(kaanapali_suspend_poweroff, bool, 0444);
+ MODULE_PARM_DESC(kaanapali_suspend_poweroff,
+ 		 "iceland: Kaanapali UFS link off + device power-down in system suspend (spm_lvl 5) (0=off (default), 1=on)");
+ 
++/*
++ * iceland switch: the devfreq polling interval of UFS clock scaling, in ms
++ * (the value at probe; /sys/class/devfreq/<ufs>/polling_interval changes it
++ * at run time). The mainline default is 60. 0 keeps the default.
++ */
++static unsigned int scale_polling_ms = 60;
++module_param(scale_polling_ms, uint, 0444);
++MODULE_PARM_DESC(scale_polling_ms,
++		 "iceland: UFS clock scaling (devfreq) polling interval in ms (default 60, 0 = default)");
++
+ #define UFS_ICE_SYNC_RST_SEL	BIT(3)
+ #define UFS_ICE_SYNC_RST_SW	BIT(4)
+ 
+@@ -2377,7 +2387,7 @@ static void ufs_qcom_config_scaling_param(struct ufs_hba *hba,
+ 					struct devfreq_dev_profile *p,
+ 					struct devfreq_simple_ondemand_data *d)
+ {
+-	p->polling_ms = 60;
++	p->polling_ms = scale_polling_ms ? scale_polling_ms : 60;
+ 	p->timer = DEVFREQ_TIMER_DELAYED;
+ 	d->upthreshold = 70;
+ 	d->downdifferential = 65;
+-- 
+2.43.0
+

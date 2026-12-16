@@ -1,0 +1,35 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <mzak.amin@gmail.com>
+Date: Sun, 13 Dec 2026 04:18:52 +0200
+Subject: [PATCH 02/13] Input: nt36536: actually send the deep-sleep command on
+ suspend
+
+nvt_ts_suspend() fills in the host command for "deep sleep mode"
+(EVENT_MAP_HOST_CMD, 0x11) but never writes it to the controller, so the
+touch controller keeps scanning with the screen off. Select the event
+buffer page and write the two bytes.
+
+Resume is unchanged: it resets the controller and downloads the firmware
+again, which also brings it out of deep sleep.
+
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 6887ec22ea0e9..7619e66f00b59 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -2056,6 +2056,8 @@ static int32_t nvt_ts_suspend(struct device *dev)
+ 	/*---write command to enter "deep sleep mode"---*/
+ 	buf[0] = EVENT_MAP_HOST_CMD;
+ 	buf[1] = 0x11;
++	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
++	CTP_SPI_WRITE(ts->client, buf, 2);
+ 	mutex_unlock(&ts->lock);
+ 
+ 	/* release all touches */
+-- 
+2.43.0
+

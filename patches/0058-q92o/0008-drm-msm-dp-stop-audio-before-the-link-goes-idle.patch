@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhongyuan Zhang <zhongyuan026@gmail.com>
+Date: Tue, 8 Dec 2026 22:04:19 +0100
+Subject: [PATCH 08/13] drm/msm/dp: stop audio before the link goes idle
+
+When the display is disabled, msm_dp_display_disable_helper() idles the
+main link (push_vcpf) and only then, from .atomic_post_disable(), tells
+the audio side that the sink is gone and waits for the stream to stop.
+On the Qualcomm DSPs that feed DisplayPort audio, the DSP's DisplayPort
+port stalls as soon as the link is idle: stopping it then fails
+("failed to stop APM port") and the DSP refuses the next start, so the
+monitor stays silent after the display comes back (DPMS off/on, a mode
+change) until the sound server restarts.
+
+Signal the unplug and wait for the stream to stop before idling the
+link, while the link still carries audio. The later call from
+.atomic_post_disable() finds audio already disabled and does nothing.
+
+Tested on the Xiaomi 13 Ultra (SM8550, DisplayPort over USB-C) with
+next-20261207 and out-of-tree board support, together with "ASoC:
+hdmi-codec: restart a running stream when the sink is plugged again",
+with a tone playing on the monitor through PipeWire: DPMS off and on
+now resumes playback on the monitor with no DSP errors; without this
+change the DSP refuses to start the port again.
+
+Assisted-by: Claude:claude-opus-5-5
+Signed-off-by: Zhongyuan Zhang <zhongyuan026@gmail.com>
+Link: https://lore.kernel.org/r/20261208-upstream-dp-audio-order-v1-1-95a3565d0e47@gmail.com
+[iceland: v1, not reviewed upstream; applied as filed]
+Signed-off-by: mzak <mzak.amin@gmail.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 3b06ede8b9d84..3bceb210aac53 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -2031,6 +2031,10 @@ void msm_dp_display_disable_helper(struct msm_dp *msm_dp_display,
+ 	if (!(msm_dp_display->active_stream_mask & BIT(msm_dp_panel->stream_id)))
+ 		return;
+ 
++	/* let an open audio stream stop while the link still carries audio */
++	if (!msm_dp_display->mst_active)
++		msm_dp_display_audio_notify_disable(dp);
++
+ 	msm_dp_ctrl_push_vcpf(dp->ctrl, msm_dp_panel);
+ 	msm_dp_ctrl_mst_timeslot_setup(dp->ctrl, slots);
+ 	msm_dp_ctrl_mst_send_act(dp->ctrl, msm_dp_panel);
+-- 
+2.43.0
+
