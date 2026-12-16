@@ -1,7 +1,7 @@
 # iceland-linux
 
 The Linux kernel for the OnePlus Pad 4 (`iceland`, Qualcomm SM8850P "kaanapali"). The kernel is kept as a patch
-queue on an upstream tag, Linux `v7.4-rc4`, so every commit keeps its original author. postmarketOS kernel packages
+queue on an upstream tag, Linux `v7.4-rc7`, so every commit keeps its original author. postmarketOS kernel packages
 and other tablet ports work the same way.
 
 This repository is one part of the project. The hub,
@@ -12,32 +12,40 @@ kernel uses.
 
 ## Current kernel
 
-- **Branch:** [`iceland-7.4-rc4`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc4), tag `q92n`.
+- **Branch:** [`iceland-7.4-rc7`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc7), tag `q92x2`.
   Build from this branch or the tag.
-- **Queue:** q92n, kernel release `7.4.0-rc4-iceland-01008-g8132efa41eb1`, on Linux `v7.4-rc4`. Its Arch Linux ARM
-  package is `linux-iceland-q92n` (`packaging/arch/linux-iceland`). The queues with a tag: `q91c` to `q91k`, `q91n`,
-  `q92d`, `q92n`.
-- **New since q92d** (series `0049-q92e` to `0057-q92n`, see [docs/Q92N-QUEUE.md](docs/Q92N-QUEUE.md)):
-  - Charging: our USB-PD 9 V request is reverted. dappermint's charge pump buses are enabled in the default device
-    tree, and the iceland-supervooc driver loads with `qcom_battmgr` and runs automatic sessions with a SuperVOOC
-    brick (`iceland_supervooc.enable=0` turns it off). Sessions have a host watchdog, stock's battery temperature
-    current caps, a case temperature step-down and a start window of 16 to 44 C.
-  - Display: two monitors through a USB-C MST dock, each with its own content: DisplayPort MST (Dmitry
-    Baryshkov's IRQ_HPD series and the msm DP MST series by Abhinav Kumar and Yongxing Mou, with the Kaanapali DPU
-    per-stream encoders), on by default; `msm.dp_mst=0` turns MST off. DP, DSI and DPU fixes
-    from msm-next and the lists, colour encoding / range plane properties, command-mode vblank accounting across
-    short flip gaps.
-  - GPU: the A840 GMU survives a failed first calibration, BCL / CLX / IFF / PCLX limits on A840, GPU devfreq
-    tuning, msm-next fixes (partial mmaps, snapshot, set_sysprof, hangcheck accounting, preempt_record_size).
-  - Sleep and power: interconnect BCM voter, regulator, RCU, workqueue, PM runtime, cpuidle, pmdomain, SCMI and
-    thermal fixes; stock BCM / ISLAND1 sleep votes; UFS, GENI UART and dwc3 runtime PM in system suspend.
-  - Stylus: John Stockdale's nt36536 pen series (pen scanning, the OPP pen handshake brokered with userspace,
-    pressure and buttons), and the pen reported in the finger's frame.
-  - Platform: glink, remoteproc, efivars, SoundWire, Type-C DP pin parsing, UCSI and audioreach fixes.
-  - Switches: debug or superseded module parameters were removed. `msm.a8xx_eco_msmnext`,
-    `msm.a8xx_preempt_init_reset`, `msm.a8xx_irq_fence_wait`, `msm.dpu_idle_rr_qos_release`, the dual-DSI single
-    flush, `fastrpc.lifetime_fixes`, the bcm-voter ALC clear, the pcie_sm override and the SoundWire resume restart
-    are on by default.
+- **Queue:** q92x2, kernel release `7.4.0-rc7-iceland-01074-g93305fe31ae8`, on Linux `v7.4-rc7`. Its Arch Linux ARM
+  package is `linux-iceland-q92x2` (`packaging/arch/linux-iceland`). The queues with a tag: `q91c` to `q91k`, `q91n`,
+  `q92d`, `q92n`, `q92x2`.
+- **Package signing key:** the project's packages from q92x2 on are signed with a new key,
+  `48B808A99063D842955361C791473B971D63357D` (ed25519). Its public key is
+  [keys/iceland-pkg-2026-12-15.pub.asc](keys/iceland-pkg-2026-12-15.pub.asc). Packages up to q92n were signed with
+  the earlier project key (`iceland-project-key.asc` in their releases).
+- **New since q92n** (the rebase and series `0058-q92o` to `0068-q92x2`, see
+  [docs/Q92X2-QUEUE.md](docs/Q92X2-QUEUE.md)):
+  - Base: the queue moved from `v7.4-rc4` to `v7.4-rc7`. 60 patches were merged upstream or replaced by their
+    upstream version.
+  - Sound: the sound card comes back after an ADSP restart. The SoundWire controller and the LPASS LPI pins get
+    their state back, the card waits until q6prm is up, and the WCD headset jack is recreated. The sc8280xp machine
+    driver has system sleep PM, and SoundWire runtime PM is fixed.
+  - Wi-Fi: ath12k firmware recovery fixes (no WMI before the firmware is ready, CE ring and reset handling, the
+    country set again), a wait for the RDDM dump before a recovery, PCIe link-loss recovery and an optional cold
+    restart (`ath12k.cold_restart`, off by default).
+  - Bluetooth: links are kept across s2idle, and hci_qca fixes for the crash and recovery loop and the baud rate
+    change.
+  - FastRPC: lifetime and probe fixes from the lists, DMA handles mapped by reverse RPC, extended context banks and
+    per-user map totals in debugfs.
+  - GPU and display: the GPU SMMU votes interconnect bandwidth, GPU preemption teardown fixes, a PDC left asleep is
+    woken up, a module parameter for the initial hangcheck period, the DPU colour matrix (CTM) fixes, DP audio
+    stopped before the link goes idle, the DP AUX reset on a timeout and a 36 Hz panel mode.
+  - Sleep and power: dwc3, PCIe and pmdomain s2idle fixes, regulator suspend states in s2idle, a DDR floor with
+    each bwmon vote, qcom_battmgr fixes (negative temperatures, callback acks, input unsuspend on plug), PD 9 V
+    next to SuperVOOC as stock does, UCSI restart and recovery fixes, pmic_glink altmode ack retries, and the
+    upstream reverts of the ICE runtime PM.
+  - Stylus and touch: the nt36536 deep-sleep command is sent, and the firmware is told when a charger is in.
+- **In q92n (since q92d)** (series `0049-q92e` to `0057-q92n`, see [docs/Q92N-QUEUE.md](docs/Q92N-QUEUE.md)):
+  SuperVOOC driver integration with automatic sessions and stock's temperature limits, DisplayPort MST for USB-C
+  docks, the nt36536 pen series, and display, GPU, sleep and platform fixes.
 - **In q92d (since q91n):**
   - Base: the queue moved from `v7.4-rc1` to `v7.4-rc4`. 79 patches were merged upstream, replaced by their
     upstream version, or cancelled out by their revert. See [docs/Q92D-QUEUE.md](docs/Q92D-QUEUE.md).
@@ -62,32 +70,16 @@ kernel uses.
 - **Optional device tree:** `headset` (the USB-C analog headset path of the codec), in the package under
   `dtb/qcom/variants/` and not installed by default. Its source is `optional/headset/`. dappermint's charge pump bus
   patch, an optional device tree in q92d, is in the default device tree since q92e.
-- **Older branches:** `iceland-7.4-rc1` holds the queues q91c to q91n (with their Fedora RPM packaging), and
+- **Older branches:** `iceland-7.4-rc4` holds the queues q92d to q92n, `iceland-7.4-rc1` holds the queues q91c to q91n (with their Fedora RPM packaging), and
   `iceland-7.3-rc7-next` and older hold the 7.3 queues. `main` holds the queue of the first install image.
 
 ## Download
 
-The newest release is q92n. The
-[`q92n` release](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92n) has:
-
-- `linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst`, the Arch Linux ARM package for the
-  tablet, and its detached signature `.sig`;
-- `iceland-project-key.asc`, the public key that made the signature;
-- `kaanapali-oneplus-iceland-headset.dtb`, the optional device tree (also in the package);
-- `iceland-linux-q92n.tar.gz`, this repository at tag `q92n` (the queue, scripts, config and PKGBUILD of q92n);
-- `SHA256SUMS`.
-
-Check the files, then install the package with pacman:
-
-```bash
-sha256sum -c SHA256SUMS
-gpg --import iceland-project-key.asc
-gpg --verify linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst.sig
-sudo pacman -U linux-iceland-q92n-7.4.0rc4.01008.g8132efa41eb1-1-aarch64.pkg.tar.zst
-```
-
-With `iceland-coexist` from the hub installed, the kernel gets its own boot entry and the default stays as it was.
-See [packaging/arch/README.md](packaging/arch/README.md) and the hub's
+The newest release is [q92n](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92n) (branch
+`iceland-7.4-rc4`); it has the signed Arch Linux ARM package, the public key that signed it, the optional device
+tree and `SHA256SUMS`. q92x2 is tagged but has no release yet: build it from tag `q92x2` (see Build below and
+[packaging/arch/README.md](packaging/arch/README.md)). With `iceland-coexist` from the hub installed, a kernel package
+gets its own boot entry and the default stays as it was. See the hub's
 [daily use](https://github.com/mzakamin-hub/iceland-mainline#3-daily-use-and-updates) section.
 
 Earlier releases: [q92d](https://github.com/mzakamin-hub/iceland-linux/releases/tag/q92d) (Arch Linux ARM),
@@ -97,21 +89,22 @@ Earlier releases: [q92d](https://github.com/mzakamin-hub/iceland-linux/releases/
 
 ## What is in the repository
 
-The counts below are for `iceland-7.4-rc4`.
+The counts below are for `iceland-7.4-rc7`.
 
 | Path | Content |
 |---|---|
 | `kernel.pin` | the upstream tag, commit and tree, the tree hash expected after each series, a note per queue |
-| `patches/0001-infiniti/` | the patches from infiniti-mainline/linux (OnePlus 15, the same SoC), on `v7.4-rc4` |
+| `patches/0001-infiniti/` | the patches from infiniti-mainline/linux (OnePlus 15, the same SoC), on `v7.4-rc7` |
 | `patches/0002-iceland/` | the OnePlus Pad 4 series, numbered with gaps up to 0412 |
-| `patches/0003-glitchfix/` to `patches/0040-q91n/` | one series per queue q90b to q91n, replayed on `v7.4-rc4` (file names kept, numbers with gaps) |
-| `patches/0041-q91o/` to `patches/0057-q92n/` | the series of the queues q91o to q92n (upstream and list picks, peer picks, imported drivers and our fixes; one series per queue) |
+| `patches/0003-glitchfix/` to `patches/0040-q91n/` | one series per queue q90b to q91n, replayed on `v7.4-rc7` (file names kept, numbers with gaps) |
+| `patches/0041-q91o/` to `patches/0068-q92x2/` | the series of the queues q91o to q92x2 (upstream and list picks, peer picks, imported drivers and our fixes; one series per queue) |
 | `optional/headset/` | the device tree change of the optional headset DTB (not applied by `scripts/prepare.sh`) |
-| `configs/` | `distro-neutral.config`, then one fragment per queue up to `q92e.config` (merged in the order of `scripts/build.sh`), and `required.config` (options the build checks) |
+| `configs/` | `distro-neutral.config`, then one fragment per queue up to `q92s.config` (merged in the order of `scripts/build.sh`), and `required.config` (options the build checks) |
 | `scripts/prepare.sh` | clones the upstream tag, checks its commit, applies every series with `git am`, checks the tree hashes |
 | `scripts/build.sh` | configures and builds the kernel; writes `out/dist/` with `BUILD_INFO` and `SHA256SUMS` |
-| `packaging/arch/linux-iceland/` | the Arch Linux ARM package: `PKGBUILD`, `kbuild.sh`, the package config `config-q92n` |
-| `docs/` | `Q92N-QUEUE.md` (the series q92e to q92n), `Q92D-QUEUE.md` (the v7.4-rc4 rebase and the series q91o to q92d), the older queue notes, `PORT-LOG.md` and `PROVENANCE.md` |
+| `packaging/arch/linux-iceland/` | the Arch Linux ARM package: `PKGBUILD`, `kbuild.sh`, the package config `config-q92x2` |
+| `keys/` | the public key that signs the project's packages from q92x2 on |
+| `docs/` | `Q92X2-QUEUE.md` (the v7.4-rc7 rebase and the series q92o to q92x2), `Q92N-QUEUE.md` (the series q92e to q92n), `Q92D-QUEUE.md` (the v7.4-rc4 rebase and the series q91o to q92d), the older queue notes, `PORT-LOG.md` and `PROVENANCE.md` |
 | `.github/workflows/build.yml` | a manual GitHub Actions build of the kernel |
 
 ## Build
@@ -122,16 +115,16 @@ without a separate cross compiler. On Arch Linux the same tools are `clang lld l
 cpio xz zstd`.
 
 ```bash
-git clone --branch iceland-7.4-rc4 https://github.com/mzakamin-hub/iceland-linux
+git clone --branch iceland-7.4-rc7 https://github.com/mzakamin-hub/iceland-linux
 cd iceland-linux
-scripts/prepare.sh ./src        # clones v7.4-rc4, checks the commit, applies every series, checks the tree hashes
+scripts/prepare.sh ./src        # clones v7.4-rc7, checks the commit, applies every series, checks the tree hashes
 scripts/build.sh ./src ./out    # Image, Image.gz, the DTB and the modules; writes out/dist/
 ```
 
 - `scripts/build.sh` starts from `defconfig`. It merges `arch/arm64/configs/sm8850.config` (map220v's fragment;
   drift is reported but not fatal), then `configs/distro-neutral.config` and the queue fragments `q90b.config` to
-  `q92e.config`. The queue fragments and `required.config` are then checked strictly. A failed strict check stops
-  the build unless `ALLOW_CONFIG_DRIFT=1` is set. The result is the config of the q92n package (the toolchain
+  `q92s.config`. The queue fragments and `required.config` are then checked strictly. A failed strict check stops
+  the build unless `ALLOW_CONFIG_DRIFT=1` is set. The result is the config of the q92x2 package (the toolchain
   version lines aside).
 - `out/dist/` holds:
   - `Image`, `Image.gz` and `kaanapali-oneplus-iceland.dtb`;
@@ -164,6 +157,7 @@ scripts/build.sh ./src ./out    # Image, Image.gz, the DTB and the modules; writ
 - Peer picks of `0056-q92m` that carry no `Signed-off-by` of their author in the source: Doctor Logix's 0010,
   0011, 0020-0024 and 0028 (his Kaanapali work; his other picks in the series carry one), DANIIL's 0008 and 0026,
   and Travis Geisinger's 0012.
+- Picks of the series after q92n that carry no `Signed-off-by` of their author in the source: Luke Johnson's 0014 and 0015 (`0061-q92q`).
 - Our own patches that build on other people's work name them with `Suggested-by:`, `Co-developed-by:`,
   `Based-on:` or "re-implemented" credits.
 - These patches are for this tablet only. They are not upstreamable as they are, and none is sent anywhere before
@@ -184,5 +178,5 @@ stored here; the generic firmware is in [iceland-firmware](https://github.com/mz
 - [iceland-u-boot](https://github.com/mzakamin-hub/iceland-u-boot): the U-Boot that starts this kernel.
 - [iceland-firmware](https://github.com/mzakamin-hub/iceland-firmware): the generic firmware files.
 - [dappermint/iceland-supervooc](https://github.com/dappermint/iceland-supervooc): the SuperVOOC driver's upstream.
-- Upstream: [Linux](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git) (`v7.4-rc4`) and
+- Upstream: [Linux](https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git) (`v7.4-rc7`) and
   [infiniti-mainline/linux](https://github.com/infiniti-mainline/linux) (the first series).
