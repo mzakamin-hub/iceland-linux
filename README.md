@@ -1,5 +1,8 @@
 # iceland-linux
 
+> **Test branch `ci/q92y`:** the queue q92y on Linux `v7.4`, built on GitHub and **not yet run on the tablet**. See [docs/Q92Y-QUEUE.md](docs/Q92Y-QUEUE.md).
+> The text below is that of the current branch, [`iceland-7.4-rc7`](https://github.com/mzakamin-hub/iceland-linux/tree/iceland-7.4-rc7) (kernel q92x2).
+
 The Linux kernel for the OnePlus Pad 4 (`iceland`, Qualcomm SM8850P "kaanapali"). The kernel is kept as a patch
 queue on an upstream tag, Linux `v7.4-rc7`, so every commit keeps its original author. postmarketOS kernel packages
 and other tablet ports work the same way.
