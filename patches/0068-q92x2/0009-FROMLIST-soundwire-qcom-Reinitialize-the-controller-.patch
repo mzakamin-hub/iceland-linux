@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Shawn Guo <shengchao.guo@oss.qualcomm.com>
+Date: Mon, 14 Dec 2026 21:17:21 +0800
+Subject: [PATCH 09/27] FROMLIST: soundwire: qcom: Reinitialize the controller
+ after it lost its state
+
+The SoundWire controller loses its register contents when the LPASS is
+power collapsed while the controller is runtime suspended, which happens
+when the ADSP restarts while audio is idle. If its peripherals support
+clock stop, the controller only restarts the clock and exits clock stop
+on resume, which can't bring up a controller that was reset. The link
+never comes up and playback fails with -ENODATA:
+
+  qcom-soundwire 6b10000.soundwire: swrm_wait_for_frame_gen_enabled: link status not disconnected
+  qcom-soundwire 6b10000.soundwire: link failed to connect
+  qcom-soundwire 6b10000.soundwire: swrm_wait_for_wr_fifo_avail err write overflow
+  wsa884x-codec sdw:1:0:0217:0204:00:0: ASoC error (-61): at snd_soc_pcm_component_pm_runtime_get() on sdw:1:0:0217:0204:00:0
+
+On resume, check the enable bit that qcom_swrm_init() sets in
+SWRM_COMP_CFG. If it is clear, mark the peripherals unattached, since
+they lost sync with the bus, and reset, initialize and enumerate the
+controller as is done for controllers whose peripherals don't support
+clock stop. Once the peripherals attach again, the core initializes
+them and their drivers sync their register caches.
+
+Pulse the audio CGCR reset before the check, as the clock stop exit path
+already did, so that the controller registers can be read.
+
+A restart of the ADSP while the controller is runtime active is not
+handled.
+
+Signed-off-by: Shawn Guo <shengchao.guo@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261214131721.52837-3-shengchao.guo@oss.qualcomm.com/
+[mzak: ported without the multi-master series (no dependent early return, no mm_sync / peer resume in the clock stop exit path); the hclk enable error check of 3a872d6a6e6c1 kept]
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soundwire/qcom.c | 34 +++++++++++++++++++++++++++++++---
+ 1 file changed, 31 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index b603a5eacec54..f86f9a07cb724 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -1869,9 +1869,26 @@ static void qcom_swrm_remove(struct platform_device *pdev)
+ 	pm_runtime_set_suspended(&pdev->dev);
+ }
+ 
++/*
++ * The controller can be power collapsed while it is runtime suspended, e.g.
++ * when the ADSP restarts and drops its LPASS votes. Everything programmed by
++ * qcom_swrm_init() is then back at reset values, which a clock stop exit
++ * can't recover from. qcom_swrm_init() always sets the enable bit.
++ */
++static bool qcom_swrm_lost_context(struct qcom_swrm_ctrl *ctrl)
++{
++	u32 val;
++
++	if (ctrl->reg_read(ctrl, SWRM_COMP_CFG_ADDR, &val))
++		return false;
++
++	return !(val & SWRM_COMP_CFG_ENABLE_MSK);
++}
++
+ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
++	bool reinit;
+ 	int ret;
+ 
+ 	ret = clk_prepare_enable(ctrl->hclk);
+@@ -1885,7 +1902,20 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ 
+ 	enable_irq(ctrl->irq);
+ 
+-	if (ctrl->clock_stop_not_supported) {
++	reinit = ctrl->clock_stop_not_supported;
++	if (!reinit) {
++		reset_control_reset(ctrl->audio_cgcr);
++
++		if (qcom_swrm_lost_context(ctrl)) {
++			dev_info(ctrl->dev, "lost context while suspended, reinitializing\n");
++			/* The peripherals lost sync with the reset bus as well */
++			sdw_clear_slave_status(&ctrl->bus,
++					       SDW_UNATTACH_REQUEST_MASTER_RESET);
++			reinit = true;
++		}
++	}
++
++	if (reinit) {
+ 		reinit_completion(&ctrl->enumeration);
+ 		ctrl->reg_write(ctrl, SWRM_COMP_SW_RESET, 0x01);
+ 		usleep_range(100, 105);
+@@ -1902,8 +1932,6 @@ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+ 		qcom_swrm_get_device_status(ctrl);
+ 		sdw_handle_slave_status(&ctrl->bus, ctrl->status);
+ 	} else {
+-		reset_control_reset(ctrl->audio_cgcr);
+-
+ 		if (ctrl->version == SWRM_VERSION_1_7_0) {
+ 			ctrl->reg_write(ctrl, SWRM_LINK_MANAGER_EE, ctrl->ee);
+ 			ctrl->reg_write(ctrl, SWRM_MCP_BUS_CTRL,
+-- 
+2.43.0
+

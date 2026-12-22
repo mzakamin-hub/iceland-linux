@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Rafael J. Wysocki" <rafael.j.wysocki@intel.com>
+Date: Tue, 24 Nov 2026 16:37:51 +0100
+Subject: [PATCH 11/57] PM: runtime: Update last_busy in all rpm_idle() paths
+
+The changelog of commit 26236a3e8803 ("PM: runtime: Update last_busy
+before calling rpm_suspend() in rpm_idle()") stated that rpm_idle() only
+needed to update last_busy when it was about to call rpm_suspend(), but
+that is incorrect.  There are still cases in which a device may be
+autosuspended earlier than expected.
+
+Namely, when rpm_idle() returns without calling rpm_suspend(), for example
+because the callback has returned a transient error, while an autosuspend
+timer is running, the timer may suspend the device without respecting the
+autosuspend delay.  Moreover, an autosuspend timer may fire while the
+callback is running in rpm_idle() and it will not see the new last_busy
+value in that case.
+
+To address these cases, add one more pm_runtime_mark_last_busy() call to
+rpm_idle(), before the first retval check, and add a comment next to it
+to explain the rationale for updating last_busy at that point.
+
+Fixes: 26236a3e8803 ("PM: runtime: Update last_busy before calling rpm_suspend() in rpm_idle()")
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+Reviewed-by: Ulf Hansson <ulfh@kernel.org>
+Link: https://patch.msgid.link/2373315.iZASKD2KPV@rafael.j.wysocki
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+(cherry picked from commit 423c5222afee7f57b58643f11d82cc1d501bf18b)
+---
+ drivers/base/power/runtime.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/drivers/base/power/runtime.c b/drivers/base/power/runtime.c
+index a71afaea77077..bdcf1f10b39c7 100644
+--- a/drivers/base/power/runtime.c
++++ b/drivers/base/power/runtime.c
+@@ -538,6 +538,13 @@ static int rpm_idle(struct device *dev, int rpmflags)
+ 	else if (dev->power.idle_notification)
+ 		retval = -EINPROGRESS;
+ 
++	/*
++	 * Since an autosuspend timer may be running and the new last_busy value
++	 * needs to be seen by it, update last_busy before returning an error or
++	 * dropping the spinlock and allowing the timer function to grab it.
++	 */
++	pm_runtime_mark_last_busy(dev);
++
+ 	if (retval)
+ 		goto out;
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 01:24:37 +0200
+Subject: [PATCH 11/16] soundwire: qcom: disable runtime PM when the controller
+ is removed
+
+Probe enables runtime PM with autosuspend at its end, and remove() never
+undid it. After an unbind (an ADSP restart takes the LPASS macros and
+their SoundWire controllers down and up again) the device kept runtime
+PM enabled. On the next probe, sdw_bus_master_add() registers the bus
+master device, whose attach resumes its parent, this controller, before
+probe has set the bus up: swrm_runtime_resume() then dereferences a NULL
+pointer in sdw_bus_exit_clk_stop().
+
+Disable runtime PM, drop autosuspend and mark the device suspended at the
+end of remove(), so that the next probe starts from the state of the
+first one.
+
+Re-implemented in our own code (remove() undoes the setup instead of
+devm_pm_runtime_enable()) for the problem described by perpetua commit
+1ce19c8917 ("soundwire: qcom: disable runtime PM when the controller
+unbinds", denialwm/linux-perpetua, seen on nx809j), which carries no
+Signed-off-by.
+
+Link: https://github.com/denialwm/linux-perpetua
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soundwire/qcom.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 6619b5c4181ef..67713234959f2 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -1795,6 +1795,16 @@ static void qcom_swrm_remove(struct platform_device *pdev)
+ 
+ 	sdw_bus_master_delete(&ctrl->bus);
+ 	clk_disable_unprepare(ctrl->hclk);
++
++	/*
++	 * Undo the runtime PM setup of probe. Left enabled, the next probe's
++	 * sdw_bus_master_add() resumes this controller through its new bus
++	 * master device before the bus is set up (a NULL dereference in
++	 * sdw_bus_exit_clk_stop() after an ADSP restart).
++	 */
++	pm_runtime_disable(&pdev->dev);
++	pm_runtime_dont_use_autosuspend(&pdev->dev);
++	pm_runtime_set_suspended(&pdev->dev);
+ }
+ 
+ static int __maybe_unused swrm_runtime_resume(struct device *dev)
+-- 
+2.43.0
+

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Joonhoe Kim <26rote@gmail.com>
+Date: Tue, 8 Dec 2026 12:39:42 +0200
+Subject: [PATCH 49/50] drm/msm/dpu: with colour management, use one LM up to
+ the mixer width
+
+A CRTC that needs DSPPs takes one per LM, and Kaanapali has DSPPs only
+on LM 0-3. The 3D merge split at MAX_HDISPLAY_SPLIT gave a 1920 wide
+monitor two LMs and two DSPPs; next to the dual-DSI panel that left
+none for a second MST monitor, whose reservation failed. Merge two LMs
+for such a CRTC only past max_mixer_width.
+
+Signed-off-by: Joonhoe Kim <26rote@gmail.com>
+Link: https://github.com/joonhoekim/tb323fu-linux/blob/8a9fecb489c2/kernel/patches/0201-drm-msm-dpu-with-colour-management-use-one-LM-up-to-.patch
+[iceland: adapted to our dpu_crtc_get_topology(), which has the single-interface branch with the mode_rate check and no SPR: needs_dspp is ctm || gamma_lut, as our DSPP reservation was; the mode_rate split is kept]
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 13 +++++++++++--
+ 1 file changed, 11 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 765a3554d8e12..ea1326bf5cd67 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1460,6 +1460,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
+ 	struct msm_display_topology topology = {0};
+ 	struct drm_encoder *drm_enc;
+ 	bool dsc = false;
++	bool needs_dspp;
+ 	u64 mode_rate;
+ 
+ 	topology.cwb_enabled = drm_crtc_in_clone_mode(crtc_state);
+@@ -1495,6 +1496,13 @@ static struct msm_display_topology dpu_crtc_get_topology(
+ 
+ 	mode_rate = (u64)mode->hdisplay * mode->vtotal * drm_mode_vrefresh(mode);
+ 
++	needs_dspp = crtc_state->ctm || crtc_state->gamma_lut;
++
++	/*
++	 * Each LM of a merged pair needs its own DSPP, and DSPPs are scarcer
++	 * than LMs: with colour management, merge two LMs only past one LM's
++	 * width.
++	 */
+ 	if (topology.num_intf == 2) {
+ 		if (dpu_use_virtual_planes && caps->has_3d_merge &&
+ 		    !topology.cwb_enabled &&
+@@ -1507,7 +1515,8 @@ static struct msm_display_topology dpu_crtc_get_topology(
+ 		if (dsc)
+ 			topology.num_lm = min(2, dpu_kms->catalog->dsc_count);
+ 		else if (caps->has_3d_merge &&
+-			 (mode->hdisplay > MAX_HDISPLAY_SPLIT ||
++			 (mode->hdisplay > (needs_dspp ? caps->max_mixer_width :
++					    MAX_HDISPLAY_SPLIT) ||
+ 			  mode_rate > dpu_kms->perf.max_core_clk_rate))
+ 			topology.num_lm = 2;
+ 		else
+@@ -1517,7 +1526,7 @@ static struct msm_display_topology dpu_crtc_get_topology(
+ 	if (dsc)
+ 		topology.num_dsc = topology.num_lm;
+ 
+-	if (crtc_state->ctm || crtc_state->gamma_lut)
++	if (needs_dspp)
+ 		topology.num_dspp = topology.num_lm;
+ 
+ 	return topology;
+-- 
+2.43.0
+

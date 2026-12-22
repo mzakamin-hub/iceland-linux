@@ -1,0 +1,87 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DANIIL <58212746+debaserx999@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 15:06:39 -0500
+Subject: [PATCH 26/48] drm/msm/dsi: fire DCS reads on the link they belong to
+
+msm_dsi_manager_cmd_xfer_trigger() refuses every transfer for DSI_1 when
+the pair is synced, without looking at the direction of the message, so a
+mipi_dsi_dcs_read() on the second link never starts its DMA: the read
+returns zero bytes while the link is in fact healthy.
+
+A read has to run on its own link, so mark the receive path and commit the
+DMA buffer directly from dsi_cmd_dma_tx() instead of going through the
+sync logic. Reads on DSI_0 are unaffected.
+
+With this, both links of the OnePlus Pad 3 (erhai) panel answer
+GET_POWER_MODE, GET_SIGNAL_MODE, GET_DIAGNOSTIC_RESULT and the vendor
+MIPI error register 0xab instead of the second link returning nothing.
+
+Co-authored-by: Travis Geisinger <travis@geisinger.dev>
+Tested-by: DANIIL <58212746+debaserx999@users.noreply.github.com>
+Made with Gemini Neon and DeepSeek v4.1 Flash-1017.
+(ported from denialwm/linux-perpetua e6fa81bf330aabb7bf1f51e8dfcee573582a55bb)
+[ported to q92m: default on (read path only: a DCS read now fires on the link it was sent to, writes keep the sync logic). In q92m's dsi_manager it is DSI_0 whose transfers are refused while the pair is synced (DSI_1 fires both), so reads on the master link never started their DMA here; the fix covers both links. Context only otherwise (q92m's struct has timing_db_used where perpetua has timing_db). The original carries no Signed-off-by (Co-authored-by / Tested-by only, AI-assisted per its message)]
+---
+ drivers/gpu/drm/msm/dsi/dsi_host.c | 24 ++++++++++++++++++++++--
+ 1 file changed, 22 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/dsi_host.c b/drivers/gpu/drm/msm/dsi/dsi_host.c
+index d6cf4105d5e0e..a8cfbbf5992d1 100644
+--- a/drivers/gpu/drm/msm/dsi/dsi_host.c
++++ b/drivers/gpu/drm/msm/dsi/dsi_host.c
+@@ -187,6 +187,7 @@ struct msm_dsi_host {
+ 	bool registered;
+ 	bool power_on;
+ 	bool enabled;
++	bool in_rx;
+ 	/* msm_dsi_host_set_vtotal() switched the timing double buffer on */
+ 	bool timing_db_used;
+ 	int irq;
+@@ -1469,8 +1470,14 @@ static int dsi_cmd_dma_tx(struct msm_dsi_host *msm_host, int len)
+ 
+ 	dsi_wait4video_eng_busy(msm_host);
+ 
+-	triggered = msm_dsi_manager_cmd_xfer_trigger(
++	if (msm_host->in_rx) {
++		/* A read must fire on its own link, sync or not. */
++		msm_dsi_host_cmd_xfer_commit(&msm_host->base, dma_base, len);
++		triggered = true;
++	} else {
++		triggered = msm_dsi_manager_cmd_xfer_trigger(
+ 						msm_host->id, dma_base, len);
++	}
+ 	if (triggered) {
+ 		ret = wait_for_completion_timeout(&msm_host->dma_comp,
+ 					msecs_to_jiffies(200));
+@@ -2240,7 +2247,7 @@ int msm_dsi_host_cmd_tx(struct mipi_dsi_host *host,
+ 	return dsi_cmds2buf_tx(msm_host, msg);
+ }
+ 
+-int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
++static int dsi_host_cmd_rx_impl(struct mipi_dsi_host *host,
+ 				const struct mipi_dsi_msg *msg)
+ {
+ 	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
+@@ -2378,6 +2385,19 @@ int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
+ 	return ret;
+ }
+ 
++int msm_dsi_host_cmd_rx(struct mipi_dsi_host *host,
++			const struct mipi_dsi_msg *msg)
++{
++	struct msm_dsi_host *msm_host = to_msm_dsi_host(host);
++	int ret;
++
++	msm_host->in_rx = true;
++	ret = dsi_host_cmd_rx_impl(host, msg);
++	msm_host->in_rx = false;
++
++	return ret;
++}
++
+ void msm_dsi_host_cmd_xfer_commit(struct mipi_dsi_host *host, u32 dma_base,
+ 				  u32 len)
+ {
+-- 
+2.43.0
+

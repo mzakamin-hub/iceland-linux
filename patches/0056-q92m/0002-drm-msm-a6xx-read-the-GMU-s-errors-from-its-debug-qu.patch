@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Tue, 1 Dec 2026 15:34:18 +0100
+Subject: [PATCH 02/48] drm/msm/a6xx: read the GMU's errors from its debug
+ queue
+
+A840's GMU firmware (gen80200) posts its errors on the debug queue, not
+on the response queue, and then stops answering. Watch that queue while
+waiting for an answer: log the error (code, line, function) at once,
+mark the GMU hung and fail the message, instead of waiting a second for
+an answer that never comes.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(cherry picked from commit ddb694f3a30120efdc203af93b9887bcc7c8d9c9)
+---
+ drivers/gpu/drm/msm/adreno/a6xx_hfi.c | 49 +++++++++++++++++++++++++--
+ drivers/gpu/drm/msm/adreno/a6xx_hfi.h |  3 ++
+ 2 files changed, 50 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+index 103da938d3ce7..b7ceb60d7876e 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.c
+@@ -108,6 +108,41 @@ static int a6xx_hfi_queue_write(struct a6xx_gmu *gmu,
+ 	return 0;
+ }
+ 
++static bool a6xx_hfi_debug_pending(struct a6xx_gmu *gmu)
++{
++	struct a6xx_hfi_queue_header *header = gmu->queues[HFI_DEBUG_QUEUE].header;
++
++	return header && READ_ONCE(header->read_index) != READ_ONCE(header->write_index);
++}
++
++/*
++ * Newer GMU firmware (A840's gen80200) posts its errors on the debug queue
++ * and then stops answering: code, line and the name of the function that
++ * failed. Log them and mark the GMU hung, so it is forced off.
++ */
++static bool a6xx_hfi_read_debug_queue(struct a6xx_gmu *gmu)
++{
++	u32 msg[256];
++	bool error = false;
++	int dwords;
++
++	while ((dwords = a6xx_hfi_queue_read(gmu, &gmu->queues[HFI_DEBUG_QUEUE],
++					     msg, ARRAY_SIZE(msg))) > 0) {
++		if (HFI_HEADER_ID(msg[0]) != HFI_F2H_MSG_ERROR || dwords < 2)
++			continue;
++
++		DRM_DEV_ERROR(gmu->dev, "GMU error %u at line %u in %.*s\n",
++			      msg[1] >> 16, msg[1] & 0xffff,
++			      (int)min_t(int, (dwords - 2) * 4, 64), (char *)&msg[2]);
++		error = true;
++	}
++
++	if (error)
++		gmu->hung = true;
++
++	return error;
++}
++
+ static int a6xx_hfi_wait_for_msg_interrupt(struct a6xx_gmu *gmu, u32 id, u32 seqnum)
+ {
+ 	int ret;
+@@ -115,9 +150,19 @@ static int a6xx_hfi_wait_for_msg_interrupt(struct a6xx_gmu *gmu, u32 id, u32 seq
+ 	struct a6xx_gpu *a6xx_gpu = container_of(gmu, struct a6xx_gpu, gmu);
+ 
+ 	do {
+-		/* Wait for a response */
++		/* Wait for a response, or for an error from the GMU */
+ 		ret = gmu_poll_timeout(gmu, REG_A6XX_GMU_GMU2HOST_INTR_INFO, val,
+-			val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ, 100, 1000000);
++			(val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ) ||
++			a6xx_hfi_debug_pending(gmu), 100, 1000000);
++
++		if (!ret && !(val & A6XX_GMU_GMU2HOST_INTR_INFO_MSGQ)) {
++			if (a6xx_hfi_read_debug_queue(gmu)) {
++				DRM_DEV_ERROR(gmu->dev, "Message %s id %d failed in the GMU\n",
++					      a6xx_hfi_msg_id[id], seqnum);
++				return -EIO;
++			}
++			continue;
++		}
+ 
+ 		if (!ret)
+ 			break;
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_hfi.h b/drivers/gpu/drm/msm/adreno/a6xx_hfi.h
+index 5123349a3de62..c779c2589045f 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_hfi.h
++++ b/drivers/gpu/drm/msm/adreno/a6xx_hfi.h
+@@ -54,6 +54,9 @@ struct a6xx_hfi_queue {
+ /* THis is the incoming response queue from the GMU */
+ #define HFI_RESPONSE_QUEUE 1
+ 
++/* Newer GMU firmware reports its own errors on this one */
++#define HFI_DEBUG_QUEUE 2
++
+ #define HFI_HEADER_ID(msg) ((msg) & 0xff)
+ #define HFI_HEADER_SIZE(msg) (((msg) >> 8) & 0xff)
+ #define HFI_HEADER_SEQNUM(msg) (((msg) >> 20) & 0xfff)
+-- 
+2.43.0
+

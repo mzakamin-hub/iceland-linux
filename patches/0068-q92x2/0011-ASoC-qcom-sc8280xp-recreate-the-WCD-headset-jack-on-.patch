@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 18:26:55 +0200
+Subject: [PATCH 11/27] ASoC: qcom: sc8280xp: recreate the WCD headset jack on
+ card rebind
+
+The WCD headset jack is created by the first link that runs
+qcom_snd_wcd_jack_setup(), guarded by data->jack_setup. Link exit clears
+that flag only for links with SC8280XP_JACK_SETUP_CODEC dai data, so on
+boards using the WCD path (wcd_jack without dai data, e.g. the OnePlus
+Pad 4, or SC8280XP_JACK_SETUP_WCD) a card rebind after an ADSP restart
+skips creating the jack: the "Headset Jack" input device is gone and the
+codec gets the old snd_soc_jack whose snd_jack was freed with the card.
+
+Clear the jack from the codecs of the links that set it and reset the
+flag on link exit, as the x1e80100 driver does since commit
+704251f9dad3 ("ASoC: qcom: x1e80100: recreate the headset jack on card rebind").
+
+Own change modelled on that commit (not from a list).
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/qcom/sc8280xp.c | 23 +++++++++++++++++++++++
+ 1 file changed, 23 insertions(+)
+
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index af4e2e4c323ad..000fe81af54ec 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -659,6 +659,29 @@ static void sc8280xp_snd_exit(struct snd_soc_pcm_runtime *rtd)
+ 	if (dai_data && dai_data->jack_setup == SC8280XP_JACK_SETUP_CODEC) {
+ 		qcom_snd_headset_jack_cleanup(rtd);
+ 		data->jack_setup = false;
++		return;
++	}
++
++	/*
++	 * The WCD jack (qcom_snd_wcd_jack_setup()) belongs to the card and is
++	 * freed with it: forget it, so a rebind of the card, e.g. after an
++	 * ADSP restart, creates it again instead of handing the codec a
++	 * pointer to the freed one. Only the links that set it clear it.
++	 */
++	if ((dai_data && dai_data->jack_setup == SC8280XP_JACK_SETUP_WCD) ||
++	    (!dai_data && data->priv->wcd_jack)) {
++		switch (cpu_dai->id) {
++		case LPI_MI2S_RX_0:
++		case TX_CODEC_DMA_TX_0:
++		case TX_CODEC_DMA_TX_1:
++		case TX_CODEC_DMA_TX_2:
++		case TX_CODEC_DMA_TX_3:
++			qcom_snd_headset_jack_cleanup(rtd);
++			break;
++		default:
++			break;
++		}
++		data->jack_setup = false;
+ 	}
+ }
+ 
+-- 
+2.43.0
+

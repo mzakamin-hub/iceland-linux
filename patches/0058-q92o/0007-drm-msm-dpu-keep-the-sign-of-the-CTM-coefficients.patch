@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:20:43 +0200
+Subject: [PATCH 07/13] drm/msm/dpu: keep the sign of the CTM coefficients
+
+A PCC coefficient is an 18 bit two's complement value with 3 integer
+bits (including the sign) and 15 fractional bits, while the entries of
+the DRM CTM are S31.32 sign-magnitude. CONVERT_S3_15() cleared the sign
+bit and shifted the magnitude, so a negative coefficient was programmed
+as the positive one with the same magnitude. A matrix that adds
+saturation has negative off-diagonal terms and showed the wrong colours.
+
+Convert with drm_color_ctm_s31_32_to_qm_n(), which also clamps the
+magnitude to the range of the register, and keep the low 18 bits of the
+two's complement result.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 7 ++++++-
+ 1 file changed, 6 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index b9c20d73b355f..3384f86356938 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -15,6 +15,7 @@
+ 
+ #include <drm/drm_atomic.h>
+ #include <drm/drm_blend.h>
++#include <drm/drm_color_mgmt.h>
+ #include <drm/drm_crtc.h>
+ #include <drm/drm_flip_work.h>
+ #include <drm/drm_framebuffer.h>
+@@ -42,8 +43,12 @@
+ /* timeout in ms waiting for frame done */
+ #define DPU_CRTC_FRAME_DONE_TIMEOUT_MS	60
+ 
++/*
++ * A PCC coefficient is an 18 bit two's complement Q3.15 value (3 integer bits
++ * including the sign), the CTM entries are S31.32 sign-magnitude.
++ */
+ #define	CONVERT_S3_15(val) \
+-	(((((u64)val) & ~BIT_ULL(63)) >> 17) & GENMASK_ULL(17, 0))
++	(drm_color_ctm_s31_32_to_qm_n((u64)(val), 3, 15) & GENMASK_ULL(17, 0))
+ 
+ static struct dpu_kms *_dpu_crtc_get_kms(struct drm_crtc *crtc)
+ {
+-- 
+2.43.0
+

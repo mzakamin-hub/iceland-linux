@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 11:27:56 +0200
+Subject: [PATCH 4/4] arm64: dts: qcom: kaanapali-oneplus-iceland: mark the
+ extended FastRPC bank with iommu-ranges
+
+The fastrpc-ext variant marked compute-cb@13 as the extended bank with a
+reserved-memory node, fastrpc-far-region, holding
+iommu-addresses = <&fastrpc_far_cb 0x0 0x0 0x4 0x0>. That node is parsed
+by of_iommu_get_resv_regions() with the cell counts of compute-cb@13's
+parent, the fastrpc node (#address-cells = 1, #size-cells = 0):
+of_translate_dma_region() fails on the zero size cells and returns NULL,
+and the loop dereferences it when the SMMU probes compute-cb@13 (at the
+fastrpc.ko load), whatever fastrpc.extended_map is (F5).
+
+Drop the reserved-memory node and the memory-region, and mark the bank
+with iommu-ranges instead, which the fastrpc driver also takes as the
+marker of an extended bank and nothing else in the kernel reads. The
+bank keeps its 40-bit DMA mask; iommu-dma allocates top-down below the
+SoC's 64 GiB dma-ranges limit, so extended maps land at 16 GiB and up as
+the driver requires (it refuses IOVAs below 16 GiB). The value documents
+the usable window: 16 GiB, size 1 TiB - 16 GiB.
+
+The default DTB is unchanged; extended maps stay an opt-in
+(fastrpc.extended_map=1 with this variant DTB).
+
+Tested on the tablet (14 Dec, q92pf kit run-1214-093100, candidate a,
+the same DTB): no Oops, 12 x 512 MiB extended maps with flags 17 and 18,
+DSP addresses from 4 GiB, 20 map / unmap cycles without loss.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../kaanapali-oneplus-iceland-fastrpc-ext.dts | 31 ++++++++-----------
+ 1 file changed, 13 insertions(+), 18 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts
+index d7cea12371679..0ca05c260eacc 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland-fastrpc-ext.dts
+@@ -3,28 +3,23 @@
+  * OnePlus Pad 4 with the extended FastRPC context bank.
+  *
+  * compute-cb@13 (SID 13, the stock device tree's compute-cb@11 "far" bank)
+- * becomes the 40-bit extended bank: a reserved-memory node blocks the IOVA
+- * range 0 - 16 GiB for it, as in the stock device tree, so that its
+- * allocations land in 16 GiB - 1 TiB. Together with fastrpc.extended_map=1
+- * it serves FASTRPC_MAP_FD_EXTENDED / FASTRPC_MAP_FD_DELAYED_EXTENDED maps.
++ * becomes the 40-bit extended bank, marked by iommu-ranges. Together with
++ * fastrpc.extended_map=1 it serves FASTRPC_MAP_FD_EXTENDED /
++ * FASTRPC_MAP_FD_DELAYED_EXTENDED maps. iommu-dma allocates top-down below
++ * the SoC's 64 GiB dma-ranges limit, so its maps land at 16 GiB and up, as
++ * the driver requires. The value documents the usable window (start, size;
++ * 2 cells each): 16 GiB, 1 TiB - 16 GiB.
+  *
+- * This is a separate DTB because the reservation changes the bank even when
+- * the module parameter is off: as an ordinary 34-bit session bank it could
+- * not allocate anything (its whole 16 GiB window is reserved). The default
+- * DTB keeps compute-cb@13 as a normal session bank.
++ * No reserved-memory node: an iommu-addresses reservation for this bank is
++ * parsed with the cell counts of the fastrpc node (#size-cells = 0) and
++ * makes the SMMU probe of the bank dereference NULL.
++ *
++ * This is a separate DTB so that the default DTB keeps compute-cb@13 as a
++ * normal session bank.
+  */
+ 
+ #include "kaanapali-oneplus-iceland.dts"
+ 
+-/ {
+-	reserved-memory {
+-		fastrpc_far_region: fastrpc-far-region {
+-			/* the stock node reserves 0 - 0x3ffffffff */
+-			iommu-addresses = <&fastrpc_far_cb 0x0 0x0 0x4 0x0>;
+-		};
+-	};
+-};
+-
+ &fastrpc_far_cb {
+-	memory-region = <&fastrpc_far_region>;
++	iommu-ranges = <0x4 0x0 0xfc 0x0>;
+ };
+-- 
+2.43.0
+

@@ -1,0 +1,105 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 05:10:36 +0200
+Subject: [PATCH 01/50] power: supply: iceland-supervooc: tests follow the 85 %
+ end
+
+The stage 4 end moved from 90 % to iceland's 85 % (V4_END_SOC), but the
+host tests and the mutation check still expected 90 %: test_stage4 failed
+four checks and mutation-check.py stopped on a stale text. Expect the end
+at 85 % (the capture replay now ends at read 1618), move the 90 % end
+mutations to 85 %, and follow the unload order that cancels the hardware
+watchdog work between the session and the re-arm.
+
+No driver change.
+---
+ .../iceland-supervooc/tests/mutation-check.py | 12 +++++------
+ .../iceland-supervooc/tests/test_stage4.c     | 20 +++++++++----------
+ 2 files changed, 16 insertions(+), 16 deletions(-)
+
+diff --git a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+index d1a841a94de3f..2bf6ab9656d78 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
++++ b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+@@ -276,10 +276,10 @@ MUTS = [
+     define("voltage end 4480 -> 4481", "V4_END_MV", "4480", "4481"),
+     one("voltage end at 4480 and above", "if (mv > V4_END_MV)", "if (mv >= V4_END_MV)"),
+     one("voltage end removed", "\tif (mv > V4_END_MV)\n\t\treturn V4E_VOLT;\n", ""),
+-    define("90 % end -> 89", "V4_END_SOC", "90", "89"),
+-    define("90 % end -> 91", "V4_END_SOC", "90", "91"),
+-    one("90 % end only above 90", "if (soc >= V4_END_SOC)", "if (soc > V4_END_SOC)"),
+-    one("90 % end removed", "\tif (soc >= V4_END_SOC)\n\t\treturn V4E_SOC;\n", ""),
++    define("85 % end -> 84", "V4_END_SOC", "85", "84"),
++    define("85 % end -> 86", "V4_END_SOC", "85", "86"),
++    one("85 % end only above 85", "if (soc >= V4_END_SOC)", "if (soc > V4_END_SOC)"),
++    one("85 % end removed", "\tif (soc >= V4_END_SOC)\n\t\treturn V4E_SOC;\n", ""),
+     one("ladder level 73 -> 72", "{ 73, 60, 50, 38, 30, 25, 20 }", "{ 72, 60, 50, 38, 30, 25, 20 }"),
+     one("ladder level 60 -> 59", "{ 73, 60, 50, 38, 30, 25, 20 }", "{ 73, 59, 50, 38, 30, 25, 20 }"),
+     one("ladder level 50 -> 49", "{ 73, 60, 50, 38, 30, 25, 20 }", "{ 73, 60, 49, 38, 30, 25, 20 }"),
+@@ -470,8 +470,8 @@ CMUTS = [
+     ("stage 4: the wakeup source is not released after the session", "\t__pm_relax(M.ws);\n\tatomic_set(&M.busy, 0);\n}\n\n/* autostart:", "\tatomic_set(&M.busy, 0);\n}\n\n/* autostart:"),
+     ("stage 4: the wakeup source is not released on the unload path", "\t\t\t__pm_relax(M.ws);\n\t\t\tatomic_set", "\t\t\tatomic_set"),
+     ("stage 4: the wakeup source is not unregistered", "\ti2c_put_adapter(M.adap);\n\twakeup_source_unregister(M.ws);\n}", "\ti2c_put_adapter(M.adap);\n}"),
+-    ("stage 4: the workqueue is destroyed before the work is cancelled", "\tcancel_work_sync(&M.work);\t/* a running session ends through its exit path first */\n\tcancel_delayed_work_sync(&M.rearm);\n\tdestroy_workqueue(M.q);",
+-     "\tdestroy_workqueue(M.q);\n\tcancel_work_sync(&M.work);\n\tcancel_delayed_work_sync(&M.rearm);"),
++    ("stage 4: the workqueue is destroyed before the work is cancelled", "\tcancel_work_sync(&M.work);\t/* a running session ends through its exit path first */\n\tcancel_delayed_work_sync(&M.hwd);\t/* iceland: after the session's own cancel */\n\tcancel_delayed_work_sync(&M.rearm);\n\tdestroy_workqueue(M.q);",
++     "\tdestroy_workqueue(M.q);\n\tcancel_work_sync(&M.work);\n\tcancel_delayed_work_sync(&M.hwd);\n\tcancel_delayed_work_sync(&M.rearm);"),
+     ("stage 4: debugfs is not removed before the teardown", "\tdebugfs_remove_recursive(M.dir);\t/* first: no start can queue work behind the workqueue's destruction */\n", ""),
+     ("stage 4: auto does not arm at load", "\tarm |= auto_start;\n", ""),
+     ("stage 4: auto does not look at a charger plugged in at load", "\tif (auto_start && !atomic_cmpxchg(&M.busy, 0, 1)) {\n\t\tM.from_arm = true;\n\t\tqueue_work(M.q, &M.work);\n\t}\n", ""),
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_stage4.c b/drivers/power/supply/iceland-supervooc/tests/test_stage4.c
+index 6ed7896fa340b..49bfdfee2c23a 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/test_stage4.c
++++ b/drivers/power/supply/iceland-supervooc/tests/test_stage4.c
+@@ -72,7 +72,7 @@ static void envelope(void)
+ 	CHECK(vl4_read(&s, 41, 4000, 0) == 0 && s.ask == 50 && s.nchg == 0, "41 %%: no second change");
+ 	CHECK(vl4_read(&s, 54, 4000, 0) == 0 && s.ask == 50 && s.nchg == 0, "54 %%");
+ 	CHECK(vl4_read(&s, 55, 4000, 0) == 0 && s.ask == 38 && s.nchg == 1 && s.new_ask[0] == 38 && s.why[0] == 1, "55 %% -> 38");
+-	CHECK(vl4_read(&s, 89, 4000, 0) == 0 && s.ask == 38 && s.nchg == 0, "89 %%");
++	CHECK(vl4_read(&s, 84, 4000, 0) == 0 && s.ask == 38 && s.nchg == 0, "84 %%");
+ 
+ 	/* a jump over a threshold: one change, the new level */
+ 	s = at(73, 31);
+@@ -209,17 +209,17 @@ static void ends(void)
+ 	s = at(73, 31);
+ 	CHECK(vl4_read(&s, 31, 5000, 0) == 1, "5000 mV");
+ 	s = at(73, 31);
+-	CHECK(vl4_read(&s, 89, 4000, 0) == 0, "89 %% does not end");
+-	CHECK(vl4_read(&s, 90, 4000, 0) == 2 && s.nchg == 0, "90 %% ends (complete: 90 %%)");
++	CHECK(vl4_read(&s, 84, 4000, 0) == 0, "84 %% does not end");
++	CHECK(vl4_read(&s, 85, 4000, 0) == 2 && s.nchg == 0, "85 %% ends (complete: 85 %%, iceland's end)");
+ 	s = at(73, 31);
+ 	CHECK(vl4_read(&s, 100, 4000, 0) == 2, "100 %%");
+ 	s = at(73, 31);
+-	CHECK(vl4_read(&s, 90, 4481, 0) == 1, "both: the voltage first");
++	CHECK(vl4_read(&s, 85, 4481, 0) == 1, "both: the voltage first");
+ 
+ 	/* a read that ends does not count, change or log */
+ 	s = at(73, 31);
+ 	CHECK(vl4_read(&s, 31, 4450, 0) == 0 && vl4_read(&s, 31, 4450, 0) == 0 && vl4_read(&s, 31, 4481, 0) == 1 && s.ask == 73, "an end read leaves the ask");
+-	CHECK(strcmp(vl4_why(1), "battery voltage above 4480 mV") == 0 && strcmp(vl4_why(2), "complete: 90 %") == 0 && strcmp(vl4_why(3), "complete: taper reached 2.0 A") == 0,
++	CHECK(strcmp(vl4_why(1), "battery voltage above 4480 mV") == 0 && strcmp(vl4_why(2), "complete: 85 %") == 0 && strcmp(vl4_why(3), "complete: taper reached 2.0 A") == 0,
+ 	      "end texts");
+ 	CHECK(strcmp(vl4_ask_why(1), "envelope") == 0 && strcmp(vl4_ask_why(2), "thermal") == 0 && strcmp(vl4_ask_why(3), "taper") == 0, "ask change texts");
+ }
+@@ -352,12 +352,12 @@ static void replay(void)
+ 	CHECK(first_taper == first_hi + 2 || first_taper > first_hi + 2, "the third consecutive read at the earliest");
+ 	printf("  first VBAT >= 4450 at read %d (%d %%), first taper step at read %d, %d taper steps\n", first_hi, soc_first_hi, first_taper, taper_steps);
+ 	printf("  end: code %d at read %d (SoC %d %%, %d mV)%s\n", end, end_i, end_i >= 0 ? capture_batt4[end_i].soc : -1, end_i >= 0 ? capture_batt4[end_i].mv : -1,
+-	       end == 1 ? " battery voltage above 4480 mV" : end == 2 ? " complete: 90 %" : end == 3 ? " complete: taper reached 2.0 A" : "");
++	       end == 1 ? " battery voltage above 4480 mV" : end == 2 ? " complete: 85 %" : end == 3 ? " complete: taper reached 2.0 A" : "");
+ 	/* what the rules give on this trace, literal: asks 73 until 40 %, 50 until 55 %, 38 after; VBAT stays at or above 4450 from read 1559, so
+-	 * the taper steps 38 -> 30 at read 1561 and, after the 30-read wait and 3 counted reads, 30 -> 25 at 1593; stock kept its own 7.5 A, so
+-	 * the trace's voltage does not answer the lower ask and reaches 4481 mV at read 1625 (85 %): the 4480 mV end. On the tablet a lower ask
+-	 * lowers the voltage; the replay only shows the order of the rules */
+-	CHECK(taper_steps == 2 && first_taper == 1561 && floor_i == -1 && end == 1 && end_i == 1625 && capture_batt4[1593].mv >= 4450,
++	 * the taper steps 38 -> 30 at read 1561 and, after the 30-read wait and 3 counted reads, 30 -> 25 at 1593; the gauge first reads 85 % at
++	 * read 1618 (4476 mV): iceland's 85 % end comes before the 4481 mV read at 1625 (dappermint's 90 % end left that one to the voltage end).
++	 * On the tablet a lower ask lowers the voltage; the replay only shows the order of the rules */
++	CHECK(taper_steps == 2 && first_taper == 1561 && floor_i == -1 && end == 2 && end_i == 1618 && capture_batt4[1593].mv >= 4450,
+ 	      "the rules' result on the trace: taper steps %d (first at %d), ask 20 at %d, end %d at read %d", taper_steps, first_taper, floor_i, end, end_i);
+ }
+ 
+-- 
+2.43.0
+

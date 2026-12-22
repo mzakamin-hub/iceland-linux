@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 17:34:35 +0200
+Subject: [PATCH 2/3] hwmon: qcom-qpt: check the SDAM length against the
+ register space
+
+The SDAM nvmem device now has the size of its register space, the
+offsets counted from register 0. Compare the end of the QPT block with
+that size directly instead of adding the memory start again.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/hwmon/qcom-qpt-hwmon.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/hwmon/qcom-qpt-hwmon.c b/drivers/hwmon/qcom-qpt-hwmon.c
+index c8ae7cac87c3b..69c29279d9db4 100644
+--- a/drivers/hwmon/qcom-qpt-hwmon.c
++++ b/drivers/hwmon/qcom-qpt-hwmon.c
+@@ -602,7 +602,8 @@ static int qpt_get_sdam(struct qpt *qpt, const char *name, struct nvmem_device *
+ 	if (IS_ERR(*sdam))
+ 		return dev_err_probe(qpt->dev, PTR_ERR(*sdam), "no %s SDAM\n", name);
+ 
+-	if (QPT_SDAM_BASE + len > QPT_SDAM_MEM_START + nvmem_dev_size(*sdam))
++	/* the SDAM nvmem size is its register space (offsets from register 0) */
++	if (QPT_SDAM_BASE + len > nvmem_dev_size(*sdam))
+ 		return dev_err_probe(qpt->dev, -EINVAL, "%s SDAM is too small (%zu bytes)\n",
+ 				     name, nvmem_dev_size(*sdam));
+ 
+-- 
+2.43.0
+

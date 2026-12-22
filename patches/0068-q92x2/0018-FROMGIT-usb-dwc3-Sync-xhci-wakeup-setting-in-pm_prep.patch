@@ -1,0 +1,76 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Thinh Nguyen <Thinh.Nguyen@synopsys.com>
+Date: Sat, 12 Dec 2026 03:02:27 +0000
+Subject: [PATCH 18/27] FROMGIT: usb: dwc3: Sync xhci wakeup setting in
+ pm_prepare()
+
+The xhci wakeup setting is only set once, when the xhci device is
+created. If the user later changes the sysdev's power/wakeup, xhci
+keeps the old setting.
+
+Sync it from the sysdev in pm_prepare() instead, which runs before the
+xhci device suspends.
+
+Reported-by: Peter Chen <peter.chen@oss.qualcomm.com>
+Closes: https://lore.kernel.org/linux-usb/awZoaJ6Wlfuxvuit@hu-petche-lv.qualcomm.com/
+Signed-off-by: Thinh Nguyen <Thinh.Nguyen@synopsys.com>
+Fixes: f9aa41130ac6 ("usb: dwc3: Properly set system wakeup")
+Link: https://patch.msgid.link/06319dd1cd5a1b46b0421ccc4827dbbf6c941c47.1797044467.git.Thinh.Nguyen@synopsys.com
+Signed-off-by: Greg Kroah-Hartman <gregkh@linuxfoundation.org>
+(cherry picked from commit 8d3011d38061e6fb18476390034fd626d3096bc3 https://git.kernel.org/pub/scm/linux/kernel/git/gregkh/usb.git usb-next)
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/usb/dwc3/core.c |  5 +++++
+ drivers/usb/dwc3/host.c | 11 ++---------
+ 2 files changed, 7 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index eb19511aeb409..7a6bbad3e056b 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -2905,6 +2905,11 @@ int dwc3_pm_prepare(struct dwc3 *dwc)
+ {
+ 	struct device *dev = dwc->dev;
+ 
++	/* Let xhci follow the controller's wakeup setting */
++	if (dwc->current_dr_role == DWC3_GCTL_PRTCAP_HOST && dwc->xhci)
++		device_set_wakeup_enable(&dwc->xhci->dev,
++					 device_may_wakeup(dwc->sysdev));
++
+ 	/*
+ 	 * Indicate to the PM core that it may safely leave the device in
+ 	 * runtime suspend if runtime-suspended already in device mode.
+diff --git a/drivers/usb/dwc3/host.c b/drivers/usb/dwc3/host.c
+index 174e3ce4f36e2..4af39c90cb775 100644
+--- a/drivers/usb/dwc3/host.c
++++ b/drivers/usb/dwc3/host.c
+@@ -219,14 +219,10 @@ int dwc3_host_init(struct dwc3 *dwc)
+ 		goto err;
+ 	}
+ 
+-	if (dwc->sys_wakeup) {
+-		/* Restore wakeup setting if switched from device */
++	/* Restore wakeup setting if switched from device */
++	if (dwc->sys_wakeup)
+ 		device_wakeup_enable(dwc->sysdev);
+ 
+-		/* Pass on wakeup setting to the new xhci platform device */
+-		device_init_wakeup(&xhci->dev, true);
+-	}
+-
+ 	return 0;
+ err:
+ 	platform_device_put(xhci);
+@@ -240,9 +236,6 @@ void dwc3_host_exit(struct dwc3 *dwc)
+ 	if (!dwc->xhci)
+ 		return;
+ 
+-	if (dwc->sys_wakeup)
+-		device_init_wakeup(&dwc->xhci->dev, false);
+-
+ 	dwc3_enable_susphy(dwc, true);
+ 	platform_device_unregister(dwc->xhci);
+ 	dwc->xhci = NULL;
+-- 
+2.43.0
+

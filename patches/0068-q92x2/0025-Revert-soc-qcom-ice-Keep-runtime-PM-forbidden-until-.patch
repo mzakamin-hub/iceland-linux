@@ -1,0 +1,136 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 16 Dec 2026 14:02:07 +0200
+Subject: [PATCH 25/27] Revert "soc: qcom: ice: Keep runtime PM forbidden until
+ user space allows it"
+
+This reverts commit 38149d06d3c81b400543eacb639eef7dc0c33599.
+
+It builds on "soc: qcom: ice: Add runtime PM support", which the next
+commit reverts as qualcomm-linux/kernel qcom-next did (3da1e8c39162).
+Drop it first so that revert stays a plain one. The OPP-based ICE clock
+scaling (6ef93dbd46d7) stays: only its has_opp field shared the struct
+context with this change.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soc/qcom/ice.c | 53 ++++--------------------------------------
+ 1 file changed, 4 insertions(+), 49 deletions(-)
+
+diff --git a/drivers/soc/qcom/ice.c b/drivers/soc/qcom/ice.c
+index 0083f130be2dc..70a13e402b6f2 100644
+--- a/drivers/soc/qcom/ice.c
++++ b/drivers/soc/qcom/ice.c
+@@ -116,8 +116,6 @@ struct qcom_ice {
+ 	bool hwkm_init_complete;
+ 	u8 hwkm_version;
+ 	bool use_pm_runtime;
+-	/* core and iface clocks enabled (runtime PM and the consumer path) */
+-	bool clks_on;
+ 	bool has_opp;
+ };
+ 
+@@ -339,9 +337,6 @@ static int qcom_ice_enable_clocks(struct qcom_ice *ice)
+ {
+ 	int err;
+ 
+-	if (ice->clks_on)
+-		return 0;
+-
+ 	err = clk_prepare_enable(ice->core_clk);
+ 	if (err)
+ 		return err;
+@@ -352,27 +347,19 @@ static int qcom_ice_enable_clocks(struct qcom_ice *ice)
+ 		return err;
+ 	}
+ 
+-	ice->clks_on = true;
+ 	return 0;
+ }
+ 
+ static void qcom_ice_disable_clocks(struct qcom_ice *ice)
+ {
+-	if (!ice->clks_on)
+-		return;
+-
+ 	clk_disable_unprepare(ice->iface_clk);
+ 	clk_disable_unprepare(ice->core_clk);
+-	ice->clks_on = false;
+ }
+ 
+ static int qcom_ice_do_resume(struct qcom_ice *ice)
+ {
+ 	int err = 0;
+ 
+-	if (ice->clks_on)
+-		return 0;
+-
+ 	err = qcom_ice_enable_clocks(ice);
+ 	if (err)
+ 		return err;
+@@ -389,33 +376,10 @@ static int qcom_ice_do_resume(struct qcom_ice *ice)
+ 	return err;
+ }
+ 
+-/*
+- * Runtime PM of a dedicated ICE node is forbidden at probe, so power/control
+- * reads "on" and the engine behaves as before runtime PM support: its clocks
+- * follow the consumer's suspend / resume directly. With "auto" the clocks are
+- * gated by runtime PM whenever no consumer holds the engine.
+- */
+-static bool qcom_ice_rpm_forbidden(struct qcom_ice *ice)
+-{
+-	/* runtime_auto is a bit-field; a racy read only delays the gating */
+-	return !ice->dev->power.runtime_auto;
+-}
+-
+ int qcom_ice_resume(struct qcom_ice *ice)
+ {
+-	int err;
+-
+-	if (ice->use_pm_runtime) {
+-		err = pm_runtime_resume_and_get(ice->dev);
+-		if (err)
+-			return err;
+-
+-		/* "on": the clocks were gated by qcom_ice_suspend() */
+-		err = qcom_ice_do_resume(ice);
+-		if (err)
+-			pm_runtime_put_noidle(ice->dev);
+-		return err;
+-	}
++	if (ice->use_pm_runtime)
++		return pm_runtime_resume_and_get(ice->dev);
+ 
+ 	return qcom_ice_do_resume(ice);
+ }
+@@ -431,14 +395,8 @@ static int qcom_ice_do_suspend(struct qcom_ice *ice)
+ 
+ int qcom_ice_suspend(struct qcom_ice *ice)
+ {
+-	int err;
+-
+-	if (ice->use_pm_runtime) {
+-		err = pm_runtime_put_sync_suspend(ice->dev);
+-		if (qcom_ice_rpm_forbidden(ice))
+-			qcom_ice_do_suspend(ice);
+-		return err;
+-	}
++	if (ice->use_pm_runtime)
++		return pm_runtime_put_sync_suspend(ice->dev);
+ 
+ 	return qcom_ice_do_suspend(ice);
+ }
+@@ -959,9 +917,6 @@ static int qcom_ice_probe(struct platform_device *pdev)
+ 		xa_store(&ice_handles, phandle, ERR_PTR(err), GFP_KERNEL);
+ 		return err;
+ 	}
+-
+-	/* power/control "on" by default: resumes the engine now and keeps it */
+-	pm_runtime_forbid(&pdev->dev);
+ 	xa_store(&ice_handles, phandle, engine, GFP_KERNEL);
+ 
+ 	return 0;
+-- 
+2.43.0
+

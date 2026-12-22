@@ -1,0 +1,97 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 01:25:06 +0200
+Subject: [PATCH 12/16] leds: flash: leds-qcom-flash: change a lit torch's
+ level without a blink
+
+qcom_flash_led_brightness_set() turned the strobe and the module off and
+on again for every brightness write, so a torch that was already lit went
+dark for a moment at each change of its level (a brightness slider).
+
+Remember that the torch was lit by this path, and for a new non-zero
+level of a lit torch only update the current budget and the channel
+currents; the module, the strobe and the timeout stay as they are. Any
+other write (off, the first on), a flash strobe and an external (V4L2)
+strobe take the full path and forget the lit state.
+
+Re-implemented in our own code for the problem addressed by perpetua
+commit 6a8ca03400 ("leds: flash: leds-qcom-flash: keep torch enabled
+across brightness updates", denialwm/linux-perpetua), which carries no
+Signed-off-by.
+
+Link: https://github.com/denialwm/linux-perpetua
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/leds/flash/leds-qcom-flash.c | 28 +++++++++++++++++++++++++++-
+ 1 file changed, 27 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/leds/flash/leds-qcom-flash.c b/drivers/leds/flash/leds-qcom-flash.c
+index 4e62a210cf98d..0054087c32369 100644
+--- a/drivers/leds/flash/leds-qcom-flash.c
++++ b/drivers/leds/flash/leds-qcom-flash.c
+@@ -190,6 +190,8 @@ struct qcom_flash_led {
+ 	u8				*chan_id;
+ 	u8				chan_count;
+ 	bool				enabled;
++	/* lit by qcom_flash_led_brightness_set(), in torch mode, with the strobe on */
++	bool				torch_lit;
+ };
+ 
+ static int set_flash_module_en(struct qcom_flash_led *led, bool en)
+@@ -474,6 +476,8 @@ static int qcom_flash_strobe_set(struct led_classdev_flash *fled_cdev, bool stat
+ 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+ 	int rc;
+ 
++	led->torch_lit = false;
++
+ 	rc = set_flash_strobe(led, SW_STROBE, false);
+ 	if (rc)
+ 		return rc;
+@@ -590,6 +594,22 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 	bool enable = !!brightness;
+ 	int rc;
+ 
++	/*
++	 * A new level for a torch that is already lit: only the channel
++	 * currents change, the module and the strobe stay on. Turning them
++	 * off and on for every step made the torch blink at each brightness
++	 * change.
++	 */
++	if (enable && led->torch_lit) {
++		rc = update_allowed_flash_current(led, &current_ma, true);
++		if (rc < 0)
++			return rc;
++
++		return set_flash_current(led, current_ma, TORCH_MODE);
++	}
++
++	led->torch_lit = false;
++
+ 	rc = set_flash_strobe(led, SW_STROBE, false);
+ 	if (rc)
+ 		return rc;
+@@ -615,7 +635,11 @@ static int qcom_flash_led_brightness_set(struct led_classdev *led_cdev,
+ 	if (rc)
+ 		return rc;
+ 
+-	return set_flash_strobe(led, SW_STROBE, enable);
++	rc = set_flash_strobe(led, SW_STROBE, enable);
++	if (!rc)
++		led->torch_lit = enable;
++
++	return rc;
+ }
+ 
+ static const struct led_flash_ops qcom_flash_ops = {
+@@ -633,6 +657,8 @@ static int qcom_flash_external_strobe_set(struct v4l2_flash *v4l2_flash, bool en
+ 	struct qcom_flash_led *led = flcdev_to_qcom_fled(fled_cdev);
+ 	int rc;
+ 
++	led->torch_lit = false;
++
+ 	rc = set_flash_module_en(led, enable);
+ 	if (rc)
+ 		return rc;
+-- 
+2.43.0
+

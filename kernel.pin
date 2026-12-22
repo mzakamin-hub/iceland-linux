@@ -1,0 +1,289 @@
+# Upstream base the patch queue applies to (sourced by scripts/prepare.sh).
+UPSTREAM_URL=https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git
+UPSTREAM_TAG=v7.4
+UPSTREAM_COMMIT=87b69755cfd30f028f8f8822a7f1ea88036f7d88
+UPSTREAM_TREE=99d355a6289c2ad894a93a6032151a67367693b0
+
+# Tree hash expected after each series (proves the queue reproduces the source exactly).
+# 0001-infiniti = infiniti-mainline/linux master (OnePlus 15, same SoC) at this commit, rebased onto v7.3-rc6, then onto v7.3-rc7 (q89e: 132 of 135 kept)
+# (135 of 138: 0004 / 0005 / 0030 are upstream in rc6):
+INFINITI_URL=https://github.com/infiniti-mainline/linux
+INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
+# q89y (TRIAL) drops 0132 (split cluster power domain): 131 of the 132 kept; q89x's 0001 tree was b0efb1679372
+# q90b (TRIAL, 21 Oct 2026): the q89z queue rebased onto linux-next next-20261020 (7.4 content before 7.4-rc1;
+# 88 + 19 patches upstream there dropped, numbers kept with gaps) + 0004-q90b (the 21 Oct scan additions):
+# 0002-iceland = OnePlus Pad 4 series (map220v/sm8850-mainline iceland-7.2 ported + our fixes + upstream picks),
+# kernel q89b = 7.3.0-rc6-iceland-00377-g8e90101870e4 (see docs/Q89B-QUEUE.md) had f1c7fa5d8607;
+# kernel q89c-tb = q89b + 0255-0265 (tb323fu-linux), 7.3.0-rc6-iceland-00388-g9093690257a0 (docs/Q89C-TB-QUEUE.md) had 71601a654760;
+# kernel q89d2 = q89c-tb + 0266-0285, 7.3.0-rc6-iceland-00408-gf15df25b7b16 (docs/Q89D8-QUEUE.md) had f0bdbecc04ed;
+# kernel q89d3 = q89c-tb + 0266-0286, 7.3.0-rc6-iceland-00409-g9f9b14376d1a (docs/Q89D8-QUEUE.md) had fe91ba2d9aff;
+# kernel q89d5 = q89c-tb + 0266-0288, 7.3.0-rc6-iceland-00411-ge69f6f280d70 (docs/Q89D8-QUEUE.md) had f0749c7f6478;
+# kernel q89d8 = q89c-tb + 0266-0290, 7.3.0-rc6-iceland-00413-gfaa8eeee8c82 (docs/Q89D8-QUEUE.md) had d5caed260f61;
+# kernel q89d9 = q89c-tb + 0266-0291, 7.3.0-rc6-iceland-00414-g9e7350a6ab86 (docs/Q89D9-QUEUE.md) had b6e37a4f5805;
+# kernel q89e = q89d9's queue rebased onto v7.3-rc7 (merged-upstream patches dropped, numbers kept with gaps) + 0292 (iris colorimetry, N4), 7.3.0-rc7-iceland-00412-g4917dfb48aab had 35c112bd71ac;
+# kernel q89f = q89e + 0293-0305 (docs/Q89F-QUEUE.md), 7.3.0-rc7-iceland-00425-g8165b4e0b2d8 had c80529eb70fd;
+# kernel q89g = q89f + 0306-0306 (docs/Q89G-QUEUE.md), 7.3.0-rc7-iceland-00426-g520e85da9244 had e203c08d4835;
+# kernel q89h = q89g + 0307-0308, 7.3.0-rc7-iceland-00428-g8b6c6be9969d had c89a07894904;
+# kernel q89i = q89h + 0310-0311 (0309 / 0312 are config-fragment commits: no tree change), 7.3.0-rc7-iceland-00430-ge15255f5a056 had a4bcdd19dbcc;
+# kernel q89j = q89i + 0313, 7.3.0-rc7-iceland-00431-g47151df8a814 had 20f45cb33c2a;
+# kernel q89k = q89j + 0314-0318 (upstream list picks), 7.3.0-rc7-iceland-00436-gf1673c99e731 had b10d4f69d20a;
+# kernel q89l = q89k + 0319-0320 (battery energy at the nominal voltage), 7.3.0-rc7-iceland-00438-gc7bc30386efe had e3a391ff765e;
+# kernel q89m = q89l + 0321-0335 (post-blank DPU fixes, MDSS irq CPU latency, upstream stable fixes), 7.3.0-rc7-iceland-00453-ga028210c2e52 had 436d8fa98f8d;
+# kernel q89n = q89m + the q89n queue files (display stall, RTC offset), 7.3.0-rc7-iceland-00455-g5baf75b61533 had 7a08a700a889;
+# kernel q89o = q89n + the q89o queue file (GPU preemption: GMU ACTIVE wait), 7.3.0-rc7-iceland-00456-g7cb44cc55f8d had f9d182e59596;
+# kernel q89p = q89o + 0339-0346 (q6apm unmap, UCSI, drm_exec, msm VM_BIND, DPU flush switch, BT DT address), 7.3.0-rc7-iceland-00464-g16351b002939 had 0a8c20343d6c;
+# kernel q89q (TRIAL) = q89p + 0347 (msm.dpu_dsc_once), 7.3.0-rc7-iceland-00465-g12077ab9264e had fe09b544c3c4;
+# kernel q89r (TRIAL) = q89q + 0348-0349 (fastrpc freezable waits, Wi-Fi PCIe Gen2), 7.3.0-rc7-iceland-00467-g66b3328b54d9 had ee702ab62cab;
+# kernel q89s (TRIAL) = q89r + 0350-0362 (ath12k RX ring 8192, SMP2P sleep state, 0255 / 0262 as posted, UFS / cmd-db / wcd / iris fixes, DP mode-switch; + 1 fragment line), 7.3.0-rc7-iceland-00480-g390139cb1641 had 8c4ee8b8cce6;
+# kernel q89t (TRIAL) = q89s + 0363 (DPU video-mode slave torn down after both timing engines stop), 7.3.0-rc7-iceland-00481-gf27a488fdec9 had c87f6040bfd3;
+# kernel q89u (TRIAL) = q89t + 0365-0370 (iris OOB / unbind, power-supply unregister serialisation, ath12k re-inject DMA direction), 7.3.0-rc7-iceland-00487-gd9580aa77bd5 had 8ce3f56ce8ce;
+# kernel q89v (TRIAL) = q89u + 0371-0394 (display D-1 / D-3 / D-5 / D-6 / D-9, fastrpc / pas / ath12k / iris / dw9719 fixes, PCIe T_POWER_ON, CPU bwmon -> LLCC; + the K-1 / K-3 fragment section), 7.3.0-rc7-iceland-00511-g85d399a435db had 1c955d203639;
+# kernel q89w (TRIAL) = q89v + 0395-0402 (DP lanes from the Type-C pin assignment, link-training fallback, modes vs the trained link, link-status BAD, msm.dp_max_lanes; vtotal write window; + the USB-C device fragment section), 7.3.0-rc7-iceland-00519-gec0a0e306dd9 had f755e421b3f5;
+# kernel q89x (TRIAL) = q89w - 0349 (Gen2 limit) - 0357 (UFS v1) + 0404 0406-0412 (DSI PLL_SYSTEM_MUXES at PHY enable + msm.dsi_phy_muxes_first, codec DMA channel map reset, devfreq after the GPU init, UFS outstanding_reqs v2), 7.3.0-rc7-iceland-00529-g2968dd8b437e had ea9fec590a90;
+# kernel q89y (TRIAL) = q89x - 0001-infiniti 0132 (one cluster power domain for all 8 CPUs, the upstream / SuperTurtleDev topology), 7.3.0-rc7-iceland-00530-g242d83c86fe0:
+# q90c (TRIAL, 21 Oct 2026) = q90b + 0005-q90c: the display clock controller's own MX vote (dt-bindings + kaanapali.dtsi;
+# docs/DISPLAY-CX-VOTE-FIX-2026-10-21.md). No C change: q90b's Image and modules, new device trees only.
+# q90d (TRIAL, 22 Oct 2026) = q90c + 0006-q90d: dwc3-qcom keeps the interconnect votes across runtime suspend on
+# Kaanapali (the display glitch fix; dwc3_qcom.keep_icc_runtime=0 = upstream), serial: qcom-geni: Clear pending IRQs
+# while suspended (pw 1190182). docs/DISPLAY-CX-VOTE-FIX-2026-10-21.md.
+# q90e (TRIAL, 22 Oct 2026) = q90d + 0007-q90e: drm/msm/a8xx crash state capture opt-in (msm.a8xx_crashstate, default
+# off): the capture's GMU CX register read raised a synchronous external abort and GPU recovery never ran.
+# q90f (TRIAL, 22 Oct 2026) = q90e + 0008-q90f: A840 Kaanapali protect table (msm.a8xx_legacy_protect), no submit
+# replay on a GPU that was not reset (msm.a8xx_safe_recover).
+# q90g (TRIAL, 22 Oct 2026) = q90f + 0009-q90g: idle refresh round (input activity filter,
+# msm.dpu_idle_rr_qos_release: relax the 0335 latency request at the idle rate, default off).
+# q90h (TRIAL, 22 Oct 2026) = q90g + 0010-q90h: qcom_battmgr OPLUS power_now at the nominal voltage of
+# energy_now (qcom_battmgr.oplus_power_nominal, default Y), so that energy_now / power_now = charge_now / current_now.
+# q90i (TRIAL, 22 Oct 2026) = q90h + 0011-q90i: memlat devfreq read-back polling off by default (B1), and
+# configs/q90i.config (VA_BITS 48, HZ 250, PREEMPT_DYNAMIC with full preemption by default, ATH12K_DEBUG /
+# CoreSight / STM off; config only, no tree change).
+# q90j (TRIAL, 22 Oct 2026) = q90i without its six diagnostics-only patches: 0002-iceland 0353 (smp2p_sleepstate
+# A/B switches), 0003-glitchfix 0003 / 0004 (GLITCH-DIAG debugfs files), 0006-q90d rpmhpd.kaanapali_mmcx_cx_parent,
+# 0008-q90f msm.dpu_intf_diag, 0009-q90g raise_commit counters. Every TREE_AFTER from 0002 on is q90j's
+# (0006 / 0008 / 0009 re-exported); the config is q90i's. Kernel 7.3.0-next-20261020-iceland-00457-g8c8519cc8363.
+# q90k (TRIAL, 23 Oct 2026) = q90j + 0012-q90k: ath12k station power save in vif_cfg_changed (kernel-topics
+# 5838d806db9d; upstream had it and reverted it for WCN7850 throughput), PSCI SYSTEM_RESET2 vendor resets as
+# reboot-mode (kernel-topics tech/pm/power) + nvmem-reboot-mode cell length fix + psci.vendor_reset switch +
+# the iceland /psci/reboot-mode bootloader node, qcom-cci reset on runtime resume (pw 1189997), DPU single flush
+# of a shared video CTL (msm.dpu_dual_dsi_single_flush, default off), A840 KGSL workaround values
+# (msm.a8xx_kgsl_eco, default off; with it KGSL's whole A840 table), GMU BCL (msm.a8xx_kgsl_bcl, default
+# off), GPU_CLX_EN_REQ in the TZ request (msm.a8xx_clx_tz_flag, default off, only with msm.enable_clx=1),
+# iris: EOS only for the drain LAST buffer (seek fix for FFmpeg v4l2m2m). Config = q90j's.
+# Kernel 7.3.0-next-20261020-iceland-00474-g9bd5b02f1103.
+# q90l (TRIAL, 23 Oct 2026) = q90k + 0013-q90l: ath12k no 'sband is NULL' warning when the RX channel fallback
+# is the expected one (invalid PHY-metadata channel number, centre frequency within 160 MHz of the RX channel;
+# dev_dbg_ratelimited instead). Config = q90k's. Kernel 7.3.0-next-20261020-iceland-00475-g80df3fcf6e51.
+# q90m (TRIAL, 24 Oct 2026) = q90l + 0014-q90m: the Gunyah host stack as in-tree modules (android17-6.18 import,
+# adapted to 7.3, unload, vCPU status, GuestAccept; configs/q90m.config: CONFIG_GUNYAH and friends =m, nothing loads at
+# boot), msm.a8xx_clx_tz_flag default Y and the C binder + binderfs (revert of its removal). Kernel 7.3.0-next-20261020-iceland-00485-g317e59a58503.
+# q90n (TRIAL, 24 Oct 2026) = q90m + 0015-q90n: qmp-combo DP-only PCS + UFS ESI after reset (pw 1191470 /
+# 1191467), iris 64 capture buffers + VSP clock for high bitrates, lpass rx/tx/va/wsa macro clocks under runtime PM,
+# the PMIC BCL hwmon driver + pmih0108 node (probes only with qcom_bcl_hwmon.enable=1), gunyah_timer.ko; configs/q90n.config:
+# ANON_VMA_NAME, soft + buddy hard-lockup detectors, ARM64_PSEUDO_NMI (off until irqchip.gicv3_pseudo_nmi=1), BCL =m.
+# Kernel 7.3.0-next-20261020-iceland-00497-gd0cd8dc8fa4d.
+# q90o (TRIAL, 24 Oct 2026) = q90n + 0016-q90o: the q90n BCL hwmon driver, its pmih0108 node and switch
+# reverted (the built-in thermal qcom-spmi-bcl already binds the bcl@4700 nodes), gunyah rsc_mgr unregisters its PM
+# notifier on unload (suspend oops after modprobe -r). configs/q90o.config: no symbol (BCL gone with the driver).
+# Kernel 7.3.0-next-20261020-iceland-00501-g93375214c848.
+# q90p (TRIAL, 24 Oct 2026) = q90o + 0017-q90p: the iceland built-in defaults of the msm / panel
+# switches (CONFIG_DRM_MSM_ICELAND_DEFAULTS; preemption / CLX only with the vendor533 GPU pair), a
+# configurable default cpuidle governor, a build-time s2idle default. configs/q90p.config: those +
+# RCU_NOCB_CPU_DEFAULT_ALL, lazy RCU on by default. Kernel 7.3.0-next-20261020-iceland-00505-gd18e14392cfc.
+# q90q (TRIAL, 24 Oct 2026) = q90p + 0018-q90q: gunyah vm_mgr no WARN on unload, qmp-combo / qmp-usb system
+# PM callbacks, remoteproc pas DTB release, geni AUTOCTS, dwc3-qcom hcd check, ucsi_glink no suspend in a
+# notification, arm-smmu-qcom suspended fault-info, fastrpc duplicate maps, cpucp readq, q6apm guard.
+# configs/q90q.config: no symbol. Kernel 7.3.0-next-20261020-iceland-00516-g1d3dd350d42e.
+# q90r (TRIAL, 24 Oct 2026) = q90q + 0019-q90r: drm/msm Assorted fixes Oct 1-6 (pw 1192617), qrtr re-announce
+# (1191447), mac80211 MLO multicast dedup (1192424) + TX_CTL_AMPDU (1192062), qmp-combo DP-only v1 reverted + v2
+# (1192123), ufs core link recovery (1192082). configs/q90r.config: no symbol. Kernel 7.3.0-next-20261020-iceland-00529-gb04181fcf88f.
+# q90s4 (25 Oct 2026) = q90r + 0020-q90s: 0001 the gunyah-cma-mem binding made valid YAML / schema;
+# 0002 ucsi_glink: notifications quiesced across system sleep; 0003 ath12k: opt-in cold boot calibration
+# (ath12k.cold_boot_cal, default off); 0004 iris: opt-in decode-order output (qcom_iris.decode_order_output,
+# default off); 0005 gunyah: no release of still-donated / assigned memory; 0006 gunyah_qcom: failed demand-page
+# assign logging (debug_assign, default off). configs/q90s.config: CONFIG_VHOST_NET=m. Kernel 7.3.0-next-20261020-iceland-00535-ge0ecda4a8eb6.
+# q90t (25 Oct 2026) = q90s4 + 0021-q90t: UFS device-management timeouts in jiffies + runtime
+# resume errors propagated (pw 1192856 1/2/3/5), ICE enable order + runtime PM (pw 1191193 2/3, 3/3) and
+# optional tunables, all off by default: ICE power/control (auto), scmi_qcom_memlat_devfreq.stock_gating,
+# panel_novatek_nt36536.cabc_mode, ath12k.pcie_ltr_off, spi_geni_qcom.gpi_cpu_latency_us.
+# configs/q90t.config: BLK_WBT (not on by default), ZRAM_BACKEND_LZ4. Kernel 7.3.0-next-20261020-iceland-00546-gd4ae0205473d.
+# q90u (26 Oct 2026) = q90t + 0022-q90u: ath12k creates its device debugfs files once with their
+# directory; gunyah reports a missing resource manager log at info level. Every tunable stays at its
+# default (off). Kernel 7.3.0-next-20261020-iceland-00548-g18ffc096fcee.
+# q90v (26 Oct 2026) = q90u + 0023-q90v: gunyah refuses a protected VM whose shared guest memory
+# is private anonymous memory (clear message at VM start instead of an endless fault loop) and
+# keeps the start error. Every tunable stays at its default (off). Kernel 7.3.0-next-20261020-iceland-00549-g9bf8752f1b8a.
+# q90w2 (26 Oct 2026) = q90v + 0024-q90w2: dwc3 resume-hs-terminations on Kaanapali (Peter Chen's
+# patch), the wcd939x-usbss MG2_MISC address, wcd-clsh-v2 force IQ only without flyback users,
+# the wcd939x version read after the TX device attached, and the v1.1+ bandgap fine adjust.
+# Every tunable stays at its default (off). Kernel 7.3.0-next-20261020-iceland-00554-g87174e7e291d.
+# q90x (27 Oct 2026) = q90w2 + 0025-q90x: ktz8869_iceland starts at stock's default brightness
+# (1417 of 4095) instead of 2047. Config and device tree as q90w2. Kernel 7.3.0-next-20261020-iceland-00555-gbc55efdfac46.
+# q90y (28 Oct 2026) = q90x + 0026-q90y: Perpetua review picks - qrtr ns keeps announcing after a failed
+# send (Igor Opaniuk), dwc3-qcom VBUS override for the role entered, the battmgr charge current cooling
+# device and the weighted thermal sensor (neither used by the device tree). Config: + configs/q90y.config.
+# Kernel 7.3.0-next-20261020-iceland-00561-g94aa2d05027c.
+# q90z (30 Oct 2026) = q90y + 0027-q90z: bwmon zone1 3, iris NoC LPI poll, ICE OPP clock scaling with UFS +
+# the kaanapali ICE OPP table, qrtr re-announce v3 (replaces v1), dwc3 UTMI pipe clock in DP-only modes,
+# L2F always on. Config: + configs/q90z.config (SWIOTLB 2 MB dynamic, CMA 128 MB).
+# Kernel 7.3.0-next-20261020-iceland-00572-ga7adbdc40113.
+# q91c (2 Nov 2026): the queue re-based onto v7.4-rc1 (6628e7d4c6b2). Every series 0001-0027 is regenerated
+# from its rc1 replay (same file names); 12 patches merged upstream by rc1 are gone (numbers kept with gaps: three
+# q6apm unmap fixes, the nt36536 Kconfig fix, the cpucp readq, seven UFS fixes; 0023 replaced by upstream
+# 7cfdfdd65579). New: 0028-q91 (GPU, CPU boost, GENI, USB, robustness, audio and panel picks; runtime switches
+# msm.a8xx_ab_vote / msm.gmu_hfi_irq_fix default off; Qualcomm's INT2 path only with an opt-in DTB), 0029-q91b
+# (BT, ath12k, CAMSS, iris, DPU, UFS, dma-buf heap, battmgr reply matching), 0030-q91c (two reverts).
+# Config: + configs/q91c.config. Kernel 7.4.0-rc1-iceland-00618-g0ec14bab11a0.
+# q91d (7 Nov 2026) = q91c + 0031-q91d: cpufreq boost locking, EM boost ranking (upstream form), msm VM_BIND fixes, UCSI / dwc3 / DP PHY alt-mode fixes, pmic_glink_altmode, rpmh, UFS, ath12k, wcd939x / SoundWire, nt36536 pen reports, GMU interrupts masked before boot. Config: + configs/q91d.config.
+# Kernel 7.4.0-rc1-iceland-00645-ge71b4b12aba6.
+# q91e (7 Nov 2026) = q91d + 0032-q91e: GPI multi-owner I2C, GPI command matching, the Horae shell sensor driver, GMU supplier sync, dispcc DSI disable-unused, optional smaller dwc3 usb-ddr vote (default off). Config: + configs/q91e.config.
+# Kernel 7.4.0-rc1-iceland-00653-ga2dc53808442.
+# q91f (7 Nov 2026) = q91e + 0033-q91f: shell thermal zone, CPU and QMX backstops and the Horae sensor in the default DT, ramoops 2 MiB, SoundWire / LPI forced runtime suspend in system sleep, smp2p inbound reset only on restart, UFS clock gating held in system PM.
+# Kernel 7.4.0-rc1-iceland-00662-g80b909b46db4.
+# q91g (7 Nov 2026) = q91f + 0034-q91g: WAKE# on the Wi-Fi root port (wakeup kept off by iceland-device), ath12k wow_d0 / wow_flags (default off).
+# Kernel 7.4.0-rc1-iceland-00665-g50ce2e8e4624.
+# q91h (7 Nov 2026) = q91g + 0035-q91h: smp2p_sleepstate wakeup events only while suspending.
+# Kernel 7.4.0-rc1-iceland-00666-g427d22ea486f.
+# q91i (7 Nov 2026) = q91h + 0036-q91i: iris decode power rescale only with a queued bitstream, tsens low-threshold mask across suspend, UFS hibern8 / RX LineCfg, ath12k suspend-with-device-up warning.
+# Kernel 7.4.0-rc1-iceland-00671-g4375fef7101f.
+# q91j (8 Nov 2026) = q91i + 0037-q91j: async GPU crash state, WCN7850 / WCN7860 power-up delay, hci_qca IBS reset + debugfs UAF, MGMT power serialisation, ath12k scan unwind / MLO dp_peer, iris revert + LTR check, A8xx alpha precision, bwmon vote across suspend, msm metadata lock, tsens, adc5-gen3, UCSI, dwc3 End Transfer series, no DSPP GC on Kaanapali (Night Light via CTM).
+# Kernel 7.4.0-rc1-iceland-00701-gfa52dc2e4151.
+# q91k (8 Nov 2026) = q91j + 0038-q91k: WCN7860 QMI chunk size, battmgr USB connector temperature (+ OPLUS variant).
+# Kernel 7.4.0-rc1-iceland-00704-ga2e1ea44d3c3.
+# q91m-pd (9 Nov 2026) = q91k + 0039-q91m-pd: qcom_battmgr OPLUS keeps the PD 9 V contract at stock's cool-down level 4 (1500 mA), 9 V input-current ladder capped by the contract current, 9 V watch under load.
+# Kernel 7.4.0-rc1-iceland-00705-g12c6cf4cd190.
+# q91n (14 Nov 2026) = q91m-pd + 0040-q91n: 25 mainline security fixes (mac80211, cfg80211, tcp / ipv6, mm, essiv, btrfs, SIP, Bluetooth, smb), msm VM_BIND unmap busy, remoteproc / mdt_loader / smem bounds, ath12k resume crash recovery.
+# Kernel 7.4.0-rc1-iceland-00743-g06b3ff1eede5.
+# q92a rebase (23 Nov 2026): the queue re-based onto v7.4-rc4 (b6a9fa34ce41). Series 0001-0040 are regenerated
+# from the replay of q91n's 743 patches (same file names, numbers kept with gaps): 664 kept, 79 merged upstream,
+# replaced by the upstream version or cancelled by their revert (docs/Q92D-QUEUE.md). The tree hashes after
+# 0001-0040 on v7.4-rc1 are in the history of this file (branch iceland-7.4-rc1).
+# q91o (21 Nov 2026) = the v7.4-rc4 queue + 0041-q91o: 117 upstream / list picks and our fixes (Qualcomm platform bounds and UAF fixes, GICv3 ITS, UFS, msm VM_BIND lifetime, drm_sched / dma-fence, q6apm / LPASS across DSP restart, Bluetooth L2CAP, ath12k, iris, v4l2, dwc3).
+# q91o-plus (21 Nov 2026) = q91o + 0042-q91o-plus: dappermint's iceland-supervooc driver (imported unchanged, never loads by itself) + our gates on top, PCI qcom halt / link-off switches (off), GPU devfreq up-threshold parameter.
+# q91o-plus2 (22 Nov 2026) = q91o-plus + 0043-q91o-plus2: fastrpc, ath12k WoW recovery, SoundWire restart, pmic_glink / dwc3 sleep deferral, wedged GPU, stock-like PD 9 V request, PCIe shutdown L2, io-pgtable contiguous hint, MDSS ACTLR, GMU slumber fixes - each behind a switch that is off by default.
+# q91o-plus3 (22 Nov 2026) = q91o-plus2 + 0044-q91o-plus3: revert of the last-locked resident BOs of a VM_BIND submit.
+# q92a (23 Nov 2026) = q91o-plus3 + 0045-q92a: typec orientation switch init, ath12k link id bounds, qdsp6 node leaks, aux-hpd last HPD state, DPU stretched idle frame timeouts.
+# Kernel 7.4.0-rc4-iceland-00821-g7090d65132e4.
+# q92b (23 Nov 2026) = q92a + 0046-q92b: qcom_battmgr pmic_glink client use-after-free on unbind.
+# Kernel 7.4.0-rc4-iceland-00822-g58b8c04517b0.
+# q92c (23 Nov 2026) = q92b + 0047-q92c: smp2p_sleepstate ignores sensor stream edges during suspend.
+# Kernel 7.4.0-rc4-iceland-00823-g7b6ed5d9705d.
+# q92d (25 Nov 2026) = q92c + 0048-q92d: a8xx A850 IFPC / CP_PROTECT_PIPE reglist (Rob Clark), the DSI1 nodes after the DSI0 PHY.
+# Kernel 7.4.0-rc4-iceland-00827-g08a7adc3c104.
+# q92e (27 Nov 2026) = q92d + 0049-q92e: the USB-PD 9 V request reverted, dappermint's charge pump buses enabled, iceland-supervooc loads with qcom_battmgr and runs automatic sessions.
+# Kernel 7.4.0-rc4-iceland-00833-g9045ca65b252.
+# q92f (27 Nov 2026) = q92e + 0050-q92f: iceland-supervooc starts for a brick plugged in at boot.
+# Kernel 7.4.0-rc4-iceland-00834-gb016792b1df0.
+# q92g (27 Nov 2026) = q92f + 0051-q92g: iceland-supervooc session safety (host watchdog, charging-mode profile).
+# Kernel 7.4.0-rc4-iceland-00835-g7021a7e9a239.
+# q92h (28 Nov 2026) = q92g + 0052-q92h: glink channel reuse, remoteproc pas stop order, DSI TX buffer pin, geni I2C clock map, DP IRQ_HPD with the PHY off, camss sensor link rates.
+# Kernel 7.4.0-rc4-iceland-00841-ge64c81cb1043.
+# q92j (29 Nov 2026) = q92h + 0053-q92j: pwrkey wakeups, sched/fair and sched/topology, devfreq, cpuidle, kaanapali egpio, optional pcie_sm override.
+# Kernel 7.4.0-rc4-iceland-00848-gf4a7ee296e29.
+# q92k (29 Nov 2026) = q92j + 0054-q92k: efivars / efivarfs, SoundWire and remoteproc bounds fixes.
+# Kernel 7.4.0-rc4-iceland-00853-g7b225a54556f.
+# q92l (30 Nov 2026) = q92k + 0055-q92l: power and sleep picks, DP / GPU fixes, the nt36536 stylus series.
+# Kernel 7.4.0-rc4-iceland-00910-g29918b7e32bd.
+# q92m (8 Dec 2026) = q92l + 0056-q92m: peer GPU / display / sleep picks, switch review (removed, unconditional, on by default).
+# Kernel 7.4.0-rc4-iceland-00958-g673a9c28d20f.
+# q92n (8 Dec 2026) = q92m + 0057-q92n: SuperVOOC temperature limits, upstream fixes, DisplayPort MST.
+# Kernel 7.4.0-rc4-iceland-01008-g8132efa41eb1.
+# q92s rebase (14 Dec 2026): the queue re-based onto v7.4-rc7 (0c2bc7e77f8a). Series 0001-0057 are regenerated
+# from the replay of q92n's 1008 patches (same file names, numbers kept with gaps): 962 kept, 46 merged upstream or
+# replaced by the upstream version by v7.4-rc7 (docs/Q92X2-QUEUE.md). The tree hashes after 0001-0057 on
+# v7.4-rc4 are in the history of this file (branch iceland-7.4-rc4).
+# q92o (13 Dec 2026) = q92n + 0058-q92o: sound card system sleep PM, nt36536 deep sleep, ath12k scan / MHI / TX status rings, DPU CTM -> PCC, DP audio stop, aux-bridge runtime PM, PD 9 V as stock, ramoops, UFS, memlat limits.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01030-gc0c6edddcfbf; replayed on v7.4-rc7.
+# q92p (13 Dec 2026) = q92o + 0059-q92p: FastRPC lifetime / probe / context fixes from the lists (our lifetime port dropped), DSI command transfer, ath12k scan during firmware recovery.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01043-g4810e9cb33be; replayed on v7.4-rc7.
+# q92pf (13 Dec 2026) = q92p + 0060-q92pf: FastRPC DMA-handle reverse RPC (fastrpc.dma_handle_rrpc), extended context banks and IOVA mapping flags.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01050-g76a6c40f4a29; replayed on v7.4-rc7.
+# q92q (14 Dec 2026) = q92pf + 0061-q92q: battmgr input unsuspend on plug, PCIe / ath12k cold restart (off by default), IPCC wake, GPU init before the timestamp, UCSI restart, DPU SSPP serialisation, eUSB2 repeater reset, SoundWire runtime PM, torch, 36 Hz panel mode, regulator suspend states.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01066-g87d7538b573b; replayed on v7.4-rc7.
+# q92r (14 Dec 2026) = q92q + 0062-q92r: ath12k bus mastering off before a cold restart, LLCC extra_slices test parameter, FastRPC map totals in debugfs, a DT marker.
+# Built on v7.4-rc4 as 7.4.0-rc4-iceland-01070-g27dce3097317; replayed on v7.4-rc7.
+# q92s (14 Dec 2026) = q92r + 0063-q92s: ath12k firmware recovery series, dwc3 / PCIe / pmdomain s2idle fixes, battmgr ack and negative temperatures, GPU SMMU interconnect vote, GPU preemption teardown, nt36536 charger mode.
+# Kernel 7.4.0-rc7-iceland-01033-ge53370454c27.
+# q92t (15 Dec 2026) = q92s + 0064-q92t: SDAM device size, QPT SDAM length check, nt36536 charger mode at info level.
+# Kernel 7.4.0-rc7-iceland-01036-g291d58878c07.
+# q92u (15 Dec 2026) = q92t + 0065-q92u: the pmdomain power-on error propagation reverted, ath12k waits for the RDDM dump before a recovery.
+# Kernel 7.4.0-rc7-iceland-01038-g621efa774e94.
+# q92v (15 Dec 2026) = q92u + 0066-q92v: FastRPC DMA handles by reverse RPC by default, the A8XX always-on context counter, msm hangcheck period parameter.
+# Kernel 7.4.0-rc7-iceland-01041-gacfbc9f24662.
+# q92w (16 Dec 2026) = q92v + 0067-q92w: Bluetooth links kept across s2idle, GENI SPI panic path, a DDR floor with each bwmon vote, ath12k PCIe link-loss recovery, pmic_glink altmode ack retries, ath12k firmware off across sleep (optional).
+# Kernel 7.4.0-rc7-iceland-01047-g4c61e51d5829.
+# q92x2 (16 Dec 2026) = q92w + 0068-q92x2: SoundWire / LPASS LPI state after an ADSP restart, the sound card held until q6prm is up, the WCD headset jack recreated, GENI serial wake, hci_qca, rpmhpd NSP, UCSI, dwc3 wakeup, Adreno PDC, DP AUX, arm-smmu, UFS MCQ, THP, the qcom ICE runtime-PM reverts.
+# Kernel 7.4.0-rc7-iceland-01074-g93305fe31ae8.
+# q92y rebase (22 Dec 2026): the queue re-based onto v7.4 (87b69755cfd3). Series 0001-0068 are regenerated from the
+# replay of q92x2's 1074 patches (same file names, numbers kept with gaps): 1073 kept, 1 merged upstream by v7.4
+# (docs/Q92Y-QUEUE.md). The tree hashes after 0001-0068 on v7.4-rc7 are in the history of this file (branch
+# iceland-7.4-rc7).
+
+# Tree hash expected after each series on v7.4 (scripts/prepare.sh checks them):
+TREE_AFTER_0001_infiniti=3c724374979b772182e8f35877ce1062736f1694
+TREE_AFTER_0002_iceland=0590498ed870609d38b34c82367dbc5196d869bc
+TREE_AFTER_0003_glitchfix=8f547b3aa75e8e72239d9f967ce00e9d0d69d33a
+TREE_AFTER_0004_q90b=b8ac8f4660e8b9cf28560de320c9211c2493e4a6
+TREE_AFTER_0005_q90c=15acb6ba8378cac92f3cf15c7a55f7eecbac5dc8
+TREE_AFTER_0006_q90d=50aa0461a51a33d3e2ef87410583247fff56ffc1
+TREE_AFTER_0007_q90e=7367bd517975b2f55678a26bc580178f124962e3
+TREE_AFTER_0008_q90f=9729f4d74ff61b4f16ea9f72a46bcae9c9999129
+TREE_AFTER_0009_q90g=68680018d651e3e1757c69f1c355e1aacd6960df
+TREE_AFTER_0010_q90h=4cd1f38d5352682ee19a7490990785d624779113
+TREE_AFTER_0011_q90i=4ddfe1fa3e6626abbb4c560d2b6c6cc6b2123c94
+TREE_AFTER_0012_q90k=b515d3d1fc38182c06c226517b89c2f09a3cd2e3
+TREE_AFTER_0013_q90l=d206983eafeffce074c45fefe6f12947e9290266
+TREE_AFTER_0014_q90m=266c0b75e76eb73fabb80b361d76c960ed77e921
+TREE_AFTER_0015_q90n=96afe86da68934347a62fdc565194cfd38290ee7
+TREE_AFTER_0016_q90o=51adbad0159e62be13784630c28922f70d9cf934
+TREE_AFTER_0017_q90p=17c17ac29c2d787d29100321d0ed89351a6ec2ec
+TREE_AFTER_0018_q90q=6e39c0f7527fc8716f2a35afc4cd63f40042d16f
+TREE_AFTER_0019_q90r=3caf98dc9b23e550785966c41a685076fa97aaef
+TREE_AFTER_0020_q90s=f3d274c40131a0e91bbe7deb99fe988d1680a932
+TREE_AFTER_0021_q90t=2ba2ab0c8888baf1b9690513ee2ff20c3832ec01
+TREE_AFTER_0022_q90u=ba101393c3159fec1399fa89ff5e9afac595400b
+TREE_AFTER_0023_q90v=1530f256bbabf10af83059de925e5382cf824f85
+TREE_AFTER_0024_q90w2=2a2a98c9cb671cab87b89afe92f1fca0595f0326
+TREE_AFTER_0025_q90x=70cc8f40685c0d2eacd788c3ac561cea831d9532
+TREE_AFTER_0026_q90y=a5218a0d2808f5709cc9faa052bb058430178aed
+TREE_AFTER_0027_q90z=19e05662428af26a59fd4b35f3ed0fc784e6f660
+TREE_AFTER_0028_q91=b14c4e6ff769da017229536eb6f750a48273e434
+TREE_AFTER_0029_q91b=06578389ecf3947dcc4d8fe892ca0befcc47fc6e
+TREE_AFTER_0030_q91c=ebbdec5bf3b63e44171cd1014a74184120359861
+TREE_AFTER_0031_q91d=913cb9d6bc59abecb1579ab9a008ea950a34ac26
+TREE_AFTER_0032_q91e=1740d1d153420aa802bb9d3d01c624a09075052a
+TREE_AFTER_0033_q91f=53dd60cab237b494c9fe11cca7c1e58c6239e680
+TREE_AFTER_0034_q91g=9634a1b8dc5e1fdbafac9d07843db9488ec8ed53
+TREE_AFTER_0035_q91h=7d2068c7b37bcb5ae9fc44e57a38188f98565d0b
+TREE_AFTER_0036_q91i=66d5e4f06fc814efdaa7656fa884b19a39a72a4e
+TREE_AFTER_0037_q91j=b74d76178614841bfdf8d2a4dfaf9083a72a13ab
+TREE_AFTER_0038_q91k=6d75e45ba2011bc73046410aa6c9fb9393248ba5
+TREE_AFTER_0039_q91m_pd=4f0d7b4464db0272aa5ad8a21fad68033759417b
+TREE_AFTER_0040_q91n=da021ebcbfa8f4ac96ca25e6d366f88c17293575
+TREE_AFTER_0041_q91o=28cd40f9e75f3b675bc894e7c32bf82068794edc
+TREE_AFTER_0042_q91o_plus=cc24264435931082320e9b2b209716c4e921a3cd
+TREE_AFTER_0043_q91o_plus2=bc8b08a691e1c88cba68dec4da6685fad6266def
+TREE_AFTER_0044_q91o_plus3=4d3bc7ff10562ac261e5df7f815138864e458b84
+TREE_AFTER_0045_q92a=c6e019bd4106ec9f5c0a4d779df35dcff136e07e
+TREE_AFTER_0046_q92b=e87e63fc31a5cec85bf360082b53e3b33a581349
+TREE_AFTER_0047_q92c=804d0c412eca04157929008393aad718089bc19c
+TREE_AFTER_0048_q92d=948a824db4ca8d0b8c12826eb6a1af5f74e1db07
+TREE_AFTER_0049_q92e=5708ef683d42f44d35be3371a616499425988351
+TREE_AFTER_0050_q92f=2d3a9b8cee7f5c4b682a10b23d742aae63d59e8e
+TREE_AFTER_0051_q92g=bb62b2b50238935296877cb888054a2bc8229ecb
+TREE_AFTER_0052_q92h=cb4520fb3fa7b41de7fbfb98ca2990b3fd099261
+TREE_AFTER_0053_q92j=dab54a5ff0238fbf667c01eefd1630b505c49611
+TREE_AFTER_0054_q92k=42893c310db2d7328eeb3e8323d5221e494bda0a
+TREE_AFTER_0055_q92l=751e22cfe7eb535cffc5cb6a20f22c791789d8fe
+TREE_AFTER_0056_q92m=2bf4d7acd65b3f6205e874a35ba9dc9cc7ab2a7a
+TREE_AFTER_0057_q92n=6330688958e1f765d5cfc1f27866d777dcdabee9
+TREE_AFTER_0058_q92o=5c2f69ffc567fa650ad708e9bb80226514d3227c
+TREE_AFTER_0059_q92p=b77be2e020e5e6cd9cef9329772a30956f32a956
+TREE_AFTER_0060_q92pf=33a5a4b2cd92bc297f1e2c31a6339c3062e8e220
+TREE_AFTER_0061_q92q=c741f605f52bd2b6c461a8c97914255bd19c00f1
+TREE_AFTER_0062_q92r=9c06b20e7dd66fae8be63b241ff1695b2c057234
+TREE_AFTER_0063_q92s=0f49016d0ca9d55a8af264a1f2997a71d86f1f75
+TREE_AFTER_0064_q92t=e3950b3a5c10fadcef484deb2e0deb070cc0df99
+TREE_AFTER_0065_q92u=2722959ca2a77f8b76f31870b7afcf629d147385
+TREE_AFTER_0066_q92v=6ac5007d35d05e109abb9393298176d303055da4
+TREE_AFTER_0067_q92w=5a7ddc9cac15937c6e2feba6c5c006c9b9c46753
+TREE_AFTER_0068_q92x2=b3d3fc4a958efdaf179066ed970840389526e306

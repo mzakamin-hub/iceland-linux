@@ -1,0 +1,71 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christian Loehle <christian.loehle@arm.com>
+Date: Wed, 11 Nov 2026 11:59:01 +0000
+Subject: [PATCH 13/57] cpuidle: Skip miss accounting for timer broadcast
+ fallbacks
+
+A failed tick_broadcast_enter() can force a shallower state than the
+governor selected. Exclude successful broadcast fallbacks from above/below
+miss accounting while retaining their usage, residency and governor
+feedback.
+
+On Orion O6 with menu and TEO under normal workloads, 9,782 of 33,136
+broadcast fallbacks emitted below misses: 90.4% of all below misses and
+13.6% of the 72,059 total misses. Excluding these from the same
+795,370 complete idle episodes reduces the miss ratio from 9.06% to
+7.83%.
+
+Fixes: 04dab58a39d4 ("cpuidle: Add 'above' and 'below' idle state metrics")
+Signed-off-by: Christian Loehle <christian.loehle@arm.com>
+Link: https://patch.msgid.link/20261111115902.1904523-2-christian.loehle@arm.com
+Signed-off-by: Rafael J. Wysocki <rafael.j.wysocki@intel.com>
+(cherry picked from commit ae8288c06b36c72a0035d1510a839c99715e28ee)
+---
+ drivers/cpuidle/cpuidle.c | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/drivers/cpuidle/cpuidle.c b/drivers/cpuidle/cpuidle.c
+index c850b92a20b70..2d588abe5e2ed 100644
+--- a/drivers/cpuidle/cpuidle.c
++++ b/drivers/cpuidle/cpuidle.c
+@@ -226,6 +226,7 @@ noinstr int cpuidle_enter_state(struct cpuidle_device *dev,
+ 
+ 	struct cpuidle_state *target_state = &drv->states[index];
+ 	bool broadcast = !!(target_state->flags & CPUIDLE_FLAG_TIMER_STOP);
++	bool broadcast_failed = false;
+ 	ktime_t time_start, time_end;
+ 
+ 	instrumentation_begin();
+@@ -236,6 +237,7 @@ noinstr int cpuidle_enter_state(struct cpuidle_device *dev,
+ 	 * CPU as a broadcast timer, this call may fail if it is not available.
+ 	 */
+ 	if (broadcast && tick_broadcast_enter()) {
++		broadcast_failed = true;
+ 		index = find_deepest_state(drv, dev, target_state->exit_latency_ns,
+ 					   CPUIDLE_FLAG_TIMER_STOP, false);
+ 
+@@ -310,6 +312,13 @@ noinstr int cpuidle_enter_state(struct cpuidle_device *dev,
+ 		dev->states_usage[entered_state].time_ns += diff;
+ 		dev->states_usage[entered_state].usage++;
+ 
++		/*
++		 * The broadcast constraint forced a shallower state, do not
++		 * account for it as a cpu_idle_miss.
++		 */
++		if (broadcast_failed)
++			goto out;
++
+ 		if (diff < drv->states[entered_state].target_residency_ns) {
+ 			for (i = entered_state - 1; i >= 0; i--) {
+ 				if (dev->states_usage[i].disable)
+@@ -343,6 +352,7 @@ noinstr int cpuidle_enter_state(struct cpuidle_device *dev,
+ 		dev->states_usage[index].rejected++;
+ 	}
+ 
++out:
+ 	instrumentation_end();
+ 
+ 	return entered_state;
+-- 
+2.43.0
+

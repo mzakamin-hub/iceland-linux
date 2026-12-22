@@ -1,0 +1,158 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Thu, 26 Nov 2026 17:32:46 +0100
+Subject: [PATCH 28/48] power: supply: qcom_battmgr: take what a Kaanapali PD
+ source offers at 9 V
+
+The stock 9 V at 1.5 A gives 13.5 W, less than the 14.7 W the 5 V ramp
+takes from a plain wall charger. Read the source capabilities from the
+Oplus firmware (READ_BUFFER, 0x10004, as the 7.2 stack did) once VBUS is
+at 9 V, and ramp to the current of the fixed 9 V PDO, capped at the 3 A
+the buck takes at 5 V. The ramp ends on that current exactly when it
+falls between two steps. An unreadable offer keeps 1.5 A; other Oplus
+variants are unchanged.
+(ported from denialwm/linux-perpetua 6ab8073a939ed49c16825ffb42093bf3a60c92e2)
+[ported to q92m: default on, re-written for q92m's iceland charger setup (perpetua's OPLUS Kaanapali ramp does not exist here): with a PD charger type and VBUS at or above 7.5 V, the setup reads the source capabilities (OPLUS_READ_BUFFER 0x10004, the gauge buffer's layout, PDOs from its third word) and takes the fixed 9 V PDO's offer as the input power, capped at 20 W (owner rule: PD 9 V ~20 W, no 12 V) and still at stock's pd-iclmax-ma 2000 mA through qcom_battmgr_iceland_icl_ua(), so at most 18 W at 9 V; an unreadable offer, or one of 500 mA or less, keeps stock's 13.5 W. The charge current (stock PD fcc 3300 mA) and the AICL ladder are unchanged, no voltage is requested (q92l d7901d4967c8: the host asks for no PD voltage, owner decision of 27 Nov), and the SuperVOOC driver is not touched. Perpetua's 3 A cap at 9 V (27 W) is not taken. The original carries no Signed-off-by]
+---
+ drivers/power/supply/qcom_battmgr.c | 83 ++++++++++++++++++++++++++++-
+ 1 file changed, 82 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index 5171c85a06774..3dbd042b8c0e5 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -143,6 +143,9 @@ enum qcom_battmgr_variant {
+ #define NOTIF_OPLUS_CID_DETECT		0x53
+ 
+ #define OPLUS_GAUGE_READ		0x10000
++/* the source capabilities of the PD contract, in a buffer laid out as the gauge's; the PDOs start at its third word */
++#define OPLUS_READ_BUFFER		0x10004
++#define OPLUS_SOURCE_PDOS		7
+ #define OPLUS_GAUGE_WORDS		128
+ #define OPLUS_GAUGE_TEMP		0
+ #define OPLUS_GAUGE_CURRENT		1
+@@ -461,6 +464,8 @@ struct qcom_battmgr {
+ 	u32 oplus_value;
+ 	/* per-board charger limits (see qcom_battmgr_oplus_limits) and the host's charge inhibit */
+ 	bool chg_stock_limits;
++	/* the source PDOs of the last OPLUS_READ_BUFFER reply, 0 past the last */
++	u32 pd_source_pdos[OPLUS_SOURCE_PDOS];
+ 	/* the board has no wireless charging receiver: no wireless power supply */
+ 	bool no_wireless;
+ 	unsigned int chg_fcc_ua;	/* the charge current set at the last attach */
+@@ -518,7 +523,7 @@ static bool qcom_battmgr_property_read(u32 opcode)
+ static bool qcom_battmgr_read_request(u32 opcode)
+ {
+ 	return qcom_battmgr_property_read(opcode) || opcode == OPLUS_PROPERTY_GET ||
+-	       opcode == OPLUS_GAUGE_READ;
++	       opcode == OPLUS_GAUGE_READ || opcode == OPLUS_READ_BUFFER;
+ }
+ 
+ static int qcom_battmgr_request(struct qcom_battmgr *battmgr, void *data, size_t len)
+@@ -2563,6 +2568,30 @@ static bool qcom_battmgr_is_charger_notification(const void *data, size_t len, v
+ 	return notification == NOTIF_USB_PROPERTY || notification == NOTIF_WLS_PROPERTY;
+ }
+ 
++static void qcom_battmgr_oplus_buffer_callback(struct qcom_battmgr *battmgr,
++					       const struct qcom_battmgr_oplus_gauge_response *resp,
++					       size_t len)
++{
++	unsigned int i;
++	u32 size;
++
++	if (len != sizeof(*resp)) {
++		battmgr->error = -ENODATA;
++		goto out_complete;
++	}
++	size = le32_to_cpu(resp->size);
++	if (size < (2 + OPLUS_SOURCE_PDOS) * sizeof(__le32) || size > sizeof(resp->data)) {
++		battmgr->error = -ENODATA;
++		goto out_complete;
++	}
++	for (i = 0; i < OPLUS_SOURCE_PDOS; i++)
++		battmgr->pd_source_pdos[i] = le32_to_cpu(resp->data[i + 2]);
++	battmgr->error = 0;
++
++out_complete:
++	complete(&battmgr->ack);
++}
++
+ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
+ {
+ 	const struct pmic_glink_hdr *hdr = data;
+@@ -2586,6 +2615,8 @@ static void qcom_battmgr_callback(const void *data, size_t len, void *priv)
+ 
+ 	if (battmgr->variant == QCOM_BATTMGR_OPLUS && opcode == OPLUS_GAUGE_READ)
+ 		qcom_battmgr_oplus_gauge_callback(battmgr, data, len);
++	else if (battmgr->variant == QCOM_BATTMGR_OPLUS && opcode == OPLUS_READ_BUFFER)
++		qcom_battmgr_oplus_buffer_callback(battmgr, data, len);
+ 	else if (battmgr->variant == QCOM_BATTMGR_SC8280XP ||
+ 		 battmgr->variant == QCOM_BATTMGR_X1E80100)
+ 		qcom_battmgr_sc8280xp_callback(battmgr, data, len);
+@@ -2615,6 +2646,48 @@ static int qcom_battmgr_oplus_set(struct qcom_battmgr *battmgr, int property, u3
+  */
+ #define ICELAND_PD_ICL_MA		2000
+ #define ICELAND_PD_MV			9000
++/*
++ * A PD source that holds 9 V (VBUS above 7.5 V): stock's PD row gives it 13.5 W, 1500 mA. Take what its fixed 9 V
++ * PDO offers instead, up to 20 W (the owner's PD limit; no 12 V) and never above stock's pd-iclmax-ma of 2000 mA,
++ * so at most 18 W at 9 V. An unreadable or small offer keeps stock's 13.5 W.
++ */
++#define ICELAND_PD_9V_MIN_MV		7500
++#define ICELAND_PD_9V_MAX_MW		20000
++
++/* Called with @battmgr->lock held: the power a PD source at 9 V offers, or 0 */
++static unsigned int qcom_battmgr_iceland_pd_9v_offer_mw(struct qcom_battmgr *battmgr)
++{
++	struct qcom_battmgr_oplus_gauge_request request = {
++		.hdr.owner = cpu_to_le32(PMIC_GLINK_OWNER_BATTMGR),
++		.hdr.type = cpu_to_le32(PMIC_GLINK_REQ_RESP),
++		.hdr.opcode = cpu_to_le32(OPLUS_READ_BUFFER),
++		.size = cpu_to_le32(OPLUS_GAUGE_WORDS * sizeof(__le32)),
++	};
++	u32 *pdos = battmgr->pd_source_pdos;
++	unsigned int i, offer_ma = 0;
++	int ret;
++
++	memset(pdos, 0, sizeof(battmgr->pd_source_pdos));
++	ret = qcom_battmgr_request(battmgr, &request, sizeof(request));
++	if (ret) {
++		dev_info(battmgr->dev, "PD source offer unreadable (%d): stock's 9 V limit\n", ret);
++		return 0;
++	}
++
++	/* fixed supply PDOs: type 0, voltage in 50 mV units, current in 10 mA units */
++	for (i = 0; i < OPLUS_SOURCE_PDOS && pdos[i]; i++) {
++		if (pdos[i] >> 30 || ((pdos[i] >> 10) & 0x3ff) * 50 != ICELAND_PD_MV)
++			continue;
++		offer_ma = (pdos[i] & 0x3ff) * 10;
++		break;
++	}
++	dev_info(battmgr->dev, "PD source PDOs %08x %08x %08x %08x %08x %08x %08x, 9 V offer %u mA\n",
++		 pdos[0], pdos[1], pdos[2], pdos[3], pdos[4], pdos[5], pdos[6], offer_ma);
++	if (offer_ma <= 500)
++		return 0;
++
++	return min(offer_ma * ICELAND_PD_MV / 1000, ICELAND_PD_9V_MAX_MW);
++}
+ /* type changes followed during one attach; one more puts the "unknown" limits in force until the unplug */
+ #define ICELAND_TYPE_CHANGES_MAX	5
+ 
+@@ -2972,6 +3045,14 @@ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ 		type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+ 	battmgr->chg_type = type;
+ 	qcom_battmgr_iceland_type_limits(type, &power_mw, &fcc_ma);
++	/* a PD source at 9 V: what it offers there, within 20 W and stock's 2000 mA (qcom_battmgr_iceland_icl_ua()) */
++	if ((type == POWER_SUPPLY_USB_TYPE_PD || type == POWER_SUPPLY_USB_TYPE_PD_DRP ||
++	     type == POWER_SUPPLY_USB_TYPE_PD_PPS) && vbus_mv >= ICELAND_PD_9V_MIN_MV) {
++		unsigned int offer_mw = qcom_battmgr_iceland_pd_9v_offer_mw(battmgr);
++
++		if (offer_mw > power_mw)
++			power_mw = offer_mw;
++	}
+ 
+ 	battmgr->chg_fcc_ua = fcc_ma * 1000;
+ 	qcom_battmgr_iceland_check(battmgr,
+-- 
+2.43.0
+

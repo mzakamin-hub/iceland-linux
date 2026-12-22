@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:20:43 +0200
+Subject: [PATCH 06/13] drm/msm/dpu: fill the PCC from the CTM row by row
+
+The DRM colour transformation matrix is row-major: row i computes output
+channel i from the red, green and blue inputs. The PCC block takes one
+plane per output channel (cfg->r, g, b) and each plane's r / g / b
+members are the weights of the three inputs, so plane r must be filled
+from matrix[0..2], plane g from matrix[3..5] and plane b from
+matrix[6..8].
+
+_dpu_crtc_get_pcc_coeff() filled the planes by column. A diagonal matrix
+is the same either way, which hid it, but any matrix with off-diagonal
+terms (a saturation or hue change, a colour-intensity setting, an ICC
+profile) came out transposed.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 17 +++++++++++------
+ 1 file changed, 11 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index ea1326bf5cd67..b9c20d73b355f 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -826,16 +826,21 @@ static void _dpu_crtc_get_pcc_coeff(struct drm_crtc_state *state,
+ 	if (!ctm)
+ 		return;
+ 
++	/*
++	 * The CTM is row-major: row i builds output channel i from the three
++	 * inputs. A PCC plane (cfg->r, g, b) is one output channel and its
++	 * r / g / b members are the weights of the three inputs.
++	 */
+ 	cfg->r.r = CONVERT_S3_15(ctm->matrix[0]);
+-	cfg->g.r = CONVERT_S3_15(ctm->matrix[1]);
+-	cfg->b.r = CONVERT_S3_15(ctm->matrix[2]);
++	cfg->r.g = CONVERT_S3_15(ctm->matrix[1]);
++	cfg->r.b = CONVERT_S3_15(ctm->matrix[2]);
+ 
+-	cfg->r.g = CONVERT_S3_15(ctm->matrix[3]);
++	cfg->g.r = CONVERT_S3_15(ctm->matrix[3]);
+ 	cfg->g.g = CONVERT_S3_15(ctm->matrix[4]);
+-	cfg->b.g = CONVERT_S3_15(ctm->matrix[5]);
++	cfg->g.b = CONVERT_S3_15(ctm->matrix[5]);
+ 
+-	cfg->r.b = CONVERT_S3_15(ctm->matrix[6]);
+-	cfg->g.b = CONVERT_S3_15(ctm->matrix[7]);
++	cfg->b.r = CONVERT_S3_15(ctm->matrix[6]);
++	cfg->b.g = CONVERT_S3_15(ctm->matrix[7]);
+ 	cfg->b.b = CONVERT_S3_15(ctm->matrix[8]);
+ }
+ 
+-- 
+2.43.0
+

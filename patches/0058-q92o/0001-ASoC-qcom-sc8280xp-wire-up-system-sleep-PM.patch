@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: TheMojoMan <themojoman@gmx.net>
+Date: Tue, 24 Nov 2026 09:41:18 +0100
+Subject: [PATCH 01/13] ASoC: qcom: sc8280xp: wire up system sleep PM
+
+qcom_snd_parse_of() marks every DPCM link ignore_suspend, and the card
+driver installs no dev_pm_ops, so snd_soc_suspend() never runs for this
+card: open PCMs stay active across system sleep and card->suspend_post
+(our SEC TDM clock release) is dead code.
+
+Clear ignore_suspend on this card's links and install snd_soc_pm_ops so
+the core suspends the streams and runs suspend_post/resume_pre.
+
+Imported-from: armada patch 0528 (ASoC: qcom: sc8280xp: suspend the card
+and its streams)
+
+Signed-off-by: TheMojoMan <themojoman@gmx.net>
+[iceland: taken from TheMojoMan/oneplus-erhai-linux 53e5f978e8; applied as filed]
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/qcom/sc8280xp.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/sound/soc/qcom/sc8280xp.c b/sound/soc/qcom/sc8280xp.c
+index 677fae6722c49..af4e2e4c323ad 100644
+--- a/sound/soc/qcom/sc8280xp.c
++++ b/sound/soc/qcom/sc8280xp.c
+@@ -682,6 +682,9 @@ static void sc8280xp_add_be_ops(struct snd_soc_card *card)
+ 			link->be_hw_params_fixup = sc8280xp_be_hw_params_fixup;
+ 			link->ops = &sc8280xp_be_ops;
+ 		}
++
++		/* Nothing on these cards has to play across system suspend */
++		link->ignore_suspend = 0;
+ 	}
+ }
+ 
+@@ -962,6 +965,7 @@ static struct platform_driver snd_sc8280xp_driver = {
+ 	.driver = {
+ 		.name = "snd-sc8280xp",
+ 		.of_match_table = snd_sc8280xp_dt_match,
++		.pm = &snd_soc_pm_ops,
+ 	},
+ };
+ module_platform_driver(snd_sc8280xp_driver);
+-- 
+2.43.0
+
