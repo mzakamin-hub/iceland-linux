@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:28:52 +0200
+Subject: [PATCH 28/86] drm/msm/gem: skip the cache invalidation for buffers
+ that are thrown away
+
+Freeing a graphics buffer unmaps its pages with dma_unmap_sgtable() and
+DMA_BIDIRECTIONAL. The display and the GPU are not cache coherent on this
+SoC, so for every write-combined buffer that means one "dc ivac" per 64
+bytes: about half a million of them for one full-screen buffer of the
+3392x2400 panel (31 MiB). They run in the thread that drops the last
+reference, usually the GL driver thread of the compositor in the
+GEM_CLOSE ioctl, and in the shrinker when buffers are purged.
+
+The invalidation has a purpose only if the pages are read through the
+CPU's cacheable linear map afterwards. That happens when a buffer is
+evicted: swap copies the pages. It does not happen when the buffer is freed
+or purged. It does no good there either:
+
+ - The CPU cannot hold dirty lines of these pages. get_pages() has cleaned
+   them, and from then on the kernel and user space write to them through
+   write-combined mappings only. So nothing can be written back later over
+   the data of the next owner.
+ - Stale clean lines do no harm. The next owner of a page writes it first
+   (zeroing, copying, a DMA map that cleans the cache again) before anybody
+   reads it, as for every other page from the allocator.
+
+Tell put_pages() whether the contents are still needed and pass
+DMA_ATTR_SKIP_CPU_SYNC if they are not. Eviction keeps the invalidation:
+without it swap could store old data and the buffer would come back wrong.
+
+The idea and the evidence are from another port, for a tablet with the same
+panel size (erhai-linux commit 3b6787130797, OnePlus Pad 3): there 76 to
+90 % of the 40 to 80 ms stalls of the GL driver thread at window animations
+were spent in this invalidation. The effect on this tablet is not measured
+yet. The code is written from scratch, because that commit is not signed
+off.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/msm_gem.c | 29 ++++++++++++++++++++++-------
+ 1 file changed, 22 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_gem.c b/drivers/gpu/drm/msm/msm_gem.c
+index 8c14e373bd77e..4543ce98a69bc 100644
+--- a/drivers/gpu/drm/msm/msm_gem.c
++++ b/drivers/gpu/drm/msm/msm_gem.c
+@@ -160,11 +160,21 @@ static void sync_for_device(struct msm_gem_object *msm_obj)
+ 	dma_map_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
+ }
+ 
+-static void sync_for_cpu(struct msm_gem_object *msm_obj)
++/*
++ * Unmapping invalidates the CPU cache line by line, which takes milliseconds
++ * for a full-screen buffer. Whoever reads the pages through the cacheable
++ * linear map afterwards needs that, as swap-out does. Pages that are thrown
++ * away do not: since sync_for_device() everybody writes to them through
++ * write-combined mappings, so the cache can only hold clean lines of them and
++ * nothing is written back over the data of a later owner. And a later owner
++ * writes the page before it reads it.
++ */
++static void sync_for_cpu(struct msm_gem_object *msm_obj, bool keep_contents)
+ {
+ 	struct device *dev = msm_obj->base.dev->dev;
+ 
+-	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL, 0);
++	dma_unmap_sgtable(dev, msm_obj->sgt, DMA_BIDIRECTIONAL,
++			  keep_contents ? 0 : DMA_ATTR_SKIP_CPU_SYNC);
+ }
+ 
+ static void update_lru_active(struct drm_gem_object *obj)
+@@ -264,7 +274,12 @@ error:
+ 	return ERR_PTR(ret);
+ }
+ 
+-static void put_pages(struct drm_gem_object *obj)
++/*
++ * Give the backing pages back. @keep_contents must be true if the object lives
++ * on and gets the same data back later (eviction to swap), and may be false if
++ * nobody will look at the data again (the object is freed or purged).
++ */
++static void put_pages(struct drm_gem_object *obj, bool keep_contents)
+ {
+ 	struct msm_gem_object *msm_obj = to_msm_bo(obj);
+ 
+@@ -281,7 +296,7 @@ static void put_pages(struct drm_gem_object *obj)
+ 		 * GPU, etc. are not coherent:
+ 		 */
+ 		if (msm_obj->flags & MSM_BO_WC)
+-			sync_for_cpu(msm_obj);
++			sync_for_cpu(msm_obj, keep_contents);
+ 
+ 		sg_free_table(msm_obj->sgt);
+ 		kfree(msm_obj->sgt);
+@@ -892,7 +907,7 @@ void msm_gem_purge(struct drm_gem_object *obj)
+ 
+ 	drm_vma_node_unmap(&obj->vma_node, dev->anon_inode->i_mapping);
+ 
+-	put_pages(obj);
++	put_pages(obj, false);
+ 
+ 	mutex_lock(&dev->gem_lru_mutex);
+ 	/* A one-way transition: */
+@@ -928,7 +943,7 @@ void msm_gem_evict(struct drm_gem_object *obj)
+ 
+ 	drm_vma_node_unmap(&obj->vma_node, dev->anon_inode->i_mapping);
+ 
+-	put_pages(obj);
++	put_pages(obj, true);
+ }
+ 
+ void msm_gem_vunmap(struct drm_gem_object *obj)
+@@ -1149,7 +1164,7 @@ static void msm_gem_free_object(struct drm_gem_object *obj)
+ 			drm_prime_gem_destroy(obj, msm_obj->sgt);
+ 	} else {
+ 		msm_gem_vunmap(obj);
+-		put_pages(obj);
++		put_pages(obj, false);
+ 	}
+ 
+ 	/*
+-- 
+2.43.0
+

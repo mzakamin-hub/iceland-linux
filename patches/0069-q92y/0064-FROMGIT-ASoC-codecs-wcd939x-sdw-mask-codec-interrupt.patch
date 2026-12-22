@@ -1,0 +1,64 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Sat, 31 Oct 2026 22:01:33 -0400
+Subject: [PATCH 64/86] FROMGIT: ASoC: codecs: wcd939x-sdw: mask codec
+ interrupts until the codec binds
+
+After an ADSP restart the WCD939x TX SoundWire device can attach and
+raise its implementation-defined interrupt before the codec has bound
+and created the interrupt chip that acknowledges the codec interrupts.
+wcd_interrupt_callback() then has no domain and returns, nothing clears
+the pending codec interrupt, and the device alerts again at once. On
+SM8750 MTP the TX controller then reported device 1 (the WCD939x TX
+device) in the Alert state every 40 us for 49 seconds:
+
+  soundwire sdw-master-3-0: status 0 2 0 0 0
+  ... (repeated from 713.56 s to 762.68 s)
+
+and the codec only bound at the next restart, so the sound card did
+not come back.
+
+Mask the codec interrupts while there is no domain. The interrupt chip
+writes all masks when the codec binds and unmasks what it handles.
+With this change, ten ADSP restarts in a row brought the card back
+each time, and the Alert state was seen only 6 times in the whole run.
+
+Fixes: be2af391cea0 ("ASoC: codecs: Add WCD939x Soundwire devices driver")
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+(cherry picked from commit 0bfc4e04cb2a615105e917ca568a46c7c42d61eb https://github.com/EmbeddedAndroid/linux)
+[iceland: applies unchanged; not posted to the lists as of 22 Dec 2026. Follow-up of the commit before for the
+ WCD939x that this tablet has]
+---
+ sound/soc/codecs/wcd939x-sdw.c | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/codecs/wcd939x-sdw.c b/sound/soc/codecs/wcd939x-sdw.c
+index 495761e96bdd2..ea279a6626040 100644
+--- a/sound/soc/codecs/wcd939x-sdw.c
++++ b/sound/soc/codecs/wcd939x-sdw.c
+@@ -194,9 +194,21 @@ EXPORT_SYMBOL_GPL(wcd939x_sdw_set_sdw_stream);
+ static int wcd9390_interrupt_callback(struct sdw_slave *slave,
+ 				      struct sdw_slave_intr_status *status)
+ {
++	static const u8 masks[] = { 0xff, 0xff, 0xff };
+ 	struct wcd939x_sdw_priv *wcd = dev_get_drvdata(&slave->dev);
++	struct irq_domain *slave_irq = wcd->slave_irq;
+ 
+-	return wcd_interrupt_callback(slave, wcd->slave_irq, WCD939X_DIGITAL_INTR_STATUS_0,
++	/*
++	 * Until the codec binds there is no interrupt chip to acknowledge the
++	 * codec interrupts, and a pending one keeps the device alerting:
++	 * mask them. Creating the chip at bind writes the masks again.
++	 */
++	if (!slave_irq) {
++		sdw_nwrite(slave, WCD939X_DIGITAL_INTR_MASK_0, sizeof(masks), masks);
++		return 0;
++	}
++
++	return wcd_interrupt_callback(slave, slave_irq, WCD939X_DIGITAL_INTR_STATUS_0,
+ 			WCD939X_DIGITAL_INTR_STATUS_1, WCD939X_DIGITAL_INTR_STATUS_2);
+ }
+ 
+-- 
+2.43.0
+

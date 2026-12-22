@@ -1,0 +1,96 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Evgenii <kumiro@me.com>
+Date: Tue, 22 Dec 2026 10:03:40 +0700
+Subject: [PATCH 01/86] FROMGIT: wifi: ath12k: set a station's TX power limit
+ on its vdev
+
+When an access point advertises a Power Constraint or Country element,
+mac80211 reports the resulting limit with BSS_CHANGED_TXPOWER right after
+the association. ath12k turns that into the radio-wide
+WMI_PDEV_PARAM_TXPOWER_LIMIT2G/5G.
+
+On the OnePlus 15 (WCN7860, WLAN.GNG.2.0-01536) writing those while
+associated broke the link: a TP-Link on channel 44 (Country DE, Power
+Constraint 3 dB) associated, then "Limiting TX power to 20", pdev params
+3 and 4 set to 40, no EAPOL, a beacon-miss roam event about seven seconds
+later and a disconnect with reason 4. A hostapd access point on the same
+channel without those elements was not affected, and the phone joins the
+same TP-Link on stock Android.
+
+The vendor driver writes the pdev limits once at start and sends a
+station's limit as the vdev's WMI_VDEV_PARAM_TX_PWRLIMIT, in dBm
+(qcacld-3.0 wma_vdev_set_bss_params()). Do the same for station vdevs
+below 6 GHz; on 6 GHz WMI_VDEV_SET_TPC_POWER_CMDID already covers it.
+Without a limit, send the channel's regulatory maximum, so that an
+earlier one does not stick.
+
+Keep such a station out of ath12k_mac_txpower_recalc(), also when its
+vdev is created: link_conf may still hold the previous access point's
+limit then, which would end up in the pdev limits. AP and other vdevs
+keep using the pdev limits as before, on all chips.
+
+Signed-off-by: Evgenii <kumiro@me.com>
+[https://github.com/denialwm/linux-perpetua/pull/252, commit a457ff285a52bb87c790dbb2dfe105b1850c1e99 (second version, 22 Dec 2026), unchanged]
+---
+ drivers/net/wireless/ath/ath12k/mac.c | 38 ++++++++++++++++++++++++---
+ 1 file changed, 35 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 20be686cb8152..f4c592b05fd07 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -5113,8 +5113,37 @@ skip_vdev_up:
+ 		ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac vdev_id %i txpower %d\n",
+ 			   arvif->vdev_id, info->txpower);
+ 
+-		arvif->txpower = info->txpower;
+-		ath12k_mac_txpower_recalc(ar);
++		/* A station's limit comes from its access point (Power
++		 * Constraint, Country) and applies to that link only. The
++		 * vendor driver writes the radio-wide TXPOWER_LIMIT2G/5G once
++		 * at start and gives a station's limit to its vdev; writing
++		 * the pdev limits after the association broke the link on
++		 * WCN7860. 6 GHz goes through WMI_VDEV_SET_TPC_POWER_CMDID at
++		 * vdev start instead.
++		 */
++		if (ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
++		    !ath12k_mac_vif_link_chan(vif, arvif->link_id, &def) &&
++		    def.chan->band != NL80211_BAND_6GHZ) {
++			int txpower = info->txpower;
++
++			/* Without a limit, replace an earlier one */
++			if (txpower <= 0 || txpower == INT_MAX)
++				txpower = def.chan->max_reg_power;
++
++			/* Keep this link out of the pdev limit of other vdevs */
++			arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
++
++			ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++							    WMI_VDEV_PARAM_TX_PWRLIMIT,
++							    txpower);
++			if (ret)
++				ath12k_warn(ar->ab,
++					    "failed to set vdev %d tx power limit %d: %d\n",
++					    arvif->vdev_id, txpower, ret);
++		} else {
++			arvif->txpower = info->txpower;
++			ath12k_mac_txpower_recalc(ar);
++		}
+ 	}
+ 
+ 	if (changed & BSS_CHANGED_MCAST_RATE &&
+@@ -10916,7 +10945,10 @@ int ath12k_mac_vdev_create(struct ath12k *ar, struct ath12k_link_vif *arvif)
+ 		break;
+ 	}
+ 
+-	if (link_conf)
++	/* A station's limit is set on its vdev once the access point is known.
++	 * Until then link_conf may still hold the previous one's.
++	 */
++	if (link_conf && ahvif->vdev_type != WMI_VDEV_TYPE_STA)
+ 		arvif->txpower = link_conf->txpower;
+ 	else
+ 		arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
+-- 
+2.43.0
+

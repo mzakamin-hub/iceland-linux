@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dickson Wu <dickson.wu@certik.com>
+Date: Fri, 27 Nov 2026 15:46:47 +0000
+Subject: [PATCH 06/86] FROMGIT: Bluetooth: hci_event: Requeue failed name
+ resolutions
+
+When a Remote Name Request fails, hci_check_pending_name() removes the
+inquiry entry from the resolve list and changes its state to
+NAME_NOT_KNOWN, but does not add it to the unknown list.
+
+If an Extended Inquiry Result later supplies a complete name for the
+same address, hci_inquiry_cache_update() treats the NAME_NOT_KNOWN
+entry as linked and deletes it again. This corrupts the list in
+hci_rx_work.
+
+Add the entry to the unknown list after the failed resolution, so a
+later result unlinks it exactly once.
+
+Fixes: c3e7c0d90b14 ("Bluetooth: Set name_state to unknown when entry name is empty")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dickson Wu <dickson.wu@certik.com>
+Signed-off-by: Luiz Augusto von Dentz <luiz.von.dentz@intel.com>
+(cherry picked from commit 344f98be337bdc9879d58aaedbc9463550f9ab69)
+[linux-next, next-20261221, unchanged]
+---
+ net/bluetooth/hci_event.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
+index 6c2b58029789c..ece1cf04eaa33 100644
+--- a/net/bluetooth/hci_event.c
++++ b/net/bluetooth/hci_event.c
+@@ -2568,6 +2568,8 @@ static void hci_check_pending_name(struct hci_dev *hdev, struct hci_conn *conn,
+ 	list_del(&e->list);
+ 
+ 	e->name_state = name ? NAME_KNOWN : NAME_NOT_KNOWN;
++	if (!name)
++		list_add(&e->list, &discov->unknown);
+ 	mgmt_remote_name(hdev, bdaddr, ACL_LINK, 0x00, e->data.rssi,
+ 			 name, name_len);
+ 
+-- 
+2.43.0
+

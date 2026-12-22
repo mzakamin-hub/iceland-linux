@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:36:51 +0200
+Subject: [PATCH 05/86] wifi: ath12k: count a pending frame before it is handed
+ to the device
+
+num_tx_pending is raised after ath12k_hal_srng_access_end() has given the
+frame to the chip. If the chip is quick, another CPU handles the
+completion first. With nothing else in flight the counter then goes from
+0 to -1 and only afterwards back to 0. Whoever starts to wait for an empty
+queue in that moment sees -1 and sleeps, and the step from -1 to 0 wakes
+nobody, so a disconnect or a system suspend sits out the full 5 seconds
+of ATH12K_FLUSH_TIMEOUT. With other frames in flight the counter can also
+reach 0, and wake a waiter, while a frame is still on its way.
+
+Raise the counter once the descriptor is filled in and before the ring is
+published. Nothing between that point and the return can fail, so the
+error paths do not have to lower it again.
+
+This was never seen on our tablet.
+
+The order was pointed out in an unsigned patch in the Omarchy kernel
+queue (https://github.com/omacom/omarchy-pkgs/pull/5494, patch 3084).
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c b/drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c
+index 8c383a95c0af7..6f9a3cc7a6e92 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_tx.c
+@@ -444,6 +444,11 @@ skip_htt_meta:
+ 
+ 	ath12k_wifi7_hal_tx_cmd_desc_setup(ab, hal_tcl_desc, &ti);
+ 
++	/* Count the frame before the device sees it: its completion may be
++	 * handled on another CPU before this one gets any further.
++	 */
++	atomic_inc(&dp_pdev->num_tx_pending);
++
+ 	ath12k_hal_srng_access_end(ab, tcl_ring);
+ 
+ 	spin_unlock_bh(&tcl_ring->lock);
+@@ -451,8 +456,6 @@ skip_htt_meta:
+ 	ath12k_dbg_dump(ab, ATH12K_DBG_DP_TX, NULL, "dp tx msdu: ",
+ 			skb->data, skb->len);
+ 
+-	atomic_inc(&dp_pdev->num_tx_pending);
+-
+ 	return 0;
+ 
+ fail_unmap_dma_ext:
+-- 
+2.43.0
+

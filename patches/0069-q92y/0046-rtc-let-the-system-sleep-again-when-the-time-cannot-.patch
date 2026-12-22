@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:38:09 +0200
+Subject: [PATCH 46/86] rtc: let the system sleep again when the time cannot be
+ read
+
+Setting the clock and every RTC interrupt call pm_stay_awake() for the RTC
+and queue rtc_timer_do_work(), which calls pm_relax() at its end. Since
+e8ba8a2bc4f6 ("rtc: check if __rtc_read_time was successful in
+rtc_timer_do_work()") the work returns early when the time cannot be read,
+without that pm_relax(). The RTC's wakeup source then stays active until
+reboot, and reading /sys/power/wakeup_count blocks. Plasma reads it before
+every sleep: in the port named below it waited 25 s for a timeout each
+time.
+
+This tablet has a way into that path. Its PMIC only counts seconds, and the
+offset to the real time lives in non-volatile memory. Since "rtc: pm8xxx:
+give no time while the nvmem offset is unset" the driver returns -EINVAL
+while that offset is missing, which has happened on one boot. An RTC alarm
+that fires in such a boot would leave the wakeup source active. This has
+not been seen; it follows from the code.
+
+Call pm_relax() on the early return as well.
+
+The missing call was found by the tablet port armada-tb321fu (patch 0838,
+not signed off), where the RTC of the UEFI firmware cannot be read.
+Linux-next of 21 Dec 2026 still has the fault.
+
+Fixes: e8ba8a2bc4f6 ("rtc: check if __rtc_read_time was successful in rtc_timer_do_work()")
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/rtc/interface.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/rtc/interface.c b/drivers/rtc/interface.c
+index 96626f8068f93..dd9bb8f948de0 100644
+--- a/drivers/rtc/interface.c
++++ b/drivers/rtc/interface.c
+@@ -980,6 +980,8 @@ void rtc_timer_do_work(struct work_struct *work)
+ again:
+ 	err = __rtc_read_time(rtc, &tm);
+ 	if (err) {
++		/* Whoever queued this work has called pm_stay_awake() */
++		pm_relax(rtc->dev.parent);
+ 		mutex_unlock(&rtc->ops_lock);
+ 		return;
+ 	}
+-- 
+2.43.0
+

@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:59:45 +0200
+Subject: [PATCH 51/86] Input: nt36536: attach the touchscreen to its
+ controller
+
+The pen device got the SPI device as its parent in "give the touch and
+pen devices an identity and the pen its parent", the touchscreen did not.
+It therefore sits under /sys/devices/virtual/input, like the devices that
+user space makes with uinput, and nothing connects it to the pen.
+
+Set the parent, and name the two devices as the input core documents it:
+"spi0.0/input0" for the touchscreen and "spi0.0/input1" for the pen
+instead of "input/ts" and "input/pen". libinput builds its device groups
+from the part in front of "/input", so touchscreen and pen now form one
+group. The pairing of pen and touch for palm rejection worked before,
+because libinput takes the first touchscreen it finds; now it no longer
+depends on the order.
+
+None of our packages uses the old names or the old path. The scripts that
+skip /sys/devices/virtual/input look for keyboards, and this device has no
+letter keys.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index daa1f2a458722..c3ebf511d0e10 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1977,13 +1977,15 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 	nvt_set_abs_res(ts, ts->input_dev, ABS_MT_POSITION_X, ABS_MT_POSITION_Y);
+ #endif //TOUCH_MAX_FINGER_NUM > 1
+ 
+-	sprintf(ts->phys, "input/ts");
++	snprintf(ts->phys, sizeof(ts->phys), "%s/input0", dev_name(&client->dev));
+ 	ts->input_dev->name = NVT_TS_NAME;
+ 	ts->input_dev->phys = ts->phys;
+ 	ts->input_dev->id.bustype = BUS_SPI;
+ 	/* Novatek's vendor id and the controller, so userspace (libwacom) can tell the devices apart */
+ 	ts->input_dev->id.vendor = NVT_ID_VENDOR;
+ 	ts->input_dev->id.product = NVT_ID_PRODUCT;
++	/* the touchscreen belongs to the controller, as the pen below */
++	ts->input_dev->dev.parent = &client->dev;
+ 
+ 	//---register input device---
+ 	ret = input_register_device(ts->input_dev);
+@@ -2017,7 +2019,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 		input_set_abs_params(ts->pen_input_dev, ABS_TILT_Y, PEN_TILT_MIN, PEN_TILT_MAX, 0, 0);
+ 		nvt_set_abs_res(ts, ts->pen_input_dev, ABS_X, ABS_Y);
+ 
+-		sprintf(ts->pen_phys, "input/pen");
++		snprintf(ts->pen_phys, sizeof(ts->pen_phys), "%s/input1", dev_name(&client->dev));
+ 		ts->pen_input_dev->name = NVT_PEN_NAME;
+ 		ts->pen_input_dev->phys = ts->pen_phys;
+ 		ts->pen_input_dev->id.bustype = BUS_SPI;
+-- 
+2.43.0
+

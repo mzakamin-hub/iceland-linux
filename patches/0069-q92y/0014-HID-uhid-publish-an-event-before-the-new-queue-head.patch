@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:38:36 +0200
+Subject: [PATCH 14/86] HID: uhid: publish an event before the new queue head
+
+uhid carries the input devices that are driven from user space. For us
+these are the Bluetooth low-energy keyboards and pens, which bluetoothd
+feeds through /dev/uhid.
+
+uhid_queue() stores the event pointer in the ring and then moves head,
+both under qlock. uhid_char_read() compares head with tail and loads the
+pointer without taking qlock, so the lock does not order the two stores
+for it. On arm64 another CPU may see the new head before the pointer. The
+reader then finds an "event" in an empty slot and copies from address 0.
+That is a kernel fault: the reading process, for us bluetoothd, is killed
+in the middle of the read, and all Bluetooth connections go down with it.
+If the reader has several threads, the device also stays locked until the
+next restart.
+
+Store head with release semantics and load it with acquire semantics in
+the reader. That orders the slot and the contents of the event before the
+index. The other places that look at head (poll and the two checks before
+devlock is taken) do not touch the slot and need nothing.
+
+It needs an event to be queued in the very moment in which bluetoothd
+reads the previous one, and was never seen on our tablet. The Armada
+kernel hit it on another Snapdragon device with a busy virtual game
+controller (https://github.com/armada-os/armada, patch 1008, unsigned);
+that patch reads the slot under qlock instead, this one is our own.
+Linux 7.5 rewrites the read function, but keeps the unordered accesses.
+
+Fixes: d937ae5fae17 ("HID: uhid: implement read() on uhid devices")
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/hid/uhid.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/hid/uhid.c b/drivers/hid/uhid.c
+index 37b60c3aaf66a..b731cb74b30c9 100644
+--- a/drivers/hid/uhid.c
++++ b/drivers/hid/uhid.c
+@@ -97,7 +97,11 @@ static void uhid_queue(struct uhid_device *uhid, struct uhid_event *ev)
+ 
+ 	if (newhead != uhid->tail) {
+ 		uhid->outq[uhid->head] = ev;
+-		uhid->head = newhead;
++		/*
++		 * uhid_char_read() looks at head without qlock, so the event
++		 * and its slot must be visible before the new head is.
++		 */
++		smp_store_release(&uhid->head, newhead);
+ 		wake_up_interruptible(&uhid->waitq);
+ 	} else {
+ 		hid_warn(uhid->hid, "Output queue is full\n");
+@@ -696,7 +700,8 @@ try_again:
+ 	if (ret)
+ 		return ret;
+ 
+-	if (uhid->head == uhid->tail) {
++	/* pairs with the release in uhid_queue() */
++	if (smp_load_acquire(&uhid->head) == uhid->tail) {
+ 		mutex_unlock(&uhid->devlock);
+ 		goto try_again;
+ 	} else {
+-- 
+2.43.0
+

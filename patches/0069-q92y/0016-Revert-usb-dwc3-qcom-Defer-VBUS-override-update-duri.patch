@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:39:39 +0200
+Subject: [PATCH 16/86] Revert "usb: dwc3: qcom: Defer VBUS override update
+ during system suspend"
+
+This reverts commit 9a5286732c7341b3a88cd7991a30cff212e38d2d.
+
+Second half of taking out our own form of this fix. It was version 2 of a
+posted patch; version 3 solves it in another way and was accepted, see the
+next commit.
+The role change callback of the Qualcomm glue goes back to its simple form
+without a second lock, and system suspend and resume no longer take one.
+
+The deferral was only active with iceland.dwc3_vbus_defer=1, which was off
+by default, so this changes nothing on the tablet by itself.
+
+[drop this commit together with the commit it reverts at the next rebase]
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/usb/dwc3/dwc3-qcom.c | 54 +++---------------------------------
+ 1 file changed, 4 insertions(+), 50 deletions(-)
+
+diff --git a/drivers/usb/dwc3/dwc3-qcom.c b/drivers/usb/dwc3/dwc3-qcom.c
+index e400369798837..4af23b4e7172b 100644
+--- a/drivers/usb/dwc3/dwc3-qcom.c
++++ b/drivers/usb/dwc3/dwc3-qcom.c
+@@ -10,7 +10,6 @@
+ #include <linux/irq.h>
+ #include <linux/of_clk.h>
+ #include <linux/module.h>
+-#include <linux/mutex.h>
+ #include <linux/kernel.h>
+ #include <linux/interconnect.h>
+ #include <linux/platform_device.h>
+@@ -149,11 +148,6 @@ struct dwc3_qcom {
+ 	bool			vbus_online;
+ 	struct notifier_block	psy_nb;
+ 	struct work_struct	vbus_work;
+-
+-	/* Serializes the role notifier against system suspend and resume */
+-	struct mutex		role_lock;
+-	bool			vbus_override_pending;
+-	bool			vbus_override;
+ };
+ 
+ #define to_dwc3_qcom(d) container_of((d), struct dwc3_qcom, dwc)
+@@ -876,9 +870,6 @@ static int dwc3_qcom_setup_irq(struct dwc3_qcom *qcom, struct platform_device *p
+ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_role)
+ {
+ 	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
+-	bool enable;
+-
+-	guard(mutex)(&qcom->role_lock);
+ 
+ 	qcom->qos_role = next_role;
+ 	dwc3_qcom_update_qos(qcom);
+@@ -886,22 +877,6 @@ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_rol
+ 	if (qcom->current_role == next_role)
+ 		return;
+ 
+-	enable = next_role == USB_ROLE_DEVICE;
+-
+-	/*
+-	 * Not every caller of usb_role_switch_set_role() is frozen during
+-	 * system sleep, e.g. the UCSI connector work can run in the noirq
+-	 * resume phase. The glue clocks are off then and runtime PM can't
+-	 * turn them on, so leave QSCRATCH alone and let
+-	 * dwc3_qcom_pm_resume() apply the update.
+-	 */
+-	if (qcom->pm_suspended) {
+-		qcom->vbus_override_pending = true;
+-		qcom->vbus_override = enable;
+-		WRITE_ONCE(qcom->current_role, next_role);
+-		return;
+-	}
+-
+ 	if (pm_runtime_resume_and_get(qcom->dev)) {
+ 		dev_dbg(qcom->dev, "Failed to resume device\n");
+ 		return;
+@@ -912,8 +887,7 @@ static void dwc3_qcom_set_role_notifier(struct dwc3 *dwc, enum usb_role next_rol
+ 	 * belongs to the device role only: leaving host mode for "none" must
+ 	 * not leave it set.
+ 	 */
+-	qcom->vbus_override_pending = false;
+-	dwc3_qcom_vbus_override_enable(qcom, enable);
++	dwc3_qcom_vbus_override_enable(qcom, next_role == USB_ROLE_DEVICE);
+ 
+ 	pm_runtime_mark_last_busy(qcom->dev);
+ 	pm_runtime_put_sync(qcom->dev);
+@@ -1002,10 +976,6 @@ static int dwc3_qcom_probe(struct platform_device *pdev)
+ 	qcom->has_eusb2_phy = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-dwc3");
+ 	qcom->runtime_keeps_icc = of_device_is_compatible(pdev->dev.of_node, "qcom,kaanapali-dwc3");
+ 
+-	ret = devm_mutex_init(dev, &qcom->role_lock);
+-	if (ret)
+-		return ret;
+-
+ 	qcom->resets = devm_reset_control_array_get_optional_exclusive(dev);
+ 	if (IS_ERR(qcom->resets)) {
+ 		return dev_err_probe(&pdev->dev, PTR_ERR(qcom->resets),
+@@ -1164,12 +1134,6 @@ static int dwc3_qcom_pm_suspend(struct device *dev)
+ 	bool wakeup = device_may_wakeup(dev);
+ 	int ret;
+ 
+-	/*
+-	 * A role switch that comes in now waits until the glue is suspended
+-	 * and is then deferred, see dwc3_qcom_set_role_notifier().
+-	 */
+-	guard(mutex)(&qcom->role_lock);
+-
+ 	ret = dwc3_pm_suspend(&qcom->dwc);
+ 	if (ret)
+ 		return ret;
+@@ -1195,8 +1159,6 @@ static int dwc3_qcom_pm_resume(struct device *dev)
+ 	bool wakeup = device_may_wakeup(dev);
+ 	int ret;
+ 
+-	guard(mutex)(&qcom->role_lock);
+-
+ 	scoped_guard(mutex, &qcom->pipe_clk_lock) {
+ 		ret = dwc3_qcom_resume(qcom, wakeup);
+ 		if (ret)
+@@ -1210,18 +1172,10 @@ static int dwc3_qcom_pm_resume(struct device *dev)
+ 	}
+ 
+ 	ret = dwc3_pm_resume(&qcom->dwc);
++	if (ret)
++		return ret;
+ 
+-	/*
+-	 * Apply a VBUS override update from a role switch that came in while
+-	 * suspended. Do it after the core has resumed, as resuming the gadget
+-	 * enables the override and the role switch is the more recent event.
+-	 */
+-	if (qcom->vbus_override_pending) {
+-		dwc3_qcom_vbus_override_enable(qcom, qcom->vbus_override);
+-		qcom->vbus_override_pending = false;
+-	}
+-
+-	return ret;
++	return 0;
+ }
+ 
+ static void dwc3_qcom_complete(struct device *dev)
+-- 
+2.43.0
+

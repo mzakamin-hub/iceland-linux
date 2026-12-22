@@ -1,0 +1,751 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:26:46 +0200
+Subject: [PATCH 85/86] scripts: check a kernel configuration against a list of
+ rules
+
+Options that the tablet or its distributions need were found missing only
+by chance: xt_connmark for Tailscale, the "hl" match for ufw. The
+configuration sets about 7,800 options and changes with every kernel, and
+olddefconfig drops a renamed option without a word.
+
+arch/arm64/configs/iceland.rules lists what is needed, by whom and why:
+by the board itself, by our own packages (taken from their unit files,
+scripts and udev rules), by Arch, Fedora, postmarketOS and systemd. What
+someone asks for and we do not follow is in the list too, as an exception
+with its reason. scripts/check-config-rules.py compares any .config with
+the list, /proc/config.gz as well. For each deviation it prints the
+section, who asks and the reason. It also reports rules whose option no
+longer exists in this tree, and exceptions that are no longer needed. It
+exits with 1 when a "must" rule fails, so a build script can stop there.
+
+Checked with:
+- the configuration of the running kernel (7.4-rc7): 27 "must" checks
+  fail, exactly the gaps that the two commits before this one close;
+- the same with those options: no failure, no warning, 174 exceptions;
+- the kernel configurations of Arch, Arch Linux ARM and Fedora against the
+  rules marked with their names: no "must" rule fails. Fedora's file does
+  not list options without a prompt, which shows as two missing ones.
+All 437 options that postmarketOS asks its community ports for are
+covered, except six that do not exist in Linux 7.4. Every line of the
+older required.config of the patch queue is covered as well.
+
+The option names in the postmarketOS sections were compared with
+pmaports (kconfigcheck.toml, 22 Dec 2026); the text and the format are our
+own.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ arch/arm64/configs/iceland.rules | 497 +++++++++++++++++++++++++++++++
+ scripts/check-config-rules.py    | 195 ++++++++++++
+ 2 files changed, 692 insertions(+)
+ create mode 100644 arch/arm64/configs/iceland.rules
+ create mode 100755 scripts/check-config-rules.py
+
+diff --git a/arch/arm64/configs/iceland.rules b/arch/arm64/configs/iceland.rules
+new file mode 100644
+index 0000000000000..37230ca8f010a
+--- /dev/null
++++ b/arch/arm64/configs/iceland.rules
+@@ -0,0 +1,497 @@
++# SPDX-License-Identifier: GPL-2.0-only
++#
++# Kernel options that the OnePlus Pad 4 (iceland) and the distributions on it need.
++#
++#     scripts/check-config-rules.py path/to/.config
++#
++# compares any configuration with this list; the format is described in that script. Run it for every new kernel
++# configuration before the build. When a rule is in the way, change the rule and its reason in the same commit.
++#
++# Who asks:
++#   iceland   this board and our own packages (iceland-mainline, packaging/arch; the file is named where it helps)
++#   project   a value that this project settled by a test or a decision
++#   arch      Arch Linux and Arch Linux ARM: what their packages expect
++#   fedora    Fedora: what its packages expect
++#   pmos      postmarketOS: what every port in its "community" group must have (kconfigcheck.toml in pmaports, read on
++#             22 Dec 2026). Every option of that list that Linux 7.4 has is here, as a rule or as an "except" line.
++#   systemd   "Kernel Config Options" in systemd's README (v262)
++
++# =====================================================================================================================
++# Starting
++# =====================================================================================================================
++
++[Kernel name | iceland]
++# iceland-coexist writes a start entry and an initramfs only for kernels with "-iceland" in their release.
++must "-iceland" LOCALVERSION
++
++[Boot loader | iceland]
++# U-Boot starts GRUB, and GRUB starts the kernel as an EFI program.
++must y EFI EFI_STUB EFI_PARTITION
++
++[Initramfs | iceland arch fedora pmos]
++# mkinitcpio packs it with zstd, dracut with zstd or gzip as its settings say. Its first programs are scripts.
++must y BLK_DEV_INITRD RD_ZSTD RD_GZIP BINFMT_ELF BINFMT_SCRIPT
++
++[Root disk | iceland]
++# The root is a loop device over a partition of the internal storage (dracut-iceland-carrier). The initramfs carries no
++# module for storage or file systems, so the whole chain is built in.
++must y SCSI_UFSHCD SCSI_UFSHCD_PLATFORM SCSI_UFS_QCOM PHY_QCOM_QMP_UFS BLK_DEV_SD BLK_DEV_LOOP BTRFS_FS EXT4_FS
++  VFAT_FS NLS_CODEPAGE_437 NLS_ISO8859_1
++
++# iceland-dmmap: the same partitions through the device mapper (iceland.carrier.map=dm).
++must on BLK_DEV_DM
++
++[Drivers in the initramfs | iceland]
++# 90-iceland-dracut.conf: display, touch and GPU start from the initramfs.
++must on DRM_MSM DRM_PANEL_NOVATEK_NT36536 BACKLIGHT_KTZ8869_ICELAND TOUCHSCREEN_NT36536_SPI
++
++# 91-iceland-install-dracut.conf: the network disk of a start rehearsal and the hardware watchdog.
++must on BLK_DEV_NBD QCOM_WDT
++
++# The same file: the Wi-Fi chip's power sequence, and the DSPs with their links, battery and USB-C services.
++must on POWER_SEQUENCING_QCOM_WCN PCI_PWRCTRL_PWRSEQ QCOM_Q6V5_PAS RPMSG_QCOM_GLINK_SMEM QCOM_PD_MAPPER QRTR QRTR_SMD
++  BATTERY_QCOM_BATTMGR
++
++[Modules, never built in | iceland]
++# Their firmware is on the root disk. Built in, they ask for it before the root is there and do not try again.
++must m ATH12K BT_HCIUART VIDEO_QCOM_IRIS
++
++[Start rehearsals | iceland]
++# dracut-iceland-rehearsal: the network link to the PC over USB, and the forced restart when the PC is gone.
++must y CONFIGFS_FS USB_GADGET USB_CONFIGFS USB_CONFIGFS_NCM MAGIC_SYSRQ
++
++# =====================================================================================================================
++# The board
++# =====================================================================================================================
++
++[SoC | iceland]
++# Pins, clocks, interconnect, power, mailboxes, IOMMU: nothing else starts without them.
++must y ARCH_QCOM PINCTRL_KAANAPALI CLK_KAANAPALI_GCC CLK_KAANAPALI_DISPCC CLK_KAANAPALI_GPUCC CLK_KAANAPALI_TCSRCC
++  INTERCONNECT_QCOM_KAANAPALI QCOM_RPMH QCOM_RPMHPD QCOM_AOSS_QMP QCOM_PDC QCOM_LLCC QCOM_CPUCP_MBOX QCOM_GPI_DMA
++  ARM_SMMU ARM_SMMU_QCOM QCOM_PMIC_GLINK ARM_SCMI_PROTOCOL ARM_SCMI_CPUFREQ
++must on CLK_KAANAPALI_CAMCC CLK_KAANAPALI_VIDEOCC QCOM_TSENS QCOM_SPMI_ADC5_GEN3 QCOM_SPMI_ADC_TM5_GEN3 PCIE_QCOM
++  I2C_QCOM_GENI SPI_QCOM_GENI SERIAL_QCOM_GENI
++
++# The two backlight chips share one enable line. As a module this driver comes too late, and the whole display waits for
++# it without a message.
++must y GPIO_SHARED_PROXY
++
++# With this check a buffer that another driver shares with the GPU arrives without its pages: green video, GPU faults.
++must off DMABUF_DEBUG
++
++# Boot votes are released even if a driver never turns up; IMEM and the SCMI shared memory; the camera EEPROMs.
++must y FW_DEVLINK_SYNC_STATE_TIMEOUT SRAM
++must on EEPROM_AT24
++
++# Built in on purpose: the sensor hub must hear early that the tablet is awake; the pogo keyboard must work before the
++# module tree is mounted; the USB controller as in every kernel since q91c.
++must y QCOM_SMP2P_SLEEPSTATE KEYBOARD_ONEPLUS_POGO USB_DWC3_QCOM
++
++# Speakers, headset, microphones; cameras with focus motor and flash; pen charger; USB-C; Bluetooth.
++must on SND_SOC_SC8280XP SND_SOC_TFA9865 SND_SOC_WCD939X_SDW SND_SOC_LPASS_RX_MACRO SND_SOC_LPASS_TX_MACRO
++  SND_SOC_LPASS_VA_MACRO PINCTRL_SM8650_LPASS_LPI SOUNDWIRE_QCOM VIDEO_QCOM_CAMSS VIDEO_SC1320CS VIDEO_DW9719
++  CHARGER_MT5806_PEN TYPEC_UCSI UCSI_PMIC_GLINK PHY_QCOM_QMP_COMBO PHY_QCOM_M31_EUSB PHY_QCOM_EUSB2_REPEATER
++  BT_HCIUART_QCA BT_LE
++
++# The stock shell temperature estimate, sleep statistics, power telemetry.
++want on ICELAND_HORAE_SHELL THERMAL_WEIGHTED_SENSOR QCOM_STATS SENSORS_QCOM_SPMI_QPT
++
++# =====================================================================================================================
++# What our packages read, write and open
++# =====================================================================================================================
++
++[iceland-cmdline | iceland]
++# It looks for exactly these lines in /usr/lib/modules/<release>/config. A kernel without them gets the values as boot
++# options, as the kernels before q90p did.
++must y DRM_MSM_ICELAND_DEFAULTS RCU_NOCB_CPU_DEFAULT_ALL RCU_LAZY PM_SLEEP_DEFAULT_S2IDLE
++must off RCU_LAZY_DEFAULT_OFF
++must "teo" CPU_IDLE_GOV_DEFAULT
++
++# It also looks up the GPU driver's switches in the list of built-in modules.
++must y DRM_MSM
++
++[iceland-charging, iceland-pon-log | iceland]
++# The battery screen of the charging mode is drawn into /dev/fb0, with the text console taken off it.
++must y FB FB_DEVICE DRM_FBDEV_EMULATION FRAMEBUFFER_CONSOLE VT VT_HW_CONSOLE_BINDING
++
++# The clock wakes the sleeping tablet while it charges.
++must y RTC_DRV_PM8XXX RTC_INTF_SYSFS
++
++# What switched the tablet on is read from the PMIC through regmap's debugfs files.
++must y DEBUG_FS MFD_SPMI_PMIC
++
++# The charger driver and its switches (enable, chgmode); it starts sessions by itself.
++must on ICELAND_SUPERVOOC
++must y ICELAND_SUPERVOOC_AUTO
++
++[iceland-resleep | iceland]
++# The interrupt that ended a sleep: /sys/power/pm_wakeup_irq.
++must y PM_SLEEP_DEBUG
++
++# Whether a sound is playing: /proc/asound/card*/pcm*/sub*/status. Without this file the tablet would go back to sleep
++# during a call.
++must y SND_PROC_FS SND_VERBOSE_PROCFS
++
++[Input and light | iceland]
++# iceland-cover-detect reports the cover through an input device of its own; several services watch input devices;
++# BlueZ hands Bluetooth keyboards over through uhid; the power key and the cover switch; iceland-torch and its LEDs.
++must on INPUT_UINPUT INPUT_EVDEV UHID INPUT_PM8941_PWRKEY KEYBOARD_GPIO LEDS_CLASS_FLASH LEDS_QCOM_FLASH
++
++[Power profiles, thermal, launch boost | iceland]
++# Frequency limits of CPU, GPU and storage, and the scheduler's rate limit, are written through these.
++must y CPU_FREQ_GOV_SCHEDUTIL PM_DEVFREQ DEVFREQ_GOV_SIMPLE_ONDEMAND
++
++# iceland-launchboost and the power profiles use utilisation clamps.
++must y UCLAMP_TASK UCLAMP_TASK_GROUP
++
++# modules-load.d/iceland-memlat.conf: memory speed follows the CPU's memory latency, as on stock.
++must on QCOM_SCMI_GENERIC_EXT SCMI_QCOM_MEMLAT_DEVFREQ DEVFREQ_GOV_REMOTE
++
++# irqbalance listens to the kernel's thermal events.
++want y THERMAL_NETLINK
++
++[NPU, sensors, video memory | iceland]
++# iceland-npu switches the NPU's processor; hexagonrpc and fastrpc talk to the DSPs. Programs take shared memory from
++# the system heap or from udmabuf.
++must y REMOTEPROC
++must on QCOM_FASTRPC UDMABUF DMABUF_HEAPS_SYSTEM
++
++[Sound | iceland]
++# Compressed playback (52-iceland-compress.conf); the sequencer that is loaded after the sound card (dist-alsa.conf).
++must on SND_COMPRESS_OFFLOAD SND_SEQUENCER
++
++[Network rules | iceland]
++# /etc/nftables.d: no network for the login screen, a filter for DroidLoom, address translation for virtual machines.
++must on NF_TABLES NFT_CT NFT_NAT NFT_MASQ
++must y NF_TABLES_INET
++
++[Memory | iceland]
++# 60-iceland-zram.conf: lz4 first, zstd for pages at rest. iceland-zram-recompress finds those by their age.
++must on ZRAM
++must y ZRAM_BACKEND_LZ4 ZRAM_BACKEND_ZSTD ZRAM_MULTI_COMP ZRAM_TRACK_ENTRY_ACTIME
++
++# iceland-memory.conf, iceland-thp.conf, iceland-mthp, 60-iceland-vm.conf.
++must y LRU_GEN LRU_GEN_ENABLED TRANSPARENT_HUGEPAGE ARM64_CONTPTE COMPACTION
++
++[Android containers | iceland]
++# DroidLoom: the C driver of binder with binderfs, and no device nodes outside the containers.
++must y ANDROID_BINDER_IPC ANDROID_BINDERFS PSI
++must "" ANDROID_BINDER_DEVICES
++want y ANON_VMA_NAME USERFAULTFD
++
++[Virtual machines | iceland]
++# iceland-gvm and iceland-vms: Gunyah, the network and socket back ends.
++must on GUNYAH GUNYAH_QCOM_PLATFORM GUNYAH_IRQFD GUNYAH_IOEVENTFD GUNYAH_QCOM_TRUSTED_VM TUN VHOST_NET VHOST_VSOCK
++  VSOCKETS
++
++# =====================================================================================================================
++# Settled values
++# =====================================================================================================================
++
++[Settled | project]
++# 250 Hz: a quarter of the timer interrupts. arch/arm64/configs/sm8850.config still asks for 1000.
++must y HZ_250
++
++# Full preemption, with preempt=lazy possible for a test.
++must y PREEMPT PREEMPT_DYNAMIC
++
++# 48-bit addresses: 52 bits weaken pointer authentication, 39 bits are too few for browsers and x86 emulation.
++must y ARM64_VA_BITS_48
++
++# Lazy IOMMU flushes as in Fedora; bounce buffers that grow from 2 MB; 128 MB for camera, video and DisplayPort.
++must y IOMMU_DEFAULT_DMA_LAZY SWIOTLB_DYNAMIC
++must 2 SWIOTLB_DEFAULT_SIZE_MB
++must 128 CMA_SIZE_MBYTES
++
++# Lockups are reported, never answered with a restart.
++must y SOFTLOCKUP_DETECTOR HARDLOCKUP_DETECTOR DETECT_HUNG_TASK
++must off BOOTPARAM_HARDLOCKUP_PANIC
++
++# Arch has no SELinux policy, so SELinux is built in but not started.
++must y DEFAULT_SECURITY_DAC
++must "landlock,lockdown,yama,loadpin,safesetid,ipe,bpf" LSM
++
++# Modules are not signed: there is no signing key yet.
++must off MODULE_SIG
++
++# Code that costs time in the Wi-Fi data path, and trace hardware that no tool here uses.
++must off ATH12K_DEBUG CORESIGHT STM
++
++# A limits driver for older chips; the EFI capsule loader and crash logs in EFI variables.
++must off QCOM_LMH EFI_CAPSULE_LOADER EFI_VARS_PSTORE
++
++# Nothing opens /dev/tee*. At every start this driver makes and frees memory bridges to the secure world, calls that
++# sometimes never return on Qualcomm's board with this chip (qualcomm-linux/kernel, issue 1361).
++must off QCOMTEE
++
++# That driver used to select this mode. It stays: DSP firmware checks, memory assignments and storage keys use it.
++must y QCOM_TZMEM_MODE_SHMBRIDGE
++
++# It would give every unit of the internal storage a raw command node that 59-iceland-storage-ro.rules does not cover.
++# CD and DVD drives work without it.
++must off CHR_DEV_SG
++
++# =====================================================================================================================
++# Distributions
++# =====================================================================================================================
++
++[systemd | arch fedora systemd]
++# Without these systemd or udev does not work.
++must y DEVTMPFS CGROUPS INOTIFY_USER SIGNALFD TIMERFD EPOLL UNIX SYSFS PROC_FS FHANDLE
++
++# udev watches device nodes with fanotify.
++must y FANOTIFY SHMEM TMPFS
++
++# Old ways to report devices and to load firmware: slow, and in udev's way.
++must "" UEVENT_HELPER_PATH
++must off FW_LOADER_USER_HELPER
++
++# Real-time scheduling groups would take real-time priority away from the sound server.
++must off RT_GROUP_SCHED
++
++# PrivateNetwork=, PrivateUsers=, ProtectHostname= and the like, in systemd's units and in ours.
++must y NAMESPACES NET_NS USER_NS UTS_NS IPC_NS PID_NS
++
++# RestrictAddressFamilies=, SystemCallFilter=, RestrictNamespaces=.
++must y SECCOMP SECCOMP_FILTER
++
++# MemoryMax=, MemorySwapMax=, AllowedCPUs=, CPUWeight=, CPUQuota=, TasksMax=.
++must y MEMCG SWAP CPUSETS CGROUP_SCHED FAIR_GROUP_SCHED CFS_BANDWIDTH CGROUP_PIDS
++
++# IPAddressDeny=, DevicePolicy=, RestrictNetworkInterfaces=.
++must y BPF BPF_SYSCALL BPF_JIT CGROUP_BPF
++
++# systemd-oomd and notes about memory pressure.
++must y PSI
++must off PSI_DEFAULT_DISABLED
++
++# Access lists on device nodes and files, automount, serial numbers of disks, the queueing discipline systemd sets.
++must y TMPFS_POSIX_ACL TMPFS_XATTR EXT4_FS_POSIX_ACL BTRFS_FS_POSIX_ACL AUTOFS_FS IPV6 BLK_DEV_BSG NET_SCHED
++must on NET_SCH_FQ_CODEL
++want y DMI DMIID EFIVAR_FS
++
++# RestrictFileSystems= has no effect (systemd says so at every start). Both need pahole on the build PC and full debug
++# information: a round of its own.
++except y BPF_LSM DEBUG_INFO_BTF
++
++# Limits per user on /tmp and /dev/shm: a memory option, not in the round of 22 Dec 2026.
++except y TMPFS_QUOTA
++
++# Access lists on XFS: nobody has asked for XFS here.
++except y XFS_POSIX_ACL
++
++# Signed disk images and credentials from the BIOS: not used here.
++except on DM_VERITY
++except y DM_VERITY_VERIFY_ROOTHASH_SIG FS_VERITY FS_VERITY_BUILTIN_SIGNATURES DMI_SYSFS
++
++[Arch Linux | arch]
++# pacman runs its downloads in a sandbox of Landlock and seccomp and fails when the kernel lacks them.
++must y SECURITY_LANDLOCK SECCOMP_FILTER
++must has:landlock LSM
++
++# Arch packs its firmware files with zstd. Arch Linux ARM leaves them unpacked.
++want y FW_LOADER_COMPRESS FW_LOADER_COMPRESS_ZSTD
++
++# Brightness of external monitors (powerdevil, ddcutil) goes through /dev/i2c-*.
++want on I2C_CHARDEV
++
++[Fedora | fedora]
++# Its firmware files are packed with xz.
++must y FW_LOADER_COMPRESS FW_LOADER_COMPRESS_XZ
++
++# Its security policy. A Fedora root has to name selinux in lsm= on the kernel command line.
++must y SECURITY SECURITY_SELINUX AUDIT AUDITSYSCALL
++except y DEFAULT_SECURITY_SELINUX
++
++# firewalld ends at its start when one of these is missing.
++must on NF_TABLES NFT_CT NFT_FIB_INET NFT_FIB_IPV4 NFT_FIB_IPV6 NFT_LOG NFT_LIMIT NFT_MASQ NFT_NAT NFT_REDIR
++  NFT_REJECT NF_CONNTRACK_NETBIOS_NS NF_CT_NETLINK
++
++[postmarketOS: base | pmos]
++# Encrypted disks, FAT, console, core dumps, packed modules and firmware, tracing.
++must on DM_CRYPT CRYPTO_AES CRYPTO_CBC CRYPTO_XTS VFAT_FS NLS_ASCII FB DRM_FBDEV_EMULATION VT INPUT_EVDEV UDMABUF
++must y SYSVIPC SYN_COOKIES COREDUMP UEVENT_HELPER DECOMPRESS_ZSTD MODULE_COMPRESS MODULE_COMPRESS_ZSTD
++  MODULE_DECOMPRESS FW_LOADER_COMPRESS FW_LOADER_COMPRESS_ZSTD FTRACE KPROBES KPROBE_EVENTS SECURITY SECURITYFS
++  SECURITY_PATH
++
++# It asks for full DWARF 5 with BTF; see systemd above.
++except y DEBUG_INFO_BTF_MODULES DEBUG_INFO_DWARF5
++except off DEBUG_INFO_REDUCED
++
++# A dummy console for phones whose boot loader insists on console=null. GRUB sets our command line.
++except on NULL_TTY
++
++[postmarketOS: network file systems | pmos]
++must on NFS_FS NFS_V3 NFS_V4 RPCSEC_GSS_KRB5 CRYPTO_KRB5 CRYPTO_CAMELLIA CRYPTO_CMAC CRYPTO_CTS CRYPTO_HMAC
++  CRYPTO_SHA256 CRYPTO_SHA512 CRYPTO_AES_ARM64_CE_BLK CIFS
++must y NFS_V4_2 NETWORK_FILESYSTEMS
++
++# An NFS server and an on-disk cache for NFS: not a tablet's job.
++except on NFSD NFSD_V3_ACL NFSD_V4 NFSD_PNFS NFSD_BLOCKLAYOUT NFSD_SCSILAYOUT NFSD_V4_2_INTER_SSC FSCACHE CACHEFILES
++  NFS_FSCACHE
++
++[postmarketOS: containers and Waydroid | pmos]
++# LXC, Docker, Podman, Waydroid.
++must y NAMESPACES NET_NS PID_NS IPC_NS UTS_NS USER_NS CGROUP_CPUACCT CGROUP_DEVICE CGROUP_FREEZER CGROUP_SCHED CPUSETS
++  KEYS POSIX_MQUEUE MD BLK_CGROUP BLK_DEV_THROTTLING CGROUP_PERF NET_SCHED FAIR_GROUP_SCHED EXT4_FS_POSIX_ACL
++  EXT4_FS_SECURITY CFS_BANDWIDTH CHECKPOINT_RESTORE MEMCG SWAP BRIDGE_VLAN_FILTERING CGROUP_NET_PRIO SECCOMP
++  CGROUP_PIDS CGROUP_BPF NF_TABLES_NETDEV IP_VS_NFCT IP_VS_PROTO_TCP IP_VS_PROTO_UDP CROSS_MEMORY_ATTACH
++  MISC_FILESYSTEMS SQUASHFS_XATTR SQUASHFS_XZ TMPFS_XATTR BPF_SYSCALL NETFILTER NETFILTER_ADVANCED
++  NETFILTER_XTABLES_LEGACY
++must on VETH BRIDGE BRIDGE_NETFILTER VLAN_8021Q MACVLAN IPVLAN VXLAN DUMMY TUN OVERLAY_FS FUSE_FS SQUASHFS BLK_DEV_DM
++  DM_THIN_PROVISIONING BLK_DEV_LOOP NET_CLS_CGROUP IP_VS IP_VS_RR NF_NAT NFT_COMPAT NETFILTER_XTABLES
++  NETFILTER_XT_MARK NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_CONNTRACK
++  NETFILTER_XT_MATCH_IPVS NETFILTER_XT_TARGET_CHECKSUM IP_NF_MANGLE IP_NF_RAW IP_NF_TARGET_MASQUERADE
++  IP_NF_TARGET_REDIRECT IP6_NF_MANGLE IP6_NF_RAW IP6_NF_TARGET_MASQUERADE
++
++# Its Waydroid package uses the Rust binder driver and fixed device nodes. We keep the C driver, which Linux 7.4 no
++# longer has, with binderfs: there is no Rust compiler on the build PC.
++except on ANDROID_BINDER_IPC_RUST RUST
++except has:binder,hwbinder,vndbinder ANDROID_BINDER_DEVICES
++except off ANDROID_BINDERFS
++
++[postmarketOS: firewall and WireGuard | pmos]
++must on NF_CONNTRACK NF_TABLES NFT_CT NFT_LOG NFT_LIMIT NFT_MASQ NFT_NAT NFT_REDIR NFT_REJECT NFT_FIB NFT_FIB_IPV4
++  NFT_FIB_IPV6 NFT_FIB_INET NFT_FIB_NETDEV NF_REJECT_IPV4 NF_REJECT_IPV6 IP_NF_IPTABLES IP_NF_IPTABLES_LEGACY
++  IP_NF_FILTER IP_NF_TARGET_REJECT IP_NF_NAT IP6_NF_IPTABLES IP6_NF_IPTABLES_LEGACY IP6_NF_FILTER IP6_NF_TARGET_REJECT
++  IP6_NF_NAT NETFILTER_XT_MATCH_MARK NETFILTER_XT_MATCH_MULTIPORT NETFILTER_XT_MATCH_STATISTIC
++  NETFILTER_XT_MATCH_TCPMSS NETFILTER_XT_TARGET_TCPMSS WIREGUARD
++must y NF_TABLES_INET NF_TABLES_IPV4 NF_TABLES_IPV6 NF_CONNTRACK_MARK IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES
++  IPV6_MULTIPLE_TABLES
++
++[postmarketOS: disks and compressed memory | pmos]
++must on BTRFS_FS EXFAT_FS EXT4_FS F2FS_FS UDF_FS XFS_FS ISO9660_FS EROFS_FS DM_INTEGRITY ZRAM ZSMALLOC BLK_DEV_NBD
++must y BTRFS_FS_POSIX_ACL JOLIET EROFS_FS_ZIP EROFS_FS_ZIP_LZMA EROFS_FS_ZIP_DEFLATE EROFS_FS_ZIP_ZSTD
++  ZRAM_BACKEND_LZ4 ZRAM_BACKEND_ZSTD
++
++# More compressors for zram than the two we use.
++except y ZRAM_BACKEND_842 ZRAM_BACKEND_DEFLATE ZRAM_BACKEND_LZ4HC ZRAM_BACKEND_LZO
++
++# Block devices served by a program: only its start over the network needs them.
++except on BLK_DEV_UBLK
++
++[postmarketOS: iwd and Wine | pmos]
++must on ASYMMETRIC_KEY_TYPE ASYMMETRIC_PUBLIC_KEY_SUBTYPE CRYPTO_DES CRYPTO_ECB CRYPTO_MD5 CRYPTO_SHA1
++  CRYPTO_USER_API_HASH CRYPTO_USER_API_SKCIPHER KEY_DH_OPERATIONS PKCS7_MESSAGE_PARSER PKCS8_PRIVATE_KEY_PARSER
++  X509_CERTIFICATE_PARSER RFKILL NTSYNC
++
++# Company Wi-Fi with iwd. NetworkManager uses wpa_supplicant here, which does not need the kernel's MD4.
++except on CRYPTO_MD4
++
++[postmarketOS: USB, input, other | pmos]
++must on USB_CONFIGFS USB_F_FS DRM DRM_UDL SND_USB_AUDIO USB_SERIAL USB_SERIAL_CP210X USB_STORAGE USB_UAS USB_USBNET
++  USB_RTL8152 USB_NET_RNDIS_HOST BLK_DEV_SR USB_PRINTER BT BT_HIDP INPUT_UINPUT JOYSTICK_XPAD UHID
++  LEDS_CLASS_MULTICOLOR LEDS_TRIGGER_PATTERN LEDS_TRIGGER_TIMER BINFMT_MISC IIO SPI
++must y USB_GADGET USB_CONFIGFS_ACM USB_CONFIGFS_MASS_STORAGE USB_CONFIGFS_NCM USB_CONFIGFS_RNDIS USB_CONFIGFS_F_FS
++  SND_USB_AUDIO_MIDI_V2 GPIOLIB HIDRAW INPUT_MISC INPUT_JOYSTICK JOYSTICK_XPAD_FF JOYSTICK_XPAD_LEDS USB_HIDDEV
++  USB_ANNOUNCE_NEW_DEVICES HID_SUPPORT HID_BATTERY_STRENGTH CPU_FREQ CPU_FREQ_GOV_SCHEDUTIL UCLAMP_TASK
++  UCLAMP_TASK_GROUP FUNCTION_TRACER DYNAMIC_DEBUG DYNAMIC_FTRACE
++must off USB_ETH USB_FUNCTIONFS USB_G_SERIAL RT_GROUP_SCHED MODVERSIONS
++must on HID_GENERIC HID_MULTITOUCH HID_APPLE HID_MAGICMOUSE HID_LOGITECH HID_LOGITECH_DJ HID_LOGITECH_HIDPP
++  HID_MICROSOFT HID_NINTENDO HID_PLAYSTATION HID_SONY HID_STEAM HID_UCLOGIC HID_WACOM HID_WIIMOTE HID_NVIDIA_SHIELD
++  HID_GOOGLE_STADIA_FF
++
++# It asks for every HID driver that Fedora builds. We build those for devices people use with a tablet. The rest are
++# mice, keyboards, gamepads and gadgets whose basic functions the generic driver serves. Add one when a device needs it.
++except on HID_A4TECH HID_ACCUTOUCH HID_ACRUX HID_ACRUX_FF HID_ALPS HID_APPLEIR HID_AUREAL HID_BELKIN HID_BETOP_FF
++  HID_BIGBEN_FF HID_CHERRY HID_CHICONY HID_CMEDIA HID_CORSAIR HID_COUGAR HID_CP2112 HID_CREATIVE_SB0540 HID_CYPRESS
++  HID_DRAGONRISE HID_ELAN HID_ELECOM HID_ELO HID_EMS_FF HID_EVISION HID_EZKEY HID_FT260 HID_GEMBIRD HID_GFRM
++  HID_GLORIOUS HID_GOODIX_SPI HID_GREENASIA HID_GT683R HID_GYRATION HID_HOLTEK HID_ICADE HID_ITE HID_JABRA
++  HID_KENSINGTON HID_KEYTOUCH HID_KYE HID_LCPOWER HID_LED HID_LETSKETCH HID_MACALLY HID_MALTRON HID_MAYFLASH
++  HID_MCP2221 HID_MEGAWORLD_FF HID_MONTEREY HID_NTI HID_NTRIG HID_ORTEK HID_PANTHERLORD HID_PENMOUNT HID_PETALYNX
++  HID_PICOLCD HID_PICOLCD_BACKLIGHT HID_PICOLCD_LCD HID_PICOLCD_LEDS LCD_CLASS_DEVICE HID_PID HID_PLANTRONICS
++  HID_PRIMAX HID_PRODIKEYS HID_PXRC HID_RAZER HID_RETRODE HID_RMI HID_ROCCAT HID_SAITEK HID_SAMSUNG HID_SEMITEK
++  HID_SIGMAMICRO HID_SMARTJOYPLUS HID_SPEEDLINK HID_STEELSERIES HID_SUNPLUS HID_THINGM HID_THRUSTMASTER HID_TIVO
++  HID_TOPRE HID_TOPSEED HID_TWINHAN HID_U2FZERO HID_UDRAW_PS3 HID_VIEWSONIC HID_VIVALDI HID_WALTOP HID_WINWING
++  HID_XIAOMI HID_XINMO HID_ZEROPLUS HID_ZYDACRON
++
++# Sensors that a keyboard dock or a laptop lid reports over HID. Ours are behind the ADSP.
++except on HID_SENSOR_HUB HID_SENSOR_IIO_COMMON HID_SENSOR_IIO_TRIGGER HID_SENSOR_ACCEL_3D HID_SENSOR_ALS
++  HID_SENSOR_CUSTOM_INTEL_HINGE HID_SENSOR_DEVICE_ROTATION HID_SENSOR_GYRO_3D HID_SENSOR_HUMIDITY
++  HID_SENSOR_INCLINOMETER_3D HID_SENSOR_MAGNETOMETER_3D HID_SENSOR_TEMP
++
++# A driver for some service cables. The common adapters (CP210x, CH341, PL2303, FTDI) are built.
++except on USB_SERIAL_SIMPLE
++
++# An old USB gadget: a module that only loads by hand.
++except off USB_MASS_STORAGE
++
++# Speech and Braille for the text console. The desktop has a screen reader of its own.
++except on ACCESSIBILITY A11Y_BRAILLE_CONSOLE SPEAKUP SPEAKUP_SYNTH_SOFT SPEAKUP_SYNTH_ACNTSA SPEAKUP_SYNTH_APOLLO
++  SPEAKUP_SYNTH_AUDPTR SPEAKUP_SYNTH_BNS SPEAKUP_SYNTH_DECEXT SPEAKUP_SYNTH_DECTLK SPEAKUP_SYNTH_LTLK
++  SPEAKUP_SYNTH_SPKOUT SPEAKUP_SYNTH_TXPRT
++
++[postmarketOS: hardening | pmos]
++must y SECURITY_YAMA
++must off CFI_PERMISSIVE
++
++# Security options are not part of the round of 22 Dec 2026.
++except y SECURITY_DMESG_RESTRICT SECURITY_LOCKDOWN_LSM SECURITY_LOCKDOWN_LSM_EARLY CFI CFI_ICALL_NORMALIZE_INTEGERS
++  SHADOW_CALL_STACK
++except "landlock,lockdown,yama,loadpin,safesetid,selinux,smack,tomoyo,ipe,bpf" LSM
++
++# For its read-only system images, which we do not have.
++except on DM_VERITY
++
++# =====================================================================================================================
++# Programs and accessories
++# =====================================================================================================================
++
++[Tailscale | arch fedora]
++# It marks packets, saves and restores the mark (connmark), translates addresses and limits the segment size.
++must on NETFILTER_XT_CONNMARK NETFILTER_XT_MARK NETFILTER_XT_MATCH_CONNTRACK NETFILTER_XT_TARGET_MASQUERADE
++  NETFILTER_XT_NAT NETFILTER_XT_TARGET_TCPMSS IP_NF_NAT IP_NF_MANGLE IP6_NF_NAT IP6_NF_MANGLE NFT_COMPAT TUN
++must y IP_ADVANCED_ROUTER IP_MULTIPLE_TABLES IPV6_MULTIPLE_TABLES
++
++# Only for its Kubernetes load balancer.
++want on NETFILTER_XT_MATCH_STATISTIC
++
++[ufw | arch fedora]
++# Its shipped rule files, "ufw limit", "ufw reject" and its check-requirements script use these. One missing match, and
++# the whole rule file is refused.
++must on NETFILTER_XT_MATCH_LIMIT NETFILTER_XT_MATCH_HL NETFILTER_XT_MATCH_RECENT NETFILTER_XT_MATCH_HASHLIMIT
++  NETFILTER_XT_MATCH_ADDRTYPE NETFILTER_XT_MATCH_MULTIPORT NETFILTER_XT_MATCH_COMMENT NETFILTER_XT_MATCH_CONNTRACK
++  NETFILTER_XT_TARGET_LOG IP_NF_TARGET_REJECT IP6_NF_TARGET_REJECT IP6_NF_MATCH_RT
++
++# "-j CT" attaches the connection helpers for FTP, SIP and the like.
++want on NETFILTER_XT_TARGET_CT NF_CONNTRACK_FTP NF_CONNTRACK_TFTP NF_CONNTRACK_SIP
++
++[VPN: IPsec | arch fedora]
++# strongSwan and libreswan, alone or below L2TP.
++must on XFRM_USER INET_ESP INET6_ESP NETFILTER_XT_MATCH_POLICY CRYPTO_AUTHENC CRYPTO_GCM CRYPTO_ECHAINIV CRYPTO_SEQIV
++want on XFRM_INTERFACE CRYPTO_DES CRYPTO_CHACHA20POLY1305
++want y XFRM_MIGRATE
++
++# Hardly used or deprecated, and any local user can make the kernel load such a module.
++except on INET_AH INET6_AH INET_IPCOMP INET6_IPCOMP NET_KEY
++
++[VPN: L2TP | arch fedora]
++# NetworkManager-l2tp with xl2tpd and pppd. PPP_ASYNC also dials with older mobile broadband sticks.
++must on L2TP PPP PPPOL2TP
++want on PPP_MPPE PPP_ASYNC
++
++# DSL modems, old compression, tunnels of network operators. L2TP_V3 would also serve kl2tpd, which Arch does not have.
++except on PPPOE PPP_DEFLATE PPP_BSDCOMP PPP_SYNC_TTY
++except y L2TP_V3 PPP_FILTER PPP_MULTILINK
++
++[VPN: OpenVPN, WireGuard | arch fedora]
++# OpenVPN 2.7 with its data path in the kernel; WireGuard.
++must on TUN WIREGUARD
++want on OVPN
++
++[Accessories | arch fedora]
++# Rumble of the controllers whose drivers we build.
++want y SONY_FF PLAYSTATION_FF STEAM_FF NINTENDO_FF NVIDIA_SHIELD_FF
++
++# MIDI: a precise clock for the sequencer, MIDI 2.0 devices, and a MIDI 1.0 port on them for older programs.
++want on SND_HRTIMER SND_SEQ_MIDI
++want y SND_SEQ_HRTIMER_DEFAULT SND_SEQ_UMP SND_UMP_LEGACY_RAWMIDI
++
++# Phones as modems, mobile broadband sticks, USB network adapters.
++want on USB_IPHETH USB_NET_CDC_NCM USB_NET_CDC_MBIM USB_NET_QMI_WWAN USB_SERIAL_OPTION USB_NET_AX8817X
++  USB_NET_AX88179_178A
++
++[Disks and images from other systems | arch fedora]
++# NTFS (Windows), HFS+ (Mac), CD and DVD, images packed with zstd.
++want on NTFS3_FS HFSPLUS_FS BLK_DEV_SR ISO9660_FS UDF_FS EXFAT_FS
++want y SQUASHFS_ZSTD EROFS_FS_ZIP_ZSTD ZISOFS
+diff --git a/scripts/check-config-rules.py b/scripts/check-config-rules.py
+new file mode 100755
+index 0000000000000..5eb030df0991f
+--- /dev/null
++++ b/scripts/check-config-rules.py
+@@ -0,0 +1,195 @@
++#!/usr/bin/env python3
++# SPDX-License-Identifier: GPL-2.0-only
++"""Compare a kernel configuration with a list of rules.
++
++CONFIG is any .config file, also a packed one (/proc/config.gz). RULES is by
++default arch/arm64/configs/iceland.rules of the kernel tree this script is in.
++
++Exit status: 0 = every "must" rule holds, 1 = at least one does not,
++2 = wrong use or a mistake in the rule file.
++
++The rule file:
++
++  [Title | who who]        a section, and who asks for its rules
++  # text                   the reason for the rules below it, up to the next
++                           empty line; it is printed when such a rule fails
++  LEVEL VALUE OPTION ...   a rule; a line that begins with a blank continues
++                           its list of options (written without CONFIG_)
++
++  LEVEL  must     a deviation is an error
++         want     a deviation is a warning
++         except   someone asks for this and we do not follow, on purpose:
++                  never an error, listed with -v
++  VALUE  y, m     built in / a module, and nothing else
++         on, off  y or m / neither
++         "text"   a text option with exactly this value ("": empty or not there)
++         123      a number
++         has:a,b  a text option that is a list with commas and has these items
++"""
++
++import argparse
++import gzip
++import os
++import re
++import sys
++import textwrap
++
++LEVELS = {"must": "FAIL", "want": "WARN", "except": "SKIP"}
++VALUE = re.compile(r'y|m|on|off|"[^"\s]*"|-?\d+|0x[0-9a-fA-F]+|has:\S+')
++
++
++class RuleError(Exception):
++    pass
++
++
++class Rule:
++    def __init__(self, line, section, who, reason, level, value):
++        self.line, self.section, self.who = line, section, who
++        self.reason, self.level, self.value = reason, level, value
++        self.options = []
++
++    def holds(self, have):
++        """have: the value in the configuration, None when the option is off"""
++        if self.value == "on":
++            return have in ("y", "m")
++        if self.value == "off":
++            return have is None
++        if self.value == '""':
++            return have in (None, '""')
++        if self.value.startswith("has:"):
++            items = (have or "").strip('"').split(",")
++            return all(item in items for item in self.value[4:].split(","))
++        return have == self.value
++
++
++def read_rules(path):
++    rules, section, who, reason, new_reason = [], None, [], [], True
++    with open(path, encoding="utf-8") as file:
++        for number, line in enumerate(file, 1):
++            text = line.strip()
++            if not text:
++                reason, new_reason = [], True
++            elif text.startswith("#"):
++                reason = [] if new_reason else reason
++                reason, new_reason = reason + [text.lstrip("#").strip()], False
++            elif text.startswith("["):
++                match = re.fullmatch(r"\[([^|\]]+)\|([^|\]]+)\]", text)
++                if not match:
++                    raise RuleError(f"line {number}: a section is written [Title | who who]")
++                section, who = match[1].strip(), match[2].split()
++                reason, new_reason = [], True
++            else:
++                words = text.split()
++                if not line[0].isspace():
++                    if section is None:
++                        raise RuleError(f"line {number}: a rule before the first section")
++                    if len(words) < 3 or words[0] not in LEVELS or not VALUE.fullmatch(words[1]):
++                        raise RuleError(f"line {number}: a rule is written LEVEL VALUE OPTION ...")
++                    rules.append(Rule(number, section, who, " ".join(reason), *words[:2]))
++                    words, new_reason = words[2:], True
++                elif not rules:
++                    raise RuleError(f"line {number}: no rule to continue")
++                for word in words:
++                    if not re.fullmatch(r"\w+", word) or word.startswith("CONFIG_"):
++                        raise RuleError(f"line {number}: {word} is not an option name")
++                rules[-1].options += words
++    check_contradictions(rules)
++    return rules
++
++
++def check_contradictions(rules):
++    first = {}
++    for rule in rules:
++        for option in rule.options if rule.level != "except" else ():
++            other = first.setdefault(option, rule)
++            if (other.value == "off") != (rule.value == "off"):
++                raise RuleError(f"line {rule.line}: {option} is wanted on and off (line {other.line})")
++
++
++def read_config(path):
++    """Return the options that are set, and the kernel release from the header."""
++    with open(path, "rb") as file:
++        data = file.read()
++    if data[:2] == b"\x1f\x8b":
++        data = gzip.decompress(data)
++    options, release = {}, "?"
++    for line in data.decode(errors="replace").splitlines():
++        match = re.match(r"CONFIG_(\w+)=(.*)", line)
++        if match and match[2] != "n":
++            options[match[1]] = match[2]
++        elif match := re.match(r"# Linux/\S+ (\S+) Kernel Configuration", line):
++            release = match[1]
++    if not options:
++        raise OSError(f"{path} is not a kernel configuration")
++    return options, release
++
++
++def tree_options(tree):
++    """Return the names of all options an arm64 kernel of this tree can have, or nothing when this is no kernel tree."""
++    names = set()
++    if not os.path.exists(os.path.join(tree, "Kconfig")):
++        return names
++    for folder, below, files in os.walk(tree):
++        if folder == tree:
++            below[:] = [name for name in below if name not in (".git", "Documentation", "tools")]
++        elif folder == os.path.join(tree, "arch"):
++            below[:] = ["arm64"]
++        for name in files:
++            if name.startswith("Kconfig") or name.endswith(".Kconfig"):
++                with open(os.path.join(folder, name), encoding="utf-8", errors="replace") as file:
++                    names.update(re.findall(r"^\s*(?:menu)?config\s+(\w+)", file.read(), re.M))
++    return names
++
++
++def show(kind, rule, text):
++    print(f"{kind}  [{rule.section}; {', '.join(rule.who)}] {text}")
++    if rule.reason:
++        print(textwrap.fill(rule.reason, 100, initial_indent="      ", subsequent_indent="      "))
++
++
++def main():
++    tree = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
++    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
++    parser.add_argument("config", metavar="CONFIG")
++    parser.add_argument("-r", "--rules", metavar="RULES")
++    parser.add_argument("-w", "--who", help="only the rules this one asks for")
++    parser.add_argument("-t", "--tree", default=tree, help="kernel tree for the names of the options (default: this one)")
++    parser.add_argument("-v", "--verbose", action="store_true", help="list the exceptions too")
++    args = parser.parse_args()
++    path = args.rules or os.path.join(args.tree, "arch/arm64/configs/iceland.rules")
++
++    try:
++        rules = read_rules(path)
++        config, release = read_config(args.config)
++    except (OSError, EOFError, UnicodeDecodeError, RuleError) as error:
++        print(f"{path if isinstance(error, RuleError) else 'error'}: {error}", file=sys.stderr)
++        return 2
++    if args.who:
++        rules = [rule for rule in rules if args.who in rule.who]
++        if not rules:
++            print(f"{path}: no rule of {args.who}", file=sys.stderr)
++            return 2
++    known = tree_options(args.tree)     # empty outside a kernel tree: the names are then not checked
++
++    count = dict.fromkeys(LEVELS, 0)
++    for rule in rules:
++        bad = [option for option in rule.options if not rule.holds(config.get(option))]
++        count[rule.level] += len(bad)
++        gone = [option for option in rule.options if known and option not in known]
++        if bad and (rule.level != "except" or args.verbose):
++            found = ", ".join(f"{option} ({config.get(option, 'off')})" for option in bad)
++            show(LEVELS[rule.level], rule, f"asked for {rule.value}, found: {found}")
++        if gone:
++            show("NAME", rule, f"this kernel has no option {', '.join(gone)} (renamed or removed?)")
++        if rule.level == "except" and len(bad) < len(rule.options):
++            done = [option for option in rule.options if option not in bad]
++            show("NOTE", rule, f"no longer an exception, the option is as asked: {', '.join(done)}")
++
++    total = sum(len(rule.options) for rule in rules)
++    print(f"{release}: {total} checks in {len(rules)} rules, {count['must']} failed, {count['want']} warnings, "
++          f"{count['except']} exceptions")
++    return 1 if count["must"] else 0
++
++
++if __name__ == "__main__":
++    sys.exit(main())
+-- 
+2.43.0
+

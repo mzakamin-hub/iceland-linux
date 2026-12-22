@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:43:03 +0200
+Subject: [PATCH 48/86] Input: nt36536: refuse contact id 0
+
+The contact ids in a report start at 1. The loop over the contacts only
+refused ids above the maximum. A contact with id 0 and the status "down"
+or "moving" would write press_id[-1] on the stack and select the
+multitouch slot -1. The input core ignores that selection, so the
+coordinates would go to the slot of the contact handled before it: one
+finger would jump to the place of another.
+
+No such report has been seen on the tablet. The stock driver refuses id 0
+at the same place (nvt_get_touch_points_high_reso(): id - 1 as an
+unsigned byte), and so do the NT36536 drivers of the OnePlus Pad 3 and
+Lenovo ports (EvilBorsch/erhai-linux, KIDult2226/linux).
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 52a9b9d98bce0..5d9456c3411c7 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1443,7 +1443,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 	for (i = 0; i < ts->max_touch_num; i++) {
+ 		position = 1 + 6 * i;
+ 		input_id = (uint8_t)(point_data[position + 0] >> 3);
+-		if (input_id > ts->max_touch_num)
++		if (input_id == 0 || input_id > ts->max_touch_num)
+ 			continue;
+ 
+ 		if (((point_data[position] & 0x07) == 0x01) ||
+-- 
+2.43.0
+

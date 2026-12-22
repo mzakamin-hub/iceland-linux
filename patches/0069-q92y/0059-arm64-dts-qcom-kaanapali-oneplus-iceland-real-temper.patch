@@ -1,0 +1,98 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:27:34 +0200
+Subject: [PATCH 59/86] arm64: dts: qcom: kaanapali-oneplus-iceland: real
+ temperatures for six PMIC zones
+
+The zones of the PMIC temperature alarms report a fixed 37.0 C as long as
+the chip is below its first threshold (95 C), because the alarm itself
+cannot measure. Give six of the eight alarms their die temperature
+channel, so that the zones show the real value:
+
+  pmh0101, pmh0110-d, pmh0110-f, pmh0110-g, pmh0110-i, pmih0108
+
+The trips and the cooling behind them stay with the alarm; the ADC fills
+in the value between the thresholds. pmh0104 and pmih-lite have no
+channel and stay at 37.0 C.
+
+The six zones now wait for the ADC driver, which is a module, and appear
+about 3 s later in the boot. Until then the thresholds that the boot
+firmware left in the alarms protect the chips, as they did before.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../dts/qcom/kaanapali-oneplus-iceland.dts    | 30 +++++++++++++++++++
+ 1 file changed, 30 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index 360dc57cda487..f2957f5b3d8be 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -1790,6 +1790,11 @@
+ 	};
+ };
+ 
++&pmh0101_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 1)>;
++	io-channel-names = "thermal";
++};
++
+ &pmh0104_j_e1_gpios {
+ 	bt_default: bt-default-state {
+ 		pins = "gpio5";
+@@ -1846,6 +1851,11 @@
+ 	};
+ };
+ 
++&pmh0110_d_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 3)>;
++	io-channel-names = "thermal";
++};
++
+ &pmh0110_f_e0_gpios {
+ 	/* stock pogo_power_disable: the keyboard dock's supply switch, off */
+ 	pogo_vcc_en_default: pogo-vcc-en-default-state {
+@@ -1874,6 +1884,11 @@
+ 	};
+ };
+ 
++&pmh0110_f_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 5)>;
++	io-channel-names = "thermal";
++};
++
+ &pmh0110_g_e0_gpios {
+ 	/*
+ 	 * stock cam_sensor_active_rst_main / _front ask for power source 2, but these are LV_VIN2 pads
+@@ -1898,6 +1913,16 @@
+ 	};
+ };
+ 
++&pmh0110_g_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 6)>;
++	io-channel-names = "thermal";
++};
++
++&pmh0110_i_e0_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(0, 8)>;
++	io-channel-names = "thermal";
++};
++
+ &pmih0108_e1_eusb2_repeater {
+ 	vdd18-supply = <&vreg_l15b_1p8>;
+ 	vdd3-supply = <&vreg_l5b_3p1>;
+@@ -2183,6 +2208,11 @@
+ 	};
+ };
+ 
++&pmih0108_e1_temp_alarm {
++	io-channels = <&pmk8850_vadc ADC5_GEN4_DIE_TEMP(1, 7)>;
++	io-channel-names = "thermal";
++};
++
+ &pon_resin {
+ 	linux,code = <KEY_VOLUMEUP>;
+ 
+-- 
+2.43.0
+

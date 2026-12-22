@@ -1,0 +1,106 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Mon, 2 Nov 2026 08:11:58 -0500
+Subject: [PATCH 24/86] FROMGIT: scsi: ufs: qcom: defer probe before the device
+ supplies are on
+
+ufshcd_pltfrm_init() enables the UFS device supplies (vcc, vccq) in
+ufshcd_hba_init() and only then calls the variant init, where
+ufs_qcom_init() looks up the PHY and the interconnect paths. On
+Kaanapali fw_devlink cannot order the controller after those
+suppliers, because the controller, its QMP PHY, GCC and the
+interconnect form a dependency cycle:
+
+  /soc@0/ufs@1d84000: Fixed dependency cycle(s) with /soc@0/phy@1d80000
+
+so the controller sometimes probes first and devm_phy_get() returns
+-EPROBE_DEFER. The error path of ufshcd_hba_init() then disables vcc
+and vccq and drops their load votes, while the UFS device is still
+running from the bootloader. On the Kaanapali MTP with the open
+firmware stack (TF-A, OP-TEE, U-Boot) another RPMh voter keeps the
+vccq LDO (LDO4 of PMIC D) enabled, so the zero load vote puts it into
+low power mode under the running device, and the PMIC resets the SoC
+on over-current; the next boot reports:
+
+  PM: Reset by PMIC_D OCP
+  PM: OCP Occured: Bus ID: 0; PMIC: 3; LDO: 4; Status: 0x28
+
+In 20 instrumented boots the 3 resets were the 3 boots that took this
+error path; with low power mode not allowed on that LDO the path ran 5
+times in 20 boots and no reset followed.
+
+Look the PHY and the interconnect paths up in ufs_qcom_probe(), before
+ufshcd_pltfrm_init(), and defer there, so a missing supplier no longer
+changes the supply votes of a running device. Any other lookup result
+is left to ufs_qcom_init() as before, so controllers without a PHY
+(SA8255P) are not affected. ICE can still defer after the supplies are
+on; its only lookup, devm_of_qcom_ice_get(), cannot be released early.
+
+On two Kaanapali MTPs the same boards reset in 8 of 40 boots without
+this change; with it, 40 boots deferred 6 times in ufs_qcom_probe()
+(all on the PHY) and none reset.
+
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+[https://github.com/EmbeddedAndroid/linux/commit/6f5128cf9fb94534864ef582efd90cc10c1354c8, unchanged]
+---
+ drivers/ufs/host/ufs-qcom.c | 37 +++++++++++++++++++++++++++++++++++++
+ 1 file changed, 37 insertions(+)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index 30b8ceb19e240..96b0c5f5ebae1 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -3058,6 +3058,39 @@ static const struct ufs_hba_variant_ops ufs_hba_qcom_sa8255p_vops = {
+ 	.config_esi		= ufs_qcom_config_esi,
+ };
+ 
++/*
++ * ufshcd_pltfrm_init() turns the device supplies on before ufs_qcom_init()
++ * looks up the PHY and the interconnect paths, and off again if one of them
++ * defers, under a device the bootloader may have left running. Check for
++ * those suppliers first; any other lookup error is left to ufs_qcom_init().
++ */
++static int ufs_qcom_check_suppliers(struct device *dev)
++{
++	static const char * const paths[] = { "ufs-ddr", "cpu-ufs" };
++	struct icc_path *path;
++	struct phy *phy;
++	int i;
++
++	if (!has_acpi_companion(dev)) {
++		phy = phy_get(dev, "ufsphy");
++		if (PTR_ERR(phy) == -EPROBE_DEFER)
++			return dev_err_probe(dev, -EPROBE_DEFER, "PHY not ready\n");
++		if (!IS_ERR(phy))
++			phy_put(dev, phy);
++	}
++
++	for (i = 0; i < ARRAY_SIZE(paths); i++) {
++		path = of_icc_get(dev, paths[i]);
++		if (PTR_ERR(path) == -EPROBE_DEFER)
++			return dev_err_probe(dev, -EPROBE_DEFER,
++					     "interconnect %s not ready\n", paths[i]);
++		if (!IS_ERR(path))
++			icc_put(path);
++	}
++
++	return 0;
++}
++
+ /**
+  * ufs_qcom_probe - probe routine of the driver
+  * @pdev: pointer to Platform device handle
+@@ -3076,6 +3109,10 @@ static int ufs_qcom_probe(struct platform_device *pdev)
+ 	else
+ 		vops = &ufs_hba_qcom_vops;
+ 
++	err = ufs_qcom_check_suppliers(dev);
++	if (err)
++		return err;
++
+ 	/* Perform generic probe */
+ 	err = ufshcd_pltfrm_init(pdev, vops);
+ 	if (err)
+-- 
+2.43.0
+

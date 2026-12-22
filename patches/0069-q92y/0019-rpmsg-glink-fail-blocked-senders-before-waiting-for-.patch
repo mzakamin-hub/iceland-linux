@@ -1,0 +1,111 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:45:41 +0200
+Subject: [PATCH 19/86] rpmsg: glink: fail blocked senders before waiting for
+ the receive work
+
+GLINK carries the messages between Linux and the DSPs: battery and USB-C,
+sensors, sound, NPU. A sender waits when the pipe to the DSP is full. When
+a DSP crashes or is stopped, qcom_glink_native_remove() has to get such
+senders out of their wait. It does not do that well in two places.
+
+It first waits for the receive work to finish and only then marks the
+connection as dead (abort_tx). But the receive work sends as well: it
+answers requests for receive buffers and opens channels. If the pipe is
+full, it waits for room that a dead DSP never makes, and the removal waits
+for the receive work. Both wait for ever, and the DSP is not started again
+until the next restart of the tablet.
+
+A sender that waits for room is woken when abort_tx is set, but it looks
+only at the room, finds none and goes back to sleep. It notices abort_tx
+when its 10 seconds are over, and the restart of the DSP waits that long
+for the driver behind it. If there is room by then, it even writes into
+the pipe of the dead DSP.
+
+Mark the connection as dead and wake everybody first, then wait for the
+receive work. Let a sender look at abort_tx when it is woken and give up
+at once. Work that is still queued then runs into the same error for each
+answer and finishes quickly. No message can get lost by the new order,
+because nobody is there to read it.
+
+Neither wait was seen on our tablet; an idle DSP restarts without them.
+The next patch adds a lock that is held while sending, which would be
+stuck in the same way.
+
+The fault was described in an unsigned draft for a Xiaomi tablet
+(https://github.com/DotRedstone/nixos-sheng, docs/patches/
+sheng-7.3-g2-glink-tx-abort.patch, f08f852), the code is our own.
+
+Fixes: 9c96bacf1af5 ("rpmsg: glink: Fail qcom_glink_tx() once remove has been initiated")
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/rpmsg/qcom_glink_native.c | 27 +++++++++++++++++++++------
+ 1 file changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+index ea6601e219d70..17679a9b9697c 100644
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -378,10 +378,17 @@ static int qcom_glink_tx(struct qcom_glink *glink,
+ 		spin_unlock_irqrestore(&glink->tx_lock, flags);
+ 
+ 		wait_event_timeout(glink->tx_avail_notify,
++				   READ_ONCE(glink->abort_tx) ||
+ 				   qcom_glink_tx_avail(glink) >= tlen, 10 * HZ);
+ 
+ 		spin_lock_irqsave(&glink->tx_lock, flags);
+ 
++		/* The remote is gone, however much room its pipe has now */
++		if (glink->abort_tx) {
++			ret = -EIO;
++			goto out;
++		}
++
+ 		if (qcom_glink_tx_avail(glink) >= tlen)
+ 			glink->sent_read_notify = false;
+ 	}
+@@ -1294,8 +1301,12 @@ static int qcom_glink_create_remote(struct qcom_glink *glink,
+ 	qcom_glink_send_open_ack(glink, channel);
+ 
+ 	ret = qcom_glink_send_open_req(glink, channel);
+-	if (ret)
+-		goto close_link;
++	if (ret) {
++		qcom_glink_send_close_req(glink, channel);
++		/* No close-ack will come: release the open request's reference */
++		kref_put(&channel->refcount, qcom_glink_channel_release);
++		return ret;
++	}
+ 
+ 	ret = wait_for_completion_timeout(&channel->open_ack, 5 * HZ);
+ 	if (!ret) {
+@@ -1962,11 +1973,13 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
+ 	int cid;
+ 	int ret;
+ 
+-	qcom_glink_cancel_rx_work(glink);
+-
+-	/* Fail all attempts at sending messages */
++	/*
++	 * Fail all attempts at sending messages. This has to come before
++	 * waiting for rx_work: it sends answers itself, and with a full pipe
++	 * that nobody empties any more it would never finish.
++	 */
+ 	spin_lock_irqsave(&glink->tx_lock, flags);
+-	glink->abort_tx = true;
++	WRITE_ONCE(glink->abort_tx, true);
+ 	wake_up_all(&glink->tx_avail_notify);
+ 	spin_unlock_irqrestore(&glink->tx_lock, flags);
+ 
+@@ -1976,6 +1989,8 @@ void qcom_glink_native_remove(struct qcom_glink *glink)
+ 		qcom_glink_intent_req_abort(channel);
+ 	spin_unlock_irqrestore(&glink->idr_lock, flags);
+ 
++	qcom_glink_cancel_rx_work(glink);
++
+ 	ret = device_for_each_child(glink->dev, NULL, qcom_glink_remove_device);
+ 	if (ret)
+ 		dev_warn(glink->dev, "Can't remove GLINK devices: %d\n", ret);
+-- 
+2.43.0
+

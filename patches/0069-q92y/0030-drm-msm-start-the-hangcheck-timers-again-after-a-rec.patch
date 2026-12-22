@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:32:19 +0200
+Subject: [PATCH 30/86] drm/msm: start the hangcheck timers again after a
+ recovery or a fault dump
+
+msm_trigger_recovery() stops the hangcheck timers of all rings, and so does
+adreno_fault_handler() before it dumps a page fault. Since every ring has
+its own timer ("drm/msm: preemption aware hangcheck") only a new submit on
+the same ring starts that timer again. Before, any submit did, because one
+timer served the whole GPU.
+
+So nobody watches the jobs that are replayed after a recovery, or that go
+on after a page fault. If one of them hangs and the hardware's own hang
+detection does not see it, it stays that way: the client waits for its job,
+and a client that waits does not submit. For the compositor that would be a
+frozen picture until reboot. The A8xx hang interrupt was spared so far only
+because it stopped a timer that is never used; the previous commit made it
+like the others.
+
+Start the timers again for all rings that still have work:
+
+ - at the end of recover_worker(), also if it found nothing to recover.
+   Replayed jobs start from the beginning, so they get the full number of
+   progress retries again;
+ - in adreno_fault_handler(), after the dump.
+
+A wedged GPU is left alone. The function that arms a timer moves up in the
+file, unchanged. No such freeze was seen on this tablet; found by reading
+the code when the previous commit was picked. Linux-next of 21 Dec 2026
+has the same gap.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/adreno/adreno_gpu.c |  2 ++
+ drivers/gpu/drm/msm/msm_gpu.c           | 40 ++++++++++++++++++++-----
+ drivers/gpu/drm/msm/msm_gpu.h           |  2 ++
+ 3 files changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_gpu.c b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+index d48d59557d506..df2697ef2cec6 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_gpu.c
+@@ -353,6 +353,8 @@ int adreno_fault_handler(struct msm_gpu *gpu, unsigned long iova, int flags,
+ 		msm_gpu_fault_crashstate_capture(gpu, &fault_info);
+ 
+ 		complete_all(&adreno_gpu->fault_coredump_done);
++
++		msm_gpu_restart_hangcheck(gpu);
+ 	}
+ 
+ 	return 0;
+diff --git a/drivers/gpu/drm/msm/msm_gpu.c b/drivers/gpu/drm/msm/msm_gpu.c
+index 20b35ca2a21bb..29efe6d7875eb 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.c
++++ b/drivers/gpu/drm/msm/msm_gpu.c
+@@ -597,6 +597,33 @@ static void fail_queued_submits(struct msm_gpu *gpu)
+ 		      gpu->name, n);
+ }
+ 
++static void hangcheck_ring_timer_reset(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
++{
++	struct msm_drm_private *priv = gpu->dev->dev_private;
++	mod_timer(&ring->hangcheck_timer,
++			  round_jiffies_up(jiffies + msecs_to_jiffies(priv->hangcheck_period)));
++}
++
++/*
++ * Start the hangcheck timers of all rings that still have work. They are
++ * stopped when a recovery is queued or a fault is dumped, and apart from this
++ * function only a new submit on the same ring starts them again. A client that
++ * waits for its job does not submit, so without this nobody would notice if a
++ * replayed or resumed job hangs.
++ */
++void msm_gpu_restart_hangcheck(struct msm_gpu *gpu)
++{
++	if (READ_ONCE(gpu->wedged))
++		return;
++
++	for (int i = 0; i < gpu->nr_rings; i++) {
++		struct msm_ringbuffer *ring = gpu->rb[i];
++
++		if (fence_after(ring->fctx->last_fence, ring->memptrs->fence))
++			hangcheck_ring_timer_reset(gpu, ring);
++	}
++}
++
+ static void recover_worker(struct kthread_work *work)
+ {
+ 	struct msm_gpu *gpu = container_of(work, struct msm_gpu, recover_work);
+@@ -765,12 +792,18 @@ static void recover_worker(struct kthread_work *work)
+ 			gpu->funcs->submit(gpu, submit);
+ 		}
+ 		spin_unlock_irqrestore(&ring->submit_lock, flags);
++
++		/* The replayed jobs start from the beginning, so does their time */
++		ring->hangcheck_progress_retries = 0;
+ 	}
+ 
+ out_pm:
+ 	pm_runtime_put(&gpu->pdev->dev);
+ 
+ out_unlock:
++	/* Also if there was nothing to recover: the timers are stopped */
++	msm_gpu_restart_hangcheck(gpu);
++
+ 	WRITE_ONCE(gpu->recovery_in_progress, false);
+ 	mutex_unlock(&gpu->lock);
+ 
+@@ -826,13 +859,6 @@ resume_smmu:
+ 	mutex_unlock(&gpu->lock);
+ }
+ 
+-static void hangcheck_ring_timer_reset(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+-{
+-	struct msm_drm_private *priv = gpu->dev->dev_private;
+-	mod_timer(&ring->hangcheck_timer,
+-			  round_jiffies_up(jiffies + msecs_to_jiffies(priv->hangcheck_period)));
+-}
+-
+ static bool made_progress(struct msm_gpu *gpu, struct msm_ringbuffer *ring)
+ {
+ 	if (ring->hangcheck_progress_retries >= DRM_MSM_HANGCHECK_PROGRESS_RETRIES)
+diff --git a/drivers/gpu/drm/msm/msm_gpu.h b/drivers/gpu/drm/msm/msm_gpu.h
+index 2f0985f5b8436..bb028249f411f 100644
+--- a/drivers/gpu/drm/msm/msm_gpu.h
++++ b/drivers/gpu/drm/msm/msm_gpu.h
+@@ -833,6 +833,8 @@ static inline void msm_gpu_crashstate_put(struct msm_gpu *gpu)
+ 	mutex_unlock(&gpu->lock);
+ }
+ 
++void msm_gpu_restart_hangcheck(struct msm_gpu *gpu);
++
+ static inline void msm_trigger_recovery(struct msm_gpu *gpu)
+ {
+ 	for (int i = 0; i < gpu->nr_rings; i++)
+-- 
+2.43.0
+

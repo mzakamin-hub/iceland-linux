@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:47:45 +0200
+Subject: [PATCH 21/86] soc: qcom: pd-mapper: make room for the whole crash
+ reason of a DSP service
+
+When a service inside a DSP crashes, for example the sensor or the audio
+part of the ADSP, its firmware tells the service locator which one it was
+and why. The kernel's locator prints that as "PDM: service '...' crash:
+'...'".
+
+The receive buffer of the locator is sized for its other, short request,
+74 bytes. The crash report takes up to 326 bytes: a name of up to 64 and a
+reason of up to 256 characters, each with 3 bytes in front. The rest is
+cut off when the message is received, so the log shows about the first 50
+characters of the reason. The decoder also goes by the length in the
+message and reads past the end of the buffer.
+
+Size the buffer for the longest request that is handled. Nothing changes
+until a DSP service crashes; then the full reason is in the log.
+
+The short buffer was pointed out by an unsigned commit in the Perpetua
+kernel (https://github.com/denialwm/linux-perpetua/commit/fd91139bbda5).
+
+Fixes: 1ebcde047c54 ("soc: qcom: add pd-mapper implementation")
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soc/qcom/pdr_internal.h   | 3 +++
+ drivers/soc/qcom/qcom_pd_mapper.c | 3 ++-
+ 2 files changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soc/qcom/pdr_internal.h b/drivers/soc/qcom/pdr_internal.h
+index d867e9b5e973c..f4869e9d5d0f4 100644
+--- a/drivers/soc/qcom/pdr_internal.h
++++ b/drivers/soc/qcom/pdr_internal.h
+@@ -19,6 +19,9 @@
+ #define SERVREG_GET_DOMAIN_LIST_REQ_MAX_LEN		74
+ #define SERVREG_STATE_UPDATED_IND_MAX_LEN		79
+ #define SERVREG_GET_DOMAIN_LIST_RESP_MAX_LEN		2389
++/* two strings with 3 bytes in front of each: service name and crash reason */
++#define SERVREG_LOC_PFR_REQ_MAX_LEN			(3 + SERVREG_NAME_LENGTH + \
++							 3 + SERVREG_PFR_LENGTH)
+ #define SERVREG_LOC_PFR_RESP_MAX_LEN			10
+ 
+ struct servreg_location_entry {
+diff --git a/drivers/soc/qcom/qcom_pd_mapper.c b/drivers/soc/qcom/qcom_pd_mapper.c
+index 64ca99d7fad92..0806784676a71 100644
+--- a/drivers/soc/qcom/qcom_pd_mapper.c
++++ b/drivers/soc/qcom/qcom_pd_mapper.c
+@@ -703,7 +703,8 @@ static struct qcom_pdm_data *qcom_pdm_start(void)
+ 
+ 	INIT_LIST_HEAD(&data->services);
+ 
+-	ret = qmi_handle_init(&data->handle, SERVREG_GET_DOMAIN_LIST_REQ_MAX_LEN,
++	/* The crash report is the longest request that is handled here */
++	ret = qmi_handle_init(&data->handle, SERVREG_LOC_PFR_REQ_MAX_LEN,
+ 			      NULL, qcom_pdm_msg_handlers);
+ 	if (ret) {
+ 		kfree(data);
+-- 
+2.43.0
+

@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Connor Abbott <cwabbott0@gmail.com>
+Date: Thu, 10 Dec 2026 09:58:10 -0500
+Subject: [PATCH 33/86] FROMLIST: drm/msm/a6xx: Create preemption counter
+ record
+
+When we initially brought up preemption, we thought we could skip this
+because we disabled save/restore of performance counters. However it
+turns out that the counter record is also used to save/restore
+RBBM_PIPESTAT_* counters, and these do need to be saved/restored. Create
+the extra preemption record and set its address in CP_SET_PSEUDO_REG.
+This fixes save/restore of RBBM_PIPESTAT_* on preemption.
+
+Fixes: e7ae83da4a28 ("drm/msm/a6xx: Implement preemption for a7xx targets")
+Signed-off-by: Connor Abbott <cwabbott0@gmail.com>
+Link: https://patchwork.freedesktop.org/series/181062/
+[iceland: v2 of 10 Dec 2026; the review asked only whether a second buffer would be cleaner, without a
+ request. We run with preemption on. The vendor driver sets this address in the same packet. The two
+ comments stand before our "wait until the GMU is active" change, all code hunks apply unchanged]
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.c     |  7 ++++---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.h     |  3 ++-
+ drivers/gpu/drm/msm/adreno/a6xx_preempt.c | 11 +++++++++--
+ drivers/gpu/drm/msm/adreno/a8xx_preempt.c |  6 ++++++
+ 4 files changed, 21 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index aa5dc248f6d53..2f0d6fb33376a 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -468,9 +468,10 @@ void a6xx_emit_set_pseudo_reg(struct msm_ringbuffer *ring,
+ 	OUT_RING(ring, 0);
+ 
+ 	OUT_RING(ring, COUNTER);
+-	/* seems OK to set to 0 to disable it */
+-	OUT_RING(ring, 0);
+-	OUT_RING(ring, 0);
++	OUT_RING(ring, lower_32_bits(
++		a6xx_gpu->preempt_counter_iova[ring->id]));
++	OUT_RING(ring, upper_32_bits(
++		a6xx_gpu->preempt_counter_iova[ring->id]));
+ 
+ 	/* Emit postamble to clear perfcounters */
+ 	preempt_postamble = a6xx_gpu->preempt_postamble_iova;
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+index b699631255a02..152662225c435 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.h
+@@ -93,6 +93,7 @@ struct a6xx_gpu {
+ 	struct drm_gem_object *preempt_bo[MSM_GPU_MAX_RINGS];
+ 	void *preempt[MSM_GPU_MAX_RINGS];
+ 	uint64_t preempt_iova[MSM_GPU_MAX_RINGS];
++	uint64_t preempt_counter_iova[MSM_GPU_MAX_RINGS];
+ 	struct drm_gem_object *preempt_smmu_bo[MSM_GPU_MAX_RINGS];
+ 	void *preempt_smmu[MSM_GPU_MAX_RINGS];
+ 	uint64_t preempt_smmu_iova[MSM_GPU_MAX_RINGS];
+@@ -229,7 +230,7 @@ struct a6xx_preempt_record {
+  * preemption counters that are saved immediately before context switch. We
+  * append it on to the end of the allocation for the preemption record.
+  */
+-#define A6XX_PREEMPT_COUNTER_SIZE (16 * 4)
++#define A6XX_PREEMPT_COUNTER_SIZE 4096
+ 
+ struct a7xx_cp_smmu_info {
+ 	u32 magic;
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_preempt.c b/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
+index 1b19e2e923061..1146e734b1299 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_preempt.c
+@@ -277,6 +277,12 @@ void a6xx_preempt_trigger(struct msm_gpu *gpu)
+ 	/* Set the keepalive bit to keep the GPU ON until preemption is complete */
+ 	a6xx_preempt_keepalive_vote(gpu, true);
+ 
++	/*
++	 * We do not need to write CP_CONTEXT_SWITCH_COUNTER_SAVE_RESTORE_ADDR
++	 * here because the CP firmware stores the address of the counter
++	 * record in the main preemption record and looks it up from there.
++	 */
++
+ 	/*
+ 	 * The first fenced write brings the GPU out of IFPC. Let the GMU finish
+ 	 * that transition before the CP is asked to switch rings.
+@@ -329,18 +335,19 @@ static int preempt_init_ring(struct a6xx_gpu *a6xx_gpu,
+ 	int asid;
+ 
+ 	ptr = msm_gem_kernel_new(gpu->dev,
+-		PREEMPT_RECORD_SIZE(adreno_gpu),
++		PREEMPT_RECORD_SIZE(adreno_gpu) + A6XX_PREEMPT_COUNTER_SIZE,
+ 		MSM_BO_WC | MSM_BO_MAP_PRIV, gpu->vm, &bo, &iova);
+ 
+ 	if (IS_ERR(ptr))
+ 		return PTR_ERR(ptr);
+ 
+-	memset(ptr, 0, PREEMPT_RECORD_SIZE(adreno_gpu));
++	memset(ptr, 0, PREEMPT_RECORD_SIZE(adreno_gpu) + A6XX_PREEMPT_COUNTER_SIZE);
+ 
+ 	msm_gem_object_set_name(bo, "preempt_record ring%d", ring->id);
+ 
+ 	a6xx_gpu->preempt_bo[ring->id] = bo;
+ 	a6xx_gpu->preempt_iova[ring->id] = iova;
++	a6xx_gpu->preempt_counter_iova[ring->id] = iova + PREEMPT_RECORD_SIZE(adreno_gpu);
+ 	a6xx_gpu->preempt[ring->id] = ptr;
+ 
+ 	ptr = msm_gem_kernel_new(gpu->dev,
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_preempt.c b/drivers/gpu/drm/msm/adreno/a8xx_preempt.c
+index 0b63a8ec21dcd..66f184bf2c7dd 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_preempt.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_preempt.c
+@@ -245,6 +245,12 @@ void a8xx_preempt_trigger(struct msm_gpu *gpu)
+ 	/* Set the keepalive bit to keep the GPU ON until preemption is complete */
+ 	a8xx_preempt_keepalive_vote(gpu, true);
+ 
++	/*
++	 * We do not need to write CP_CONTEXT_SWITCH_COUNTER_SAVE_RESTORE_ADDR
++	 * here because the CP firmware stores the address of the counter
++	 * record in the main preemption record and looks it up from there.
++	 */
++
+ 	/*
+ 	 * The first fenced write brings the GPU out of IFPC. Let the GMU finish
+ 	 * that transition before the CP is asked to switch rings.
+-- 
+2.43.0
+

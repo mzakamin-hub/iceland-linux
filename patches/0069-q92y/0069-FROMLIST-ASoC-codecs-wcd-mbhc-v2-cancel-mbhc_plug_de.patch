@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yangxi Xiang <xyangxi5@gmail.com>
+Date: Sat, 19 Dec 2026 00:00:16 +0800
+Subject: [PATCH 69/86] FROMLIST: ASoC: codecs: wcd-mbhc-v2: cancel
+ mbhc_plug_detect_work outside mbhc->lock
+
+wcd_mbhc_deinit() holds mbhc->lock across
+cancel_work_sync(&mbhc->mbhc_plug_detect_work), while the work callback
+mbhc_plug_detect_fn() unconditionally acquires mbhc->lock, causing a
+deadlock whenever plug-detection work is running during teardown.
+
+All MBHC interrupts have already been freed via free_irq() prior to this
+point, so the interrupt handler can no longer schedule
+mbhc_plug_detect_work. Cancel mbhc_plug_detect_work before acquiring
+mbhc->lock (and before wcd_mbhc_cancel_pending_work(), since
+mbhc_plug_detect_fn() can schedule correct_plug_swch).
+
+Fixes: 0c105997eefd ("ASoC: codec: wcd-mbhc-v2: add support when connected behind an USB-C audio mux")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yangxi Xiang <xyangxi5@gmail.com>
+Link: https://lore.kernel.org/all/20261218160016.250254-1-xyangxi5@gmail.com/
+[iceland: v2 of 18 Dec 2026, no comments yet; applies unchanged on top of the commit before. A second author
+ posted the same change on 22 Dec]
+---
+ sound/soc/codecs/wcd-mbhc-v2.c | 3 ++-
+ 1 file changed, 2 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/codecs/wcd-mbhc-v2.c b/sound/soc/codecs/wcd-mbhc-v2.c
+index 5372a1610d87e..0a5b8e7243501 100644
+--- a/sound/soc/codecs/wcd-mbhc-v2.c
++++ b/sound/soc/codecs/wcd-mbhc-v2.c
+@@ -1634,9 +1634,10 @@ void wcd_mbhc_deinit(struct wcd_mbhc *mbhc)
+ 	free_irq(mbhc->intr_ids->mbhc_btn_press_intr, mbhc);
+ 	free_irq(mbhc->intr_ids->mbhc_sw_intr, mbhc);
+ 
++	cancel_work_sync(&mbhc->mbhc_plug_detect_work);
++
+ 	mutex_lock(&mbhc->lock);
+ 	wcd_mbhc_cancel_pending_work(mbhc);
+-	cancel_work_sync(&mbhc->mbhc_plug_detect_work);
+ 	mutex_unlock(&mbhc->lock);
+ 
+ 	kfree(mbhc);
+-- 
+2.43.0
+

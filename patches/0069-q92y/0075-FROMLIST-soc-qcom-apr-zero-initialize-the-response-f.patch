@@ -1,0 +1,51 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Riccardo Mereu <r.mereu@arduino.cc>
+Date: Thu, 10 Dec 2026 17:17:06 +0100
+Subject: [PATCH 75/86] FROMLIST: soc: qcom: apr: zero-initialize the response
+ for packets without payload
+
+Since packets that are exactly as large as their header are accepted,
+apr_do_rx_callback() and gpr_do_rx_callback() pass such packets to the
+service callback with resp.payload never assigned: it is only set when
+there is a payload. resp is on the stack, so the callback gets an
+uninitialized pointer.
+
+Zero-initialize resp, so the callbacks get a NULL payload for these
+packets.
+
+Fixes: 4fca1bf7c924 ("soc: qcom: apr: accept packets without payload")
+Reported-by: Sashiko <sashiko-bot@kernel.org>
+Closes: https://lore.kernel.org/all/sashiko-outbox-243398@kernel.org/
+Signed-off-by: Riccardo Mereu <r.mereu@arduino.cc>
+Link: https://lore.kernel.org/all/20261210161708.642444-1-r.mereu.kernel@arduino.cc/
+[iceland: posted 10 Dec 2026, no comments yet; applies unchanged. Needed with the commit before: without it
+ q6apm would follow a random pointer when such a message carries an opcode that normally has a payload]
+---
+ drivers/soc/qcom/apr.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+index 2c8097658d11a..56b45dc2efb1e 100644
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -200,7 +200,7 @@ static int apr_do_rx_callback(struct packet_router *apr, struct apr_rx_buf *abuf
+ 	struct pkt_router_svc *svc;
+ 	struct apr_device *adev;
+ 	struct apr_driver *adrv = NULL;
+-	struct apr_resp_pkt resp;
++	struct apr_resp_pkt resp = {};
+ 	struct apr_hdr *hdr;
+ 	unsigned long flags;
+ 	void *buf = abuf->buf;
+@@ -271,7 +271,7 @@ static int gpr_do_rx_callback(struct packet_router *gpr, struct apr_rx_buf *abuf
+ {
+ 	uint16_t hdr_size, ver;
+ 	struct pkt_router_svc *svc = NULL;
+-	struct gpr_resp_pkt resp;
++	struct gpr_resp_pkt resp = {};
+ 	struct gpr_hdr *hdr;
+ 	unsigned long flags;
+ 	void *buf = abuf->buf;
+-- 
+2.43.0
+
