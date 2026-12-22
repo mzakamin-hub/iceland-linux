@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# The kernel of this test branch, built with the compiler of the kernel that runs on the tablet, so that a difference in
+# a test comes from the patches. That compiler is Google's build 15071444 of Android clang r596125; it exists for x86-64
+# hosts only, so this is a cross build on the x86-64 runner (build.yml uses Ubuntu's clang on the arm64 runner).
+# Runs on a push to ci/q92y and by hand. Expected: 45 to 75 minutes; GitHub stops a job after 6 hours, this one after 4.
+# Output: one artifact, kept 14 days: what scripts/build.sh writes (Image, device tree, modules, config, BUILD_INFO) plus
+# System.map and Module.symvers. It is an unsigned test build: the pacman package is made, checked and signed on the
+# maintainer's PC. No secrets here.
+name: kernel-package
+
+on:
+  push:
+    branches: [ci/q92y]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kernel-package-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The compiler comes from the tag android-17.0.0_r1 of Google's repository. Newer branches there hold another build
+  # (15682573) in a directory of the same name, so the commit, the directory's tree id and the version text are fixed.
+  CLANG_URL: https://android.googlesource.com/platform/prebuilts/clang/host/linux-x86
+  CLANG_COMMIT: 29182889399818f97baa65ea238c80e8117981eb
+  CLANG_DIR: clang-r596125
+  CLANG_TREE: 95fa94380c2c7cc6632328f2bd9c39a8fdad9d31
+  CLANG_TEXT: 'Android (15071444, +pgo, +bolt, +lto, +mlgo, based on r596125) clang version 22.0.2 (https://android.googlesource.com/toolchain/llvm-project de03d430485c884861198b25459851f429cbdbad)'
+  # the modules of the kernel that runs on the tablet now: a build that lacks one of them fails
+  MODULES: .github/kernel-package/modules-q92x2.txt
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      KBUILD_BUILD_USER: iceland
+      KBUILD_BUILD_HOST: iceland-builder
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # sources and build output took 8 GB on 21 Dec 2026, the compiler takes 3.5 GB, its download about 1.5 GB more for a
+      # moment; the runner has at least 14 GB
+      - name: Disk space
+        run: |
+          set -euo pipefail
+          room() { df --output=avail -BG "$RUNNER_TEMP" | tail -n 1 | tr -dc 0-9; }
+          echo "$(nproc) cores, $(awk '/^MemTotal:/ {print int($2 / 1048576)}' /proc/meminfo) GiB of memory, $(room) GB free"
+          if [ "$(room)" -lt 30 ]; then
+            sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+            echo "$(room) GB free without the preinstalled .NET, Android, Haskell and CodeQL tools"
+          fi
+          [ "$(room)" -ge 16 ] || { echo "::error title=disk space::only $(room) GB free, 16 GB are needed"; exit 1; }
+
+      - name: Build dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flex bison bc libssl-dev libelf-dev device-tree-compiler zstd cpio kmod > /dev/null
+
+      # git computes the id of every object it receives, so the commit id fixes every byte. The sha256 list is a second,
+      # independent check: it was made from the copy that built the running kernel.
+      - name: Android clang r596125 (commit, tree id, sha256 and version checked)
+        run: |
+          set -euo pipefail
+          git init -q "$RUNNER_TEMP/clang"; cd "$RUNNER_TEMP/clang"
+          git config core.autocrlf false
+          git config advice.detachedHead false
+          git remote add origin "$CLANG_URL"
+          git sparse-checkout set "$CLANG_DIR"
+          got=
+          for pause in 30 90 180 0; do
+            if git fetch -q --depth 1 --filter=blob:none origin "$CLANG_COMMIT" && git checkout -q "$CLANG_COMMIT"; then got=1; break; fi
+            echo "the download failed; pause of $pause s"; sleep "$pause"
+          done
+          [ -n "$got" ] || { echo "::error title=compiler::no answer from $CLANG_URL"; exit 1; }
+          tree=$(git rev-parse "$CLANG_COMMIT:$CLANG_DIR")
+          [ "$tree" = "$CLANG_TREE" ] || { echo "::error title=compiler::tree $tree, expected $CLANG_TREE"; exit 1; }
+          [ -z "$(git status --porcelain)" ] || { echo "::error title=compiler::files differ from the commit"; exit 1; }
+          (cd "$CLANG_DIR" && sha256sum -c --strict --quiet "$GITHUB_WORKSPACE/.github/kernel-package/clang-r596125.sha256")
+          rm -rf .git
+          bin="$PWD/$CLANG_DIR/bin"
+          text=$("$bin/clang" --version | sed -n 1p)
+          echo "$text"; "$bin/ld.lld" --version
+          [ "$text" = "$CLANG_TEXT" ] || { echo "::error title=compiler::another version text than expected"; exit 1; }
+          echo "commit, tree $tree, $(wc -l < "$GITHUB_WORKSPACE/.github/kernel-package/clang-r596125.sha256") sha256 sums and version as expected"
+          echo "$bin" >> "$GITHUB_PATH"
+          df -h "$RUNNER_TEMP" | tail -n 1
+
+      - name: Source (upstream tag + patch queue, tree hash checked after every series)
+        run: scripts/prepare.sh "$RUNNER_TEMP/src"
+
+      # scripts/build.sh calls make with LLVM=1: clang, ld.lld and llvm-* are the first ones in PATH, the pinned ones
+      - name: Build
+        id: build
+        run: |
+          set -euo pipefail
+          for t in clang ld.lld llvm-ar llvm-nm llvm-objcopy llvm-strip; do
+            case $(command -v "$t") in
+              "$RUNNER_TEMP/clang/$CLANG_DIR/bin/$t") ;;
+              *) echo "::error title=compiler::$t would come from $(command -v "$t")"; exit 1 ;;
+            esac
+          done
+          start=$(date +%s)
+          scripts/build.sh "$RUNNER_TEMP/src" "$RUNNER_TEMP/out"
+          echo "build: $(( ($(date +%s) - start) / 60 )) min"; df -h "$RUNNER_TEMP" | tail -n 1
+
+      - name: Release, compiler and modules
+        run: |
+          set -euo pipefail
+          export LC_ALL=C
+          out="$RUNNER_TEMP/out"; dist="$out/dist"; bad=0
+          err() { echo "::error title=kernel-package::$*"; bad=1; }
+          kver=$(cat "$out/include/config/kernel.release")
+          # the Image holds this line three times; only one has the build number (#1 SMP ...) and is complete
+          banner=$(strings "$dist/Image" | { grep -E '^Linux version .*[)] #[0-9]+ ' || true; } | sed -n 1p)
+          echo "$banner"
+          case $banner in
+            "Linux version $kver (iceland@iceland-builder) ($CLANG_TEXT, LLD 22.0.2 "*) echo "release, builder and compiler as expected" ;;
+            *) err "unexpected version line in the Image" ;;
+          esac
+          grep -qxF "CONFIG_CC_VERSION_TEXT=\"$CLANG_TEXT\"" "$dist/config-$kver" || err "the config names another compiler"
+          sed 's/\.o$/.ko/' "$out/modules.order" | sort > "$RUNNER_TEMP/built.txt"
+          (cd "$out" && xargs modinfo -F vermagic < "$RUNNER_TEMP/built.txt") | sort | uniq -c > "$RUNNER_TEMP/vermagic.txt"
+          echo "vermagic:"; cat "$RUNNER_TEMP/vermagic.txt"
+          if [ "$(wc -l < "$RUNNER_TEMP/vermagic.txt")" != 1 ] || [ "$(awk '{print $2}' "$RUNNER_TEMP/vermagic.txt")" != "$kver" ]; then
+            err "modules of another release"
+          fi
+          sort "$MODULES" > "$RUNNER_TEMP/want.txt"
+          comm -23 "$RUNNER_TEMP/want.txt" "$RUNNER_TEMP/built.txt" > "$RUNNER_TEMP/missing.txt"
+          echo "$(wc -l < "$RUNNER_TEMP/built.txt") modules, $(wc -l < "$RUNNER_TEMP/want.txt") in ${MODULES##*/}; new:"
+          comm -13 "$RUNNER_TEMP/want.txt" "$RUNNER_TEMP/built.txt"
+          if [ -s "$RUNNER_TEMP/missing.txt" ]; then cat "$RUNNER_TEMP/missing.txt"; err "$(wc -l < "$RUNNER_TEMP/missing.txt") modules of the running kernel are missing"; fi
+          cp "$out/System.map" "$out/Module.symvers" "$dist/"
+          cd "$dist"; rm -f SHA256SUMS; sha256sum -- * > SHA256SUMS
+          cat BUILD_INFO SHA256SUMS; du -sh .
+          { echo "### $kver"; echo; echo "\`$banner\`"; echo; echo "$(wc -l < "$RUNNER_TEMP/built.txt") modules, $(wc -l < "$RUNNER_TEMP/missing.txt") missing"; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$bad"
+
+      # also after a failed check of the step before: the run stays red, but the build of an hour is not lost
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        with:
+          name: kernel-q92y-${{ github.sha }}
+          path: ${{ runner.temp }}/out/dist/
+          if-no-files-found: error
+          retention-days: 14
