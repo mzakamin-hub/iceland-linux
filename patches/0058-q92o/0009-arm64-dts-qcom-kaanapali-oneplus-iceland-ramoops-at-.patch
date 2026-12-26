@@ -1,0 +1,61 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:22:50 +0200
+Subject: [PATCH 09/13] arm64: dts: qcom: kaanapali-oneplus-iceland: ramoops at
+ stock's pmsg zone, no ECC
+
+The ramoops region sat at 0x8a0000000 with 16 bytes of ECC. Every boot
+logged "ramoops: uncorrectable error in header" and nothing from the
+previous boot could be read back.
+
+Stock's own ramoops-region (2.25 MiB, allocated dynamically above 4 GiB)
+ends at the top of RAM: 0xaffdc0000..0xb00000000, a 256 KiB console zone
+followed by a 2 MiB pmsg zone at 0xaffe00000. Put the region on that
+pmsg zone, which is the part of stock's region that does not overlap
+U-Boot's EFI runtime data (0xaffdc0000..0xaffdcffff), and drop the ECC
+so no header is rejected as uncorrectable. The region stays a no-map
+reservation, clear of every other reserved region of the board.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../dts/qcom/kaanapali-oneplus-iceland.dts     | 18 +++++++++---------
+ 1 file changed, 9 insertions(+), 9 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index 4d8ac811a2233..2181be30b3c40 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -342,21 +342,21 @@ adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+ 		/*
+ 		 * pstore/ramoops: the console log of the previous boot, oops / panic
+ 		 * records and pmsg survive a warm reset or a watchdog reset here.
+-		 * Stock places its 2.25 MiB ramoops-region dynamically above 4 GiB
+-		 * (alloc-ranges, no fixed address), so this is a fixed 2 MiB in
+-		 * HLOS RAM of the first segment above 4 GiB (ABL /memory segment
+-		 * 0x880000000-0x8af8fe000), clear of stock's fixed regions there
+-		 * (lcp_dare_region 0x880000000 + 96 MiB) and far below the top of
+-		 * RAM, where U-Boot's EFI allocations and the initrd sit.
++		 * Stock's ramoops-region (2.25 MiB, placed dynamically above 4 GiB)
++		 * ends at the top of RAM, 0xaffdc0000..0xb00000000: a 256 KiB console
++		 * zone and, from 0xaffe00000, its 2 MiB pmsg zone. U-Boot's EFI
++		 * runtime data occupies the first 64 KiB of that region
++		 * (0xaffdc0000..0xaffdcffff), so only stock's pmsg zone is used, at
++		 * stock's address. No ECC: the cold-reset garbage of a hard reset
++		 * made every boot report "uncorrectable error in header" with it.
+ 		 */
+-		ramoops@8a0000000 {
++		ramoops@affe00000 {
+ 			compatible = "ramoops";
+-			reg = <0x8 0xa0000000 0x0 0x200000>;
++			reg = <0xa 0xffe00000 0x0 0x200000>;
+ 			no-map;
+ 			record-size = <0x40000>;
+ 			console-size = <0x80000>;
+ 			pmsg-size = <0x40000>;
+-			ecc-size = <16>;
+ 		};
+ 	};
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Lee Jones <lee@kernel.org>
+Date: Fri, 27 Nov 2026 16:23:41 +0000
+Subject: [PATCH 04/27] BACKPORT: soundwire: qcom: Disable runtime PM and avoid
+ clock underflow in qcom_swrm_remove()
+
+When the controller is runtime-suspended, swrm_runtime_suspend() has
+already disabled ctrl->hclk.  If the device is unbound in that state,
+qcom_swrm_remove() omits pm_runtime_disable() on the primary and
+standalone paths and unconditionally calls clk_disable_unprepare(),
+triggering a clock enable count underflow and leaving runtime PM
+enabled.
+
+Resume the device before removing the bus master, disable runtime PM,
+and only disable ctrl->hclk if the device is not runtime-suspended.
+
+Closes: https://sashiko.dev/#/bug/linux-e26e04cd-3dec-4a3d-94e6-f45403c4bb57
+Signed-off-by: Lee Jones <lee@kernel.org>
+Reviewed-by: Srinivas Kandagatla <srinivas.kandagatla@oss.qualcomm.com>
+Tested-by: Srinivas Kandagatla <srinivas.kandagatla@oss.qualcomm.com>
+Link: https://patch.msgid.link/20261127162402.3074271-2-lee@kernel.org
+Signed-off-by: Vinod Koul <vkoul@kernel.org>
+(cherry picked from commit 666034b20ec22b247fe838ad145e8e4503225673 https://git.kernel.org/pub/scm/linux/kernel/git/vkoul/soundwire.git next)
+[mzak: ported onto our own remove fix 6bdff43662f1 (runtime PM disable + dont_use_autosuspend kept); no multi-master primary / dependent paths here]
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soundwire/qcom.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 7c04aca3089aa..e558f8646a977 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -1801,8 +1801,8 @@ static void qcom_swrm_remove(struct platform_device *pdev)
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(&pdev->dev);
+ 
++	pm_runtime_get_sync(&pdev->dev);
+ 	sdw_bus_master_delete(&ctrl->bus);
+-	clk_disable_unprepare(ctrl->hclk);
+ 
+ 	/*
+ 	 * Undo the runtime PM setup of probe. Left enabled, the next probe's
+@@ -1811,7 +1811,10 @@ static void qcom_swrm_remove(struct platform_device *pdev)
+ 	 * sdw_bus_exit_clk_stop() after an ADSP restart).
+ 	 */
+ 	pm_runtime_disable(&pdev->dev);
++	pm_runtime_put_noidle(&pdev->dev);
+ 	pm_runtime_dont_use_autosuspend(&pdev->dev);
++	if (!pm_runtime_status_suspended(&pdev->dev))
++		clk_disable_unprepare(ctrl->hclk);
+ 	pm_runtime_set_suspended(&pdev->dev);
+ }
+ 
+-- 
+2.43.0
+

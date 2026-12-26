@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Wed, 2 Dec 2026 16:24:09 +0100
+Subject: [PATCH 27/48] Input: nt36536: broker the OPP stylus handshake
+
+The OnePlus Pad 4's Stylo Pro is an OPP stylus: it transmits only once it
+has been told the panel's scan timing over Bluetooth. After the stylus
+enable, extended command 0x10 with a third byte naming the uplink timing,
+the firmware emits an uplink frame (input id 30, function page 6, type,
+length, payload), and the stylus' answers come back to the firmware as
+0x7f 0x40 commands. Without the exchange the pen packet stays 0xFF.
+
+With novatek,pen-opp the driver sends the timing byte, keeps uplink frames
+out of the contact parser, and lets userspace broker the rest:
+
+- pen_uplink shows the last frame; a change uevent announces each.
+- pen_downlink takes the stylus' answers; as on stock they wait for a
+  fresh frame after the last enable, and press is sent only on change.
+- pen_input takes the tip pressure and the barrel button, which this
+  stylus sends only over Bluetooth (the controller's pressure steps
+  0/16/32). Contact stays the controller's call.
+
+The pen also no longer jumps to 0,0 when it leaves, and the tool is held
+in proximity for 80 ms, so that the controller's proximity-out blink just
+before a contact is never reported; the buttons go with the tool.
+
+Host commands now take up to eight argument bytes and are written again
+only when the firmware dropped them.
+
+The protocol and the behaviour follow John Stockdale's patches for the
+Pad 4, worked out from the stock driver and tested there with the pen.
+
+Co-developed-by: John Stockdale <jstockdale@gmail.com>
+Signed-off-by: John Stockdale <jstockdale@gmail.com>
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(ported from denialwm/linux-perpetua 9a32dc6e468a0e6facaafb2ecfe521f2b482df9e)
+[ported to q92m: default on, delta only: q92l's stylus series (John Stockdale, a598395c4c0f OPP handshake plumbing with pen_uplink / pen_downlink / pen_input, da517252b282 pen input injection, 630aa7adaad7 the proximity hold, 1ba1d1b69c44 buttons follow proximity) already holds the handshake, the timing byte, the uplink frame parser with its length check, the up-to-eight-byte host commands written again only when dropped and the 80 ms hold. What it still lacked is the pen not jumping to 0,0 when it leaves: release_pen_event() and suspend no longer report ABS_X / ABS_Y 0. Left out: the novatek,pen-opp DT gate (q92m's driver runs the OPP handshake on its only user, the iceland pen) and the sysfs ABI document, which describes that gate]
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 7 ++-----
+ 1 file changed, 2 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index eebc70e790a47..6887ec22ea0e9 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1033,13 +1033,12 @@ static void release_touch_event(void) {
+ 	}
+ }
+ 
++/* The position stays where the pen was: 0,0 would move the cursor to the corner. */
+ static void release_pen_event(void) {
+ 	pen_inject.valid = false;
+ 	pen_inject.btn[0] = false;
+ 	pen_inject.btn[1] = false;
+ 	if (ts && ts->pen_input_dev) {
+-		input_report_abs(ts->pen_input_dev, ABS_X, 0);
+-		input_report_abs(ts->pen_input_dev, ABS_Y, 0);
+ 		input_report_abs(ts->pen_input_dev, ABS_PRESSURE, 0);
+ 		input_report_abs(ts->pen_input_dev, ABS_TILT_X, 0);
+ 		input_report_abs(ts->pen_input_dev, ABS_TILT_Y, 0);
+@@ -2069,10 +2068,8 @@ static int32_t nvt_ts_suspend(struct device *dev)
+ 	input_report_key(ts->input_dev, BTN_TOUCH, 0);
+ 	input_sync(ts->input_dev);
+ 
+-	/* release pen event */
++	/* release pen event; the position stays where the pen was */
+ 	if (ts->pen_support) {
+-		input_report_abs(ts->pen_input_dev, ABS_X, 0);
+-		input_report_abs(ts->pen_input_dev, ABS_Y, 0);
+ 		input_report_abs(ts->pen_input_dev, ABS_PRESSURE, 0);
+ 		input_report_abs(ts->pen_input_dev, ABS_TILT_X, 0);
+ 		input_report_abs(ts->pen_input_dev, ABS_TILT_Y, 0);
+-- 
+2.43.0
+

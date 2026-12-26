@@ -1,0 +1,125 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 14:37:45 +0200
+Subject: [PATCH 1/3] misc: fastrpc: map DMA handles by reverse RPC by default
+ on Kaanapali
+
+On the OnePlus Pad 4 (SM8850, CDSP Hexagon v81) HAP_mmap() on a buffer
+passed as a DMA-handle argument fails with 0x4e (AEE_EBADPERMS) unless
+fastrpc.dma_handle_rrpc=1 is set: the DSP reports capability 129 and maps
+those arguments itself through a reverse RPC, so the invoke-time map that
+the driver makes registers the same fd a second time. The parameter was
+added off by default only until it had run on hardware; with it on, the
+HAP example passed, 10 of 10 process cycles and SIGSTOP / SIGKILL clients
+recovered, and no SMMU fault or map error was logged.
+
+Make the parameter an int: -1 (the new default) follows the SoC data,
+0 forces the old behaviour and 1 forces the reverse-RPC path on any SoC,
+as before. Kaanapali's soc_data turns it on. The path is still taken only
+when the DSP itself reports capability 129, so a DSP image without it
+keeps the invoke-time map. Setting fastrpc.dma_handle_rrpc=1 or =0 on the
+command line or in modprobe options works as before.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/misc/fastrpc.c | 39 ++++++++++++++++++++++++++++++---------
+ 1 file changed, 30 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 969ecfac28328..6be744fdd5e59 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -299,12 +299,14 @@ MODULE_PARM_DESC(lifetime_fixes, "Ignored: the context lifetime fixes are always
+  * Skip the invoke-time SMMU mapping of DMA-handle arguments when the DSP
+  * reports FASTRPC_DSP_ATTR_DMA_HANDLE_REVERSE_RPC, as the downstream driver
+  * does. Off keeps the previous behaviour: every handle argument is mapped
+- * and released when the DSP returns its fd in the fdlist.
++ * and released when the DSP returns its fd in the fdlist. -1 (the default)
++ * follows the SoC data (on for SoCs whose DSP firmware is known to map the
++ * handles itself), 0 forces it off and 1 forces it on.
+  */
+-static bool dma_handle_rrpc;
+-module_param(dma_handle_rrpc, bool, 0644);
++static int dma_handle_rrpc = -1;
++module_param(dma_handle_rrpc, int, 0644);
+ MODULE_PARM_DESC(dma_handle_rrpc,
+-		 "Let the DSP map DMA-handle arguments by reverse RPC when it reports the capability (default off)");
++		 "Let the DSP map DMA-handle arguments by reverse RPC when it reports the capability (-1 = SoC default, 0 = off, 1 = on)");
+ 
+ /*
+  * Use the extended (40-bit) context bank of the channel for buffers mapped
+@@ -366,6 +368,8 @@ struct fastrpc_soc_data {
+ 	u32 dma_addr_bits_cdsp;
+ 	u32 dma_addr_bits_default;
+ 	bool poll_mode_supported;
++	/* dma_handle_rrpc default: the DSP maps DMA-handle arguments itself */
++	bool dma_handle_rrpc;
+ };
+ 
+ struct fastrpc_channel_ctx {
+@@ -1305,17 +1309,33 @@ static u64 fastrpc_get_payload_size(struct fastrpc_invoke_ctx *ctx, int metalen)
+ 	return size;
+ }
+ 
++/*
++ * True when the reverse-RPC mapping of DMA-handle arguments is enabled for
++ * this channel: forced by the module parameter, or by default from the SoC
++ * data.
++ */
++static bool fastrpc_rrpc_enabled(struct fastrpc_channel_ctx *cctx)
++{
++	int mode = READ_ONCE(dma_handle_rrpc);
++
++	if (mode >= 0)
++		return mode > 0;
++
++	return cctx->soc_data->dma_handle_rrpc;
++}
++
+ /*
+  * True when the DMA-handle arguments of an invoke on this channel are left to
+- * the DSP: the module parameter is on and the DSP has reported the
+- * reverse-RPC capability. Sampled once per invoke by fastrpc_get_args().
++ * the DSP: reverse RPC is enabled (fastrpc_rrpc_enabled()) and the DSP has
++ * reported the reverse-RPC capability. Sampled once per invoke by
++ * fastrpc_get_args().
+  */
+ static bool fastrpc_dma_handle_rrpc(struct fastrpc_channel_ctx *cctx)
+ {
+ 	unsigned long flags;
+ 	bool rrpc;
+ 
+-	if (!READ_ONCE(dma_handle_rrpc))
++	if (!fastrpc_rrpc_enabled(cctx))
+ 		return false;
+ 
+ 	spin_lock_irqsave(&cctx->lock, flags);
+@@ -2325,7 +2345,7 @@ static int fastrpc_fetch_dsp_attributes(struct fastrpc_user *fl)
+  */
+ static void fastrpc_cache_dsp_attributes(struct fastrpc_user *fl)
+ {
+-	if (!READ_ONCE(dma_handle_rrpc))
++	if (!fastrpc_rrpc_enabled(fl->cctx))
+ 		return;
+ 
+ 	fastrpc_fetch_dsp_attributes(fl);
+@@ -2686,7 +2706,7 @@ static int fastrpc_req_mem_map(struct fastrpc_user *fl, char __user *argp)
+ 
+ 	/* create SMMU mapping */
+ 	/* sample once: one request must not mix the two paths */
+-	if (READ_ONCE(dma_handle_rrpc))
++	if (fastrpc_rrpc_enabled(fl->cctx))
+ 		err = fastrpc_mem_map_create(fl, req.fd, req.length, &map, mflags);
+ 	else
+ 		err = fastrpc_map_create(fl, req.fd, req.length, 0, &map, true, mflags);
+@@ -3015,6 +3035,7 @@ static const struct fastrpc_soc_data kaanapali_soc_data = {
+ 	.dma_addr_bits_cdsp = 34,
+ 	.dma_addr_bits_default = 32,
+ 	.poll_mode_supported = true,
++	.dma_handle_rrpc = true,
+ };
+ 
+ static const struct fastrpc_soc_data default_soc_data = {
+-- 
+2.43.0
+

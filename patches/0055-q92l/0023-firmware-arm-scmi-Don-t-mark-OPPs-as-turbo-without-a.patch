@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dale Whinham <daleyo@gmail.com>
+Date: Sat, 21 Nov 2026 00:56:02 +0000
+Subject: [PATCH 23/57] firmware: arm: scmi: Don't mark OPPs as turbo without a
+ sustained frequency
+
+If the firmware reports a sustained frequency of 0, every OPP is marked
+as turbo. With boost disabled, cpufreq then has no usable frequencies and
+fails to create a policy for the domain.
+
+The Surface Pro 11 (X1P64100) CPUCP firmware does this for the two
+clusters that have a core fused off.
+
+Treat 0 as "not provided" and don't mark any OPPs as turbo.
+
+Fixes: a897575e79d7 ("firmware: arm_scmi: Add support for marking certain frequencies as turbo")
+Cc: stable@vger.kernel.org
+Tested-by: Haipeng Lin <jimmie.lin@gmail.com>
+Signed-off-by: Dale Whinham <daleyo@gmail.com>
+Link: https://patch.msgid.link/20261121-sp11-noturbo-v1-1-37e1083cec5b@gmail.com
+Signed-off-by: Sudeep Holla <sudeep.holla@kernel.org>
+(cherry picked from commit ee87a5bacf9c9e0ef68fb0e7d5d9695440e329a3)
+---
+ drivers/firmware/arm_scmi/perf.c | 10 ++++++++--
+ 1 file changed, 8 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/firmware/arm_scmi/perf.c b/drivers/firmware/arm_scmi/perf.c
+index 0116ffb2b2790..5d8b875737452 100644
+--- a/drivers/firmware/arm_scmi/perf.c
++++ b/drivers/firmware/arm_scmi/perf.c
+@@ -879,8 +879,14 @@ static int scmi_dvfs_device_opps_add(const struct scmi_protocol_handle *ph,
+ 		else
+ 			freq = dom->opp[idx].indicative_freq * dom->mult_factor;
+ 
+-		/* All OPPs above the sustained frequency are treated as turbo */
+-		data.turbo = freq > dom->sustained_freq_khz * 1000UL;
++		/*
++		 * All OPPs above the sustained frequency are treated as turbo.
++		 * A sustained freq/perf of 0 means the firmware didn't provide
++		 * one, so don't mark anything as turbo in that case.
++		 */
++		data.turbo = dom->sustained_freq_khz &&
++			     dom->sustained_perf_level &&
++			     freq > dom->sustained_freq_khz * 1000UL;
+ 
+ 		data.level = dom->opp[idx].perf;
+ 		data.freq = freq;
+-- 
+2.43.0
+

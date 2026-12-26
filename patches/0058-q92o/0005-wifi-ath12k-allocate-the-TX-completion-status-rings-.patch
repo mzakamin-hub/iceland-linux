@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:19:35 +0200
+Subject: [PATCH 05/13] wifi: ath12k: allocate the TX completion status rings
+ with kvmalloc()
+
+Each TX ring keeps a software copy of the WBM release ring, one
+descriptor per completion entry, in a buffer that is allocated with
+kmalloc() in ath12k_dp_setup(). The buffer is only ever touched by the
+CPU (memcpy() from the hardware ring and reads while processing the
+completions), but with a large completion ring it needs a big physically
+contiguous block. After a long uptime memory is fragmented and such an
+allocation can fail, so a Wi-Fi restart (firmware recovery, resume)
+fails with -ENOMEM.
+
+Use kvmalloc() so the allocation falls back to vmalloc(), and free the
+buffer with kvfree() in ath12k_dp_cleanup().
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/dp.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/dp.c b/drivers/net/wireless/ath/ath12k/dp.c
+index 59cd983ad24e5..713ab914ec463 100644
+--- a/drivers/net/wireless/ath/ath12k/dp.c
++++ b/drivers/net/wireless/ath/ath12k/dp.c
+@@ -1139,7 +1139,7 @@ static void ath12k_dp_cleanup(struct ath12k_base *ab)
+ 	ath12k_dp_rx_reo_cmd_list_cleanup(ab);
+ 
+ 	for (i = 0; i < ab->hw_params->max_tx_ring; i++) {
+-		kfree(dp->tx_ring[i].tx_status);
++		kvfree(dp->tx_ring[i].tx_status);
+ 		dp->tx_ring[i].tx_status = NULL;
+ 	}
+ 
+@@ -1563,7 +1563,7 @@ static int ath12k_dp_setup(struct ath12k_base *ab)
+ 		dp->tx_ring[i].tx_status_head = 0;
+ 		dp->tx_ring[i].tx_status_tail =
+ 			ath12k_dp_tx_comp_ring_size(dp_params) - 1;
+-		dp->tx_ring[i].tx_status = kmalloc(size, GFP_KERNEL);
++		dp->tx_ring[i].tx_status = kvmalloc(size, GFP_KERNEL);
+ 		if (!dp->tx_ring[i].tx_status) {
+ 			ret = -ENOMEM;
+ 			/* FIXME: The allocated tx status is not freed
+-- 
+2.43.0
+

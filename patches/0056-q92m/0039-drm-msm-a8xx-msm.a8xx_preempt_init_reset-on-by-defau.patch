@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:24:19 +0200
+Subject: [PATCH 39/48] drm/msm/a8xx: msm.a8xx_preempt_init_reset on by default
+
+At preemption hw init the switch drops the timer and the GMU preempt
+keepalive vote of a preemption that was in flight when the GPU went down
+(recovery, runtime suspend mid-switch). Such a preemption never
+completes, and its keepalive vote keeps the GMU out of IFPC until the
+next reboot: lost idle power, and a GPU that never collapses again.
+
+denialwm/linux-perpetua runs the same reset unconditionally
+(a8xx_preempt.c, tip f1a9549, 7 Dec: "A preemption that was in flight
+when the GPU went down never completes: drop its timer and its keepalive
+vote"). The path only acts at hw init with stale preemption state, so a
+normal boot and a normal resume run the code of before. The owner rule
+(vendor GMU 5.3.33 + preemption) is unchanged.
+
+Default on; msm.a8xx_preempt_init_reset=0 restores the previous init.
+---
+ drivers/gpu/drm/msm/adreno/adreno_device.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/adreno_device.c b/drivers/gpu/drm/msm/adreno/adreno_device.c
+index cfa710cfedb62..de92ada37a774 100644
+--- a/drivers/gpu/drm/msm/adreno/adreno_device.c
++++ b/drivers/gpu/drm/msm/adreno/adreno_device.c
+@@ -61,9 +61,9 @@ MODULE_PARM_DESC(a8xx_dep_vote_full,
+ 		 "A8xx: set bits 31:14 of each GPU level's dependency vote to 0x3ffff as Qualcomm's gen8 driver does, instead of 0x3fff (0=off (default), 1=on)");
+ module_param(a8xx_dep_vote_full, bool, 0400);
+ 
+-bool a8xx_preempt_init_reset;
++bool a8xx_preempt_init_reset = true;
+ MODULE_PARM_DESC(a8xx_preempt_init_reset,
+-		 "A8xx: at GPU init drop the timer and GMU keepalive vote of a preemption that was in flight when the GPU went down (0=off (default), 1=on)");
++		 "A8xx: at GPU init drop the timer and GMU keepalive vote of a preemption that was in flight when the GPU went down (0=off, 1=on (default))");
+ module_param(a8xx_preempt_init_reset, bool, 0400);
+ 
+ bool a8xx_irq_fence_wait;
+-- 
+2.43.0
+

@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:55:45 +0200
+Subject: [PATCH 1/6] Bluetooth: hci_qca: keep links across system sleep when
+ the UART wakes the host
+
+On every system suspend the HCI core's suspend notifier disconnects all
+devices, and they reconnect only after the resume. On the OnePlus Pad 4
+that drops the Bluetooth keyboard cover and any A2DP headset at every
+s2idle entry. A QCA controller on a UART whose RX line is a wake
+interrupt can instead wake the host for incoming traffic through its
+in-band sleep protocol (HCI_IBS_WAKE_IND), as Android relies on.
+
+hci_qca: when the UART platform device above the serdev controller is
+wakeup-enabled, set HCI_UART_NO_SUSPEND_NOTIFIER in qca_open(), as
+hci_h5 does for its wakeup-capable controllers. The serial core's port
+devices sit between the serdev controller and the UART, so the helper
+walks up to the first platform device. The decision is taken at open;
+a UART without a wake interrupt keeps today's behaviour.
+
+kaanapali-oneplus-iceland: give uart18 its RX pin (gpio27, mapped to the
+PDC as wake input 102) as second interrupt, falling edge, as the stock
+device tree does for the same line, and a "sleep" pin state in the
+upstream sc7280 Bluetooth style (CTS bus-hold, RTS pulled down so the
+controller may send, TX / RX pulled up). qcom_geni_serial then
+registers the dedicated wake IRQ and marks the port wakeup-capable.
+
+The wake IRQ also enables, for the first time on this board, the
+existing runtime suspend of the open BT UART during IBS sleep
+(qcom_geni_serial.rpm_while_open, default on, inert so far because the
+port had no wake IRQ); qcom_geni_serial.rpm_while_open=0 keeps the port
+active while open. Bluetooth traffic can now wake the system from
+s2idle.
+
+Based on the approach in Reixo0/nx809j-mainline patches 0324 and 0325
+(no Signed-off-by upstream; re-implemented). For an upstream
+submission this splits into the driver and the DT patch.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../dts/qcom/kaanapali-oneplus-iceland.dts    | 40 +++++++++++++++++++
+ drivers/bluetooth/hci_qca.c                   | 30 ++++++++++++++
+ 2 files changed, 70 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index 197762beae9a4..e5ec33aea5064 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -2450,6 +2450,36 @@ ws-pins {
+ 			bias-disable;
+ 		};
+ 	};
++
++	/*
++	 * Bluetooth UART (uart18) while the serial engine is off: RX becomes
++	 * the wake interrupt, as in the sc7280 Bluetooth boards. CTS is held,
++	 * RTS pulled low so the controller may still send (its wake byte), TX
++	 * and RX pulled high so an idle or unpowered line does not wake us.
++	 */
++	bt_uart_sleep_cts: bt-uart-sleep-cts-state {
++		pins = "gpio24";
++		function = "gpio";
++		bias-bus-hold;
++	};
++
++	bt_uart_sleep_rts: bt-uart-sleep-rts-state {
++		pins = "gpio25";
++		function = "gpio";
++		bias-pull-down;
++	};
++
++	bt_uart_sleep_tx: bt-uart-sleep-tx-state {
++		pins = "gpio26";
++		function = "gpio";
++		bias-pull-up;
++	};
++
++	bt_uart_sleep_rx: bt-uart-sleep-rx-state {
++		pins = "gpio27";
++		function = "gpio";
++		bias-pull-up;
++	};
+ };
+ 
+ &uart7 {
+@@ -2479,6 +2509,16 @@ keyboard {
+ };
+ 
+ &uart18 {
++	/* RX doubles as a wake interrupt (stock: the same TLMM line, PDC-routed) */
++	/delete-property/ interrupts;
++	interrupts-extended = <&intc GIC_SPI 587 IRQ_TYPE_LEVEL_HIGH>,
++			      <&tlmm 27 IRQ_TYPE_EDGE_FALLING>;
++
++	pinctrl-0 = <&qup_uart18_default>, <&qup_uart18_cts_rts>;
++	pinctrl-1 = <&bt_uart_sleep_cts>, <&bt_uart_sleep_rts>,
++		    <&bt_uart_sleep_tx>, <&bt_uart_sleep_rx>;
++	pinctrl-names = "default", "sleep";
++
+ 	status = "okay";
+ 
+ 	bluetooth {
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index f42306a53c8a2..37ec4ae8acd77 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -628,6 +628,27 @@ static void qca_controller_memdump_timeout(struct work_struct *work)
+ }
+ 
+ 
++/*
++ * True when the UART that carries the controller is a wakeup source, i.e. it
++ * has a wake interrupt on its RX line. The serdev controller hangs below the
++ * serial core's port devices, so look for the first platform device above it:
++ * that is the UART whose wakeup setting counts.
++ */
++static bool qca_uart_wakes_host(struct hci_uart *hu)
++{
++	struct device *dev;
++
++	if (!hu->serdev || !hu->serdev->ctrl)
++		return false;
++
++	for (dev = hu->serdev->ctrl->dev.parent; dev; dev = dev->parent) {
++		if (dev_is_platform(dev))
++			return device_may_wakeup(dev);
++	}
++
++	return false;
++}
++
+ /* Initialize protocol */
+ static int qca_open(struct hci_uart *hu)
+ {
+@@ -676,6 +697,15 @@ static int qca_open(struct hci_uart *hu)
+ 
+ 	hu->priv = qca;
+ 
++	/*
++	 * If the controller can wake the host through the UART, the in-band
++	 * sleep protocol brings the host up for incoming traffic, so links can
++	 * stay up across system sleep. Do not let the core's suspend notifier
++	 * disconnect every device before each suspend then.
++	 */
++	if (qca_uart_wakes_host(hu))
++		set_bit(HCI_UART_NO_SUSPEND_NOTIFIER, &hu->flags);
++
+ 	if (hu->serdev) {
+ 		qcadev = serdev_device_get_drvdata(hu->serdev);
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,86 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zijun Hu <zijun.hu@oss.qualcomm.com>
+Date: Sun, 13 Dec 2026 23:50:29 -0800
+Subject: [PATCH 13/27] FROMLIST: Bluetooth: hci_qca: Break endless crash and
+ recovery loop
+
+A critical issue is easy to hit on the Glymur CRD with WCN7850:
+
+// First download rampatch failure and retry.
+
+  8.900156: hci0: QCA Downloading qca/hmtbtfw20.tlv
+ 10.911913: hci0: command 0xfc00 tx timeout
+ 10.912045: hci0: QCA Failed to send TLV segment (-110)
+ 10.912058: hci0: QCA Failed to request file: qca/hmtbtfw20.tlv (-110)
+ 10.912178: hci0: Retry BT power ON:0
+
+// After a stall of over 90s, the version read fails and setup retries.
+
+104.030471: hci0: command 0xfc00 tx timeout
+104.030639: hci0: Reading QCA version information failed (-110)
+104.030674: hci0: Retry BT power ON:1
+
+// Setup succeeds, then the host crashes and sets up the controller again.
+
+105.651125: hci0: QCA setup on UART is completed
+105.677538: hci0: mem_dump_status: 0
+105.677545: hci0: crash the soc to collect controller dump
+106.148809: hci0: QCA collecting dump of size:589824
+108.125891: hci0: QCA memdump Done, received 589824, total 589824
+108.130858: hci0: setting up wcn7850
+
+// Setup succeeds again, then the host repeatedly crashes and sets it up.
+
+109.660188: hci0: QCA setup on UART is completed
+109.687902: hci0: mem_dump_status: 0
+109.687911: hci0: crash the soc to collect controller dump
+110.160784: hci0: QCA collecting dump of size:589824
+112.140129: hci0: QCA memdump Done, received 589824, total 589824
+112.147450: hci0: setting up wcn7850
+...
+
+Fix the version read failure and the endless crash and setup loop by:
+
+- Flushing pending TX data with hdev->flush() before closing the serdev
+  port. Otherwise, the stale data would make the version read fail on
+  the next attempt and cause a standalone hardware error event.
+
+- Cancelling the pending error_reset work, which would otherwise crash
+  the controller after setup completes. The hardware error event that
+  follows the memory dump would queue error_reset again, and the cycle
+  would repeat.
+
+Fixes: bb2500ab0270 ("Bluetooth: hci_qca: Retry btsoc initialize when it fails")
+Signed-off-by: Zijun Hu <zijun.hu@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261213-fix_qca-v1-1-d19d2caf9d39@oss.qualcomm.com/
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/bluetooth/hci_qca.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/bluetooth/hci_qca.c b/drivers/bluetooth/hci_qca.c
+index 37ec4ae8acd77..e38ed50e31661 100644
+--- a/drivers/bluetooth/hci_qca.c
++++ b/drivers/bluetooth/hci_qca.c
+@@ -2251,12 +2251,18 @@ static int qca_setup(struct hci_uart *hu)
+ 		if (retries < MAX_INIT_RETRIES) {
+ 			bt_dev_warn(hdev, "Retry BT power ON:%d", retries);
+ 			if (hu->serdev) {
++				if (hdev->flush)
++					hdev->flush(hdev);
+ 				qca_port_close(hu);
+ 				ret = qca_port_open(hu);
+ 				if (ret) {
+ 					bt_dev_err(hdev, "failed to open port");
+ 					return ret;
+ 				}
++				flush_work(&hdev->rx_work);
++				if (cancel_work(&hdev->error_reset))
++					bt_dev_warn(hdev, "Cancel hardware error 0x%2.2x recovery on retry",
++						    hdev->hw_error_code);
+ 			}
+ 			retries++;
+ 			goto retry;
+-- 
+2.43.0
+

@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: DANIIL <58212746+debaserx999@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 15:06:49 -0500
+Subject: [PATCH 08/48] drm/msm/dsi: phy: 7nm: program slave PLL_SYSTEM_MUXES
+ on bonded PHY
+
+After a PHY reset on a bonded dual-DSI pair, dsi_7nm_phy_enable() sets
+pll->pll_enable_cnt = 1 for both master and slave PHYs without writing
+REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES. When dsi_pll_7nm_vco_prepare() then
+calls dsi_pll_enable_pll_bias(pll_7nm->slave), the non-zero refcount
+returns early and REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES stays at 0x00 on the
+slave PLL instead of 0xc0 (unlike downstream dsi_pll_3nm.c, which leaves
+the master PLL at 0x00 and the slave PLL at 0xc0).
+
+On affected OnePlus Pad 3 (erhai, OPD2415) units this left DSI1 streaming
+with HS errors (vendor reg 0xab = 01 07) and uninitialized garbage across
+the right half of the panel after the first Linux modeset.
+
+Program REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES = 0xc0 for MSM_DSI_PHY_SLAVE in
+dsi_7nm_phy_enable() and on the early return of dsi_pll_enable_pll_bias(),
+leaving the master PLL untouched and preserving seamless boot-stream
+handover.
+
+Co-authored-by: Travis Geisinger <travis@geisinger.dev>
+Tested-by: DANIIL <58212746+debaserx999@users.noreply.github.com>
+Made with Gemini Neon and DeepSeek v4.1 Flash-1017.
+
+(cherry picked from commit 6f4d7f807a82cbea8d23924cafa1320a6da07f97)
+---
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index 77a80b51f4948..fbc41724af866 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -443,6 +443,14 @@ static void dsi_pll_enable_pll_bias(struct dsi_pll_7nm *pll)
+ 
+ 	spin_lock_irqsave(&pll->pll_enable_lock, flags);
+ 	if (pll->pll_enable_cnt++) {
++		/*
++		 * On a bonded pair the slave PHY sets pll_enable_cnt = 1 in
++		 * dsi_7nm_phy_enable() without writing PLL_SYSTEM_MUXES, so
++		 * keep the slave muxes programmed when biased via the master.
++		 */
++		if (pll->phy->usecase == MSM_DSI_PHY_SLAVE)
++			writel(0xc0, pll->phy->pll_base +
++			       REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+ 		spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+ 		WARN_ON(pll->pll_enable_cnt == INT_MAX);
+ 		return;
+@@ -1172,6 +1180,13 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	/* Remove power down from all blocks */
+ 	writel(0x7f, base + REG_DSI_7nm_PHY_CMN_CTRL_0);
+ 
++	/*
++	 * Program the slave PLL's system muxes once power down is cleared;
++	 * leave the master PLL untouched so its VCO configuration stays clean.
++	 */
++	if (phy->usecase == MSM_DSI_PHY_SLAVE)
++		writel(0xc0, phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
++
+ 	writel(lane_ctrl0, base + REG_DSI_7nm_PHY_CMN_LANE_CTRL0);
+ 
+ 	/* Select full-rate mode */
+-- 
+2.43.0
+

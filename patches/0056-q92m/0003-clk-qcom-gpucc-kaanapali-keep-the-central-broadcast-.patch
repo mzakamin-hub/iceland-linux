@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Tue, 1 Dec 2026 14:33:56 +0100
+Subject: [PATCH 03/48] clk: qcom: gpucc-kaanapali: keep the central broadcast
+ and sleep clocks on
+
+The vendor driver keeps gpu_cc_cb_clk and gpu_cc_sleep_clk always on.
+The GMU's BCL and CLX use the central broadcast block.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(cherry picked from commit b2897b963d17f10005ba82a90b8f8408e8289559)
+---
+ drivers/clk/qcom/gpucc-kaanapali.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/clk/qcom/gpucc-kaanapali.c b/drivers/clk/qcom/gpucc-kaanapali.c
+index f75f2caa2205c..57d9bdc2e73ab 100644
+--- a/drivers/clk/qcom/gpucc-kaanapali.c
++++ b/drivers/clk/qcom/gpucc-kaanapali.c
+@@ -426,6 +426,8 @@ static const u32 gpu_cc_kaanapali_critical_cbcrs[] = {
+ 	0x9008, /* GPU_CC_CXO_AON_CLK */
+ 	0x93e8, /* GPU_CC_RSCC_HUB_AON_CLK */
+ 	0x9004, /* GPU_CC_RSCC_XO_AON_CLK */
++	0x93a4, /* GPU_CC_CB_CLK */
++	0x90cc, /* GPU_CC_SLEEP_CLK */
+ };
+ 
+ static const struct regmap_config gpu_cc_kaanapali_regmap_config = {
+-- 
+2.43.0
+

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 14:39:22 +0200
+Subject: [PATCH 2/3] drm/msm/a6xx: read the A8XX always-on context counter at
+ job start
+
+The port of "drm/msm: preemption aware hangcheck" in this tree stores the
+CP_ALWAYS_ON_CONTEXT value at the start of each job with the A6XX/A7XX
+register offset (0x0982) in a7xx_submit(), which also builds the
+A8XX ring. On A8XX the counter is at 0x08e9 (the stats counter two lines
+above already reads it there), so the CP copied an unrelated register into
+last_job_start_ctx. The version merged in drm-msm-next (commit
+ee76c7bb34dbc, v4 of the series) uses cp_always_on_context here; do the
+same.
+
+No change in behaviour on A840 today: A8XX has no get_ctx_timestamp hook,
+so hangcheck does not read last_job_start_ctx yet. It is a prerequisite
+for a preemption-aware hangcheck on A8XX.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index a3561b28c0229..aa5dc248f6d53 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -521,7 +521,7 @@ static void a7xx_submit(struct msm_gpu *gpu, struct msm_gem_submit *submit)
+ 	get_stats_counter(ring, rbbm_perfctr_cp0, rbmemptr_stats(ring, index, cpcycles_start));
+ 	get_stats_counter(ring, cp_always_on_context, rbmemptr_stats(ring, index, alwayson_start));
+ 
+-	get_stats_counter(ring, REG_A6XX_CP_ALWAYS_ON_CONTEXT,
++	get_stats_counter(ring, cp_always_on_context,
+ 		rbmemptr(ring, last_job_start_ctx));
+ 
+ 	OUT_PKT7(ring, CP_THREAD_CONTROL, 1);
+-- 
+2.43.0
+

@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Tue, 1 Dec 2026 22:26:50 +0100
+Subject: [PATCH 25/48] drm/msm/dpu: keep command-mode vblank accounting across
+ short flip gaps
+
+On nx809j at 60 Hz a held frame can yield 42.8 and 7.0 ms presentation
+intervals. The bracketing vblank IRQ records advance three sequences in
+49.8 ms, with the intermediate TE count absent from the DRM trace. The
+command encoder counts TE interrupts independently of DRM's immediate
+disable. A mid-frame vblank_get can recover the count from the encoder
+with a newly sampled timestamp.
+
+Use the normal encoder idle interval as the DRM accounting grace period
+on command-mode CRTCs. This lets DRM store the timestamp in the
+read-pointer interrupt during an active stream, including a skipped
+flip. Video outputs retain their existing policy.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+(ported from denialwm/linux-perpetua 3a94b82cade164464d1f67a44369dfe35575b744)
+[ported to q92m: default on; command-mode CRTCs only, so it changes nothing for the Pad 4's video-mode NT36536 (video outputs keep drm_crtc_vblank_on()). q92m enables vblank through its own msm_crtc_vblank_on() (frame-buffer unpin bookkeeping); a msm_crtc_vblank_on_config() variant with the same bookkeeping is added so command mode keeps it too]
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c | 25 +++++++++++++++++++++---
+ drivers/gpu/drm/msm/msm_kms.c            | 12 +++++++++++-
+ drivers/gpu/drm/msm/msm_kms.h            |  3 +++
+ 3 files changed, 36 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index 2901058c02fe2..8a93158c37086 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -1326,6 +1326,7 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
+ 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+ 	struct drm_encoder *encoder;
+ 	bool request_bandwidth = false;
++	bool command_mode = false;
+ 	struct drm_crtc_state *old_crtc_state;
+ 
+ 	old_crtc_state = drm_atomic_get_old_crtc_state(state, crtc);
+@@ -1336,12 +1337,16 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
+ 	DRM_DEBUG_KMS("crtc%d\n", crtc->base.id);
+ 
+ 	drm_for_each_encoder_mask(encoder, crtc->dev, crtc->state->encoder_mask) {
++		enum dpu_intf_mode mode = dpu_encoder_get_intf_mode(encoder);
++
+ 		/* in video mode, we hold an extra bandwidth reference
+ 		 * as we cannot drop bandwidth at frame-done if any
+ 		 * crtc is being used in video mode.
+ 		 */
+-		if (dpu_encoder_get_intf_mode(encoder) == INTF_MODE_VIDEO)
++		if (mode == INTF_MODE_VIDEO)
+ 			request_bandwidth = true;
++		else if (mode == INTF_MODE_CMD)
++			command_mode = true;
+ 	}
+ 
+ 	if (request_bandwidth)
+@@ -1355,8 +1360,22 @@ static void dpu_crtc_enable(struct drm_crtc *crtc,
+ 			dpu_encoder_assign_crtc(encoder, crtc);
+ 	}
+ 
+-	/* Enable/restore vblank irq handling */
+-	msm_crtc_vblank_on(crtc);
++	/*
++	 * Command mode counts read-pointer interrupts. If DRM stops
++	 * accounting between two commits, the encoder can still count a TE
++	 * while DRM misses its timestamp. Re-enabling from the commit thread
++	 * then pairs that count with an off-edge scanout-position sample.
++	 * Keep accounting until the normal encoder idle interval has passed.
++	 */
++	if (command_mode) {
++		const struct drm_vblank_crtc_config config = {
++			.offdelay_ms = IDLE_TIMEOUT,
++		};
++
++		msm_crtc_vblank_on_config(crtc, &config);
++	} else {
++		msm_crtc_vblank_on(crtc);
++	}
+ }
+ 
+ static bool dpu_crtc_needs_dirtyfb(struct drm_crtc_state *cstate)
+diff --git a/drivers/gpu/drm/msm/msm_kms.c b/drivers/gpu/drm/msm/msm_kms.c
+index c1bf5961676d4..1d5f2700b53cb 100644
+--- a/drivers/gpu/drm/msm/msm_kms.c
++++ b/drivers/gpu/drm/msm/msm_kms.c
+@@ -198,12 +198,22 @@ static void msm_kms_fb_unpin_work(struct kthread_work *work)
+ }
+ 
+ void msm_crtc_vblank_on(struct drm_crtc *crtc)
++{
++	msm_crtc_vblank_on_config(crtc, NULL);
++}
++
++/* as msm_crtc_vblank_on(), with drm_crtc_vblank_on_config()'s @config if given */
++void msm_crtc_vblank_on_config(struct drm_crtc *crtc,
++			       const struct drm_vblank_crtc_config *config)
+ {
+ 	struct msm_drm_private *priv = crtc->dev->dev_private;
+ 	struct msm_kms *kms = priv->kms;
+ 	unsigned int idx = drm_crtc_index(crtc);
+ 
+-	drm_crtc_vblank_on(crtc);
++	if (config)
++		drm_crtc_vblank_on_config(crtc, config);
++	else
++		drm_crtc_vblank_on(crtc);
+ 
+ 	if (!kms || idx >= ARRAY_SIZE(kms->fb_unpin))
+ 		return;
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index 72d1b6e1bce82..6323502094cc6 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -183,6 +183,9 @@ struct msm_kms {
+ 
+ bool msm_crtc_queue_fb_unpin(struct drm_crtc *crtc, struct drm_framebuffer *fb);
+ void msm_crtc_vblank_on(struct drm_crtc *crtc);
++struct drm_vblank_crtc_config;
++void msm_crtc_vblank_on_config(struct drm_crtc *crtc,
++			       const struct drm_vblank_crtc_config *config);
+ void msm_crtc_vblank_off(struct drm_crtc *crtc);
+ 
+ static inline int msm_kms_init(struct msm_kms *kms,
+-- 
+2.43.0
+

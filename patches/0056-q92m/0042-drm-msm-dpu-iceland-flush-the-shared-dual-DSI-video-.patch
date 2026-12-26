@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:25:10 +0200
+Subject: [PATCH 42/48] drm/msm/dpu: iceland: flush the shared dual-DSI video
+ CTL once by default
+
+On DPU 5+ a bonded video-mode pair shares one active CTL whose pending
+mask already holds both interfaces, but the kickoff loop triggers it
+twice (master and slave, needs_single_flush() is false for video) and
+counts a slave kickoff that the slave's vblank never retires; the second
+trigger races the master's on the same CTL. msm.dpu_dual_dsi_single_flush
+(after slwyts' SunUEFI SM8750 patch 0023, which applies it without a
+switch) flushes the shared CTL once, through the master.
+
+On the OnePlus Pad 4 (Kaanapali, bonded dual-DSI video panel with DSC)
+the q90k runtime A/B (300 s each way, no load) showed 0 vblank timeouts,
+underruns and frame-done timeouts with and without it: no regression. The
+Lenovo TB323FU port on the same SoC (joonhoekim/tb323fu-linux 0229)
+still reports ~200 ms commit stalls without it. Neither linux-next
+20261207 nor msm-next has a fix for the double trigger.
+
+Make it an iceland board default, like dpu_dsc_once; the command line
+or a sysfs write (0644, read at every kickoff) still wins, so
+msm.dpu_dual_dsi_single_flush=0 restores the upstream double trigger at
+run time.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 14 +++++++++-----
+ 1 file changed, 9 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 3261669efc8a4..aff969d6e27fc 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -422,11 +422,12 @@ MODULE_PARM_DESC(dpu_vid_slave_late_cleanup,
+  * pending mask already holds both interfaces and only the master's vblank
+  * retires the kickoff. On: flush that CTL once, through the master; off:
+  * master and slave each trigger it, as upstream. Read at every kickoff.
++ * On by default on the iceland board (dpu_encoder_iceland_defaults()).
+  */
+ static bool dpu_dual_dsi_single_flush;
+-module_param(dpu_dual_dsi_single_flush, bool, 0644);
++msm_module_param_given(dpu_dual_dsi_single_flush, bool, 0644);
+ MODULE_PARM_DESC(dpu_dual_dsi_single_flush,
+-		 "Flush the CTL shared by a bonded video-mode pair once per kickoff, through the master (default: off)");
++		 "Flush the CTL shared by a bonded video-mode pair once per kickoff, through the master (default: off; on for the iceland board)");
+ 
+ bool dpu_encoder_slave_late_cleanup(void)
+ {
+@@ -4080,7 +4081,8 @@ static const struct drm_encoder_funcs dpu_encoder_funcs = {
+  * dpu_encoder_iceland_defaults - the iceland board's display defaults
+  *
+  * On the OnePlus Pad 4 only, and only for switches not set on the command
+- * line or in sysfs: DSC programmed once per enable / mode set, and the idle
++ * line or in sysfs: DSC programmed once per enable / mode set, the shared
++ * video CTL of the bonded DSI pair flushed once per kickoff, and the idle
+  * refresh rate (30 Hz after 1 s without a commit). Called before the encoders
+  * are created.
+  */
+@@ -4090,12 +4092,14 @@ void dpu_encoder_iceland_defaults(void)
+ 		return;
+ 	if (!msm_param_given(&dpu_dsc_once))
+ 		dpu_dsc_once = true;
++	if (!msm_param_given(&dpu_dual_dsi_single_flush))
++		dpu_dual_dsi_single_flush = true;
+ 	if (!msm_param_given(&dpu_idle_refresh_ms))
+ 		dpu_idle_refresh_ms = 1000;
+ 	if (!msm_param_given(&dpu_idle_refresh_hz))
+ 		dpu_idle_refresh_hz = 30;
+-	DRM_INFO("iceland defaults: dpu_dsc_once %d, idle refresh %u ms / %u Hz\n",
+-		 dpu_dsc_once, dpu_idle_refresh_ms, dpu_idle_refresh_hz);
++	DRM_INFO("iceland defaults: dpu_dsc_once %d, dual_dsi_single_flush %d, idle refresh %u ms / %u Hz\n",
++		 dpu_dsc_once, dpu_dual_dsi_single_flush, dpu_idle_refresh_ms, dpu_idle_refresh_hz);
+ }
+ 
+ /**
+-- 
+2.43.0
+

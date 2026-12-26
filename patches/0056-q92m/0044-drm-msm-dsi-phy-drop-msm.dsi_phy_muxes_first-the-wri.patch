@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:25:55 +0200
+Subject: [PATCH 44/48] drm/msm/dsi/phy: drop msm.dsi_phy_muxes_first, the
+ write is upstream
+
+msm.dsi_phy_muxes_first (default Y) was an A/B aid from 20 Oct for queue
+0404, Xu Qianhui's "program PLL_SYSTEM_MUXES on the first PHY enable",
+which was then posted without review. It is merged now: linux-next
+20261207 and msm-next write PLL_SYSTEM_MUXES = 0xc0 in
+dsi_7nm_phy_enable() right after de-asserting the PLL power down, with no
+switch. The switch has never been set to N on the board since.
+
+Drop it and keep the write unconditional, as upstream. No behaviour
+change at the default.
+---
+ drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c | 17 ++---------------
+ 1 file changed, 2 insertions(+), 15 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+index f68d59762b360..9b47a60665dc2 100644
+--- a/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
++++ b/drivers/gpu/drm/msm/dsi/phy/dsi_phy_7nm.c
+@@ -8,23 +8,11 @@
+ #include <linux/clk.h>
+ #include <linux/clk-provider.h>
+ #include <linux/iopoll.h>
+-#include <linux/moduleparam.h>
+ 
+ #include "dsi_phy.h"
+ #include "dsi.xml.h"
+ #include "dsi_phy_7nm.xml.h"
+ 
+-/*
+- * dsi_7nm_phy_enable() writes PLL_SYSTEM_MUXES itself because its
+- * pll_enable_cnt pre-seed makes dsi_pll_enable_pll_bias() skip that write.
+- * N leaves the write out (the code before it) so that one kernel can boot
+- * both arms of an A/B test. Read at every PHY enable.
+- */
+-static bool dsi_phy_muxes_first = true;
+-module_param(dsi_phy_muxes_first, bool, 0644);
+-MODULE_PARM_DESC(dsi_phy_muxes_first,
+-		 "Program PLL_SYSTEM_MUXES at every DSI PHY enable, not only in the PLL bias enable (default: on)");
+-
+ /*
+  * DSI PLL 7nm - clock diagram (eg: DSI0): TODO: updated CPHY diagram
+  *
+@@ -1133,10 +1121,9 @@ static int dsi_7nm_phy_enable(struct msm_dsi_phy *phy,
+ 	 * path, so on the first (bonded) bring-up PLL_SYSTEM_MUXES would
+ 	 * otherwise never be written and the panel would stay dark.  The bias
+ 	 * function keeps its own write for the warm re-enable path
+-	 * (pll_enable_cnt == 0). msm.dsi_phy_muxes_first=N leaves it out.
++	 * (pll_enable_cnt == 0).
+ 	 */
+-	if (READ_ONCE(dsi_phy_muxes_first))
+-		writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
++	writel(0xc0, pll->phy->pll_base + REG_DSI_7nm_PHY_PLL_SYSTEM_MUXES);
+ 	spin_unlock_irqrestore(&pll->pll_enable_lock, flags);
+ 
+ 	/* Assert PLL core reset */
+-- 
+2.43.0
+

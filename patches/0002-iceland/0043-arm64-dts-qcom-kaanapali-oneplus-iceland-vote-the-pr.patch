@@ -1,0 +1,42 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 29 Sep 2026 07:35:51 +0300
+Subject: [PATCH] arm64: dts: qcom: kaanapali-oneplus-iceland: vote the primary
+ TDM bit clock
+
+The speakers' back end (PRIMARY_TDM_RX_0, LPASS as the TDM master as in the stock configuration) needs its
+bit clock requested from the PRM before the graph starts: give the DAI its "bclk" from the PRM clock
+controller, as the OnePlus 15 device tree does for its MI2S speakers; the machine driver sets it to
+8 slots x 32 bit x 48 kHz = 12.288 MHz.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../boot/dts/qcom/kaanapali-oneplus-iceland.dts      | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index bd4fc183fbc6f..b191f5b39f356 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -1376,6 +1376,18 @@ &pon_resin {
+ 	status = "okay";
+ };
+ 
++&q6apmbedai {
++	#address-cells = <1>;
++	#size-cells = <0>;
++
++	/* the speakers' TDM port: LPASS drives bit clock and frame sync (stock: internal sync) */
++	dai@18 {
++		reg = <PRIMARY_TDM_RX_0>;
++		clocks = <&q6prmcc LPASS_CLK_ID_PRI_TDM_IBIT LPASS_CLK_ATTRIBUTE_COUPLE_NO>;
++		clock-names = "bclk";
++	};
++};
++
+ &remoteproc_adsp {
+ 	firmware-name = "qcom/kaanapali/iceland/adsp.mbn",
+ 			"qcom/kaanapali/iceland/adsp_dtb.mbn";
+-- 
+2.43.0
+
