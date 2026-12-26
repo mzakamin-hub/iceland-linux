@@ -1,0 +1,146 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:46:54 +0200
+Subject: [PATCH 049/130] Input: nt36536: drop reports with a wrong checksum
+
+The controller protects each half of a report with a checksum byte: byte
+65 makes the sum of the contact bytes 1 to 65 zero, byte 79 does the same
+for the pen bytes 66 to 79. The driver never looked at them, so a report
+that was damaged on the SPI bus, or read while the controller was
+writing it, moved a finger or the pen to a wrong place or lifted it.
+
+Check both sums and drop the half that is wrong. The other half is still
+used, and the fingers and the pen keep their last state until the next
+good report. This is what the stock driver of the tablet does
+(nvt_ts_point_data_checksum() and nvt_ts_pen_data_checksum() in
+nvt_drivers_nt36536_noflash.c); the code here is new.
+
+Three cases are treated as before, so that a report can only be dropped
+if it is damaged:
+
+ - A half that is all 0xFF or all 0 is not filled in. It means "no
+   contact" or "no pen".
+ - A pen half that starts with 0xFF means "no pen" too. The rest of it
+   is not judged.
+ - A half is only dropped after 16 right sums in a row. With a firmware
+   that does not fill the checksum bytes the driver works as before and
+   only counts.
+
+A bad report has never been seen on the tablet, because nobody looked.
+nt36536_ts.bad_touch_reports and nt36536_ts.bad_pen_reports now count
+them, and each dropped one is logged (rate limited).
+nt36536_ts.report_checksum=0, also at run time, switches the dropping
+off.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 72 +++++++++++++++++++++
+ 1 file changed, 72 insertions(+)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 5d9456c3411c7..20f5d80df78c5 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1237,6 +1237,69 @@ static uint8_t nvt_fw_recovery(uint8_t *point_data)
+ #define PEN_DATA_LEN 14
+ #define NVT_PEN_OUT_HOLD_MS 80	/* see nvt_pen_out_work() */
+ 
++/*
++ * Each half of a report ends with a checksum byte that makes the sum of its bytes 0: bytes 1 to 65
++ * hold the contacts, bytes 66 to 79 the pen.  A half with a wrong sum is counted and dropped, as in
++ * the stock driver.  It is only dropped after NVT_SUM_TRUST right sums in a row, so that nothing is
++ * lost with a firmware that does not fill the byte.  NVT_SUM_TRUST wrong sums in a row end that trust
++ * again: then the firmware has stopped to fill it (a new firmware file, another state).
++ */
++#define NVT_TOUCH_SUM_LEN	65
++#define NVT_SUM_TRUST		16
++
++static struct nvt_report_sum {
++	unsigned int good;	/* right sums in a row, up to NVT_SUM_TRUST */
++	unsigned int bad;	/* wrong sums in all */
++	unsigned int bad_run;	/* wrong sums in a row since then */
++} touch_sum, pen_sum;
++
++static bool report_checksum = true;
++module_param(report_checksum, bool, 0644);
++MODULE_PARM_DESC(report_checksum, "drop touch and pen reports with a wrong checksum");
++module_param_named(bad_touch_reports, touch_sum.bad, uint, 0444);
++MODULE_PARM_DESC(bad_touch_reports, "touch reports with a wrong checksum so far");
++module_param_named(bad_pen_reports, pen_sum.bad, uint, 0444);
++MODULE_PARM_DESC(bad_pen_reports, "pen reports with a wrong checksum so far");
++
++/* interrupt thread only: may this half of a report be used? */
++static bool nvt_report_half_ok(const uint8_t *half, size_t len, struct nvt_report_sum *s,
++			       const char *name)
++{
++	uint8_t sum = 0;
++	size_t i;
++
++	/* not filled in: no contact, no pen */
++	if (!memchr_inv(half, 0xFF, len) || !memchr_inv(half, 0x00, len))
++		return true;
++
++	for (i = 0; i < len; i++)
++		sum += half[i];
++
++	if (sum == 0) {
++		if (s->good < NVT_SUM_TRUST)
++			s->good++;
++		s->bad_run = 0;
++		return true;
++	}
++
++	s->bad++;
++	if (s->good < NVT_SUM_TRUST) {
++		s->good = 0;
++		return true;
++	}
++	if (!READ_ONCE(report_checksum))
++		return true;
++	if (++s->bad_run >= NVT_SUM_TRUST) {
++		s->good = 0;
++		s->bad_run = 0;
++		return true;
++	}
++
++	dev_warn_ratelimited(&ts->client->dev, "%s report dropped, wrong checksum (%u so far)\n",
++			     name, s->bad);
++	return false;
++}
++
+ #if NVT_TOUCH_WDT_RECOVERY
+ static uint8_t recovery_cnt = 0;
+ static uint8_t nvt_wdt_fw_recovery(uint8_t *point_data)
+@@ -1440,6 +1503,9 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 		goto XFER_ERROR;
+ 	}
+ 
++	if (!nvt_report_half_ok(&point_data[1], NVT_TOUCH_SUM_LEN, &touch_sum, "touch"))
++		goto pen_half;
++
+ 	for (i = 0; i < ts->max_touch_num; i++) {
+ 		position = 1 + 6 * i;
+ 		input_id = (uint8_t)(point_data[position + 0] >> 3);
+@@ -1487,6 +1553,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 
+ 	input_sync(ts->input_dev);
+ 
++pen_half:
+ 	if (ts->pen_support) {
+ /*
+ 		//--- dump pen buf ---
+@@ -1498,6 +1565,11 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 
+ 		// parse and handle pen report
+ 		pen_format_id = point_data[66];
++		/* without a pen the rest of the half need not be filled in */
++		if (pen_format_id != 0xFF &&
++		    !nvt_report_half_ok(&point_data[66], PEN_DATA_LEN, &pen_sum, "pen"))
++			goto XFER_ERROR;
++
+ 		if (pen_format_id != 0xFF) {
+ 			if (pen_format_id == 0x01) {
+ 				// report pen data
+-- 
+2.43.0
+

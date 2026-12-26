@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Ian Rogers <irogers@google.com>
+Date: Thu, 19 Nov 2026 09:07:58 -0800
+Subject: [PATCH 072/130] FROMGIT: ASoC: codecs: lpass-rx-macro: Return early
+ for non-HPH interpolators in HD2 control
+
+rx_macro_enable_interp() invokes rx_macro_hd2_control() whenever
+rx->hph_hd2_mode is enabled, including for INTERP_AUX. However,
+rx_macro_hd2_control() only assigns hd2_scale_reg and hd2_enable_reg for
+INTERP_HPHL and INTERP_HPHR, leaving both u16 register offsets
+uninitialized on the stack for INTERP_AUX before testing
+'if (hd2_enable_reg && ...)' and writing to random codec register
+addresses.
+
+Return immediately in the default branch of switch (interp_idx).
+
+Found via an x86_64 LLVM=1 (Clang 21.1.8) allyesconfig audit with
+-Wconditional-uninitialized enabled; fix and changelog drafted with an AI
+coding assistant. Build-tested under LLVM=1 W=1 (-Werror) and
+-Wconditional-uninitialized; not tested on Qualcomm LPASS audio hardware.
+
+Fixes: 4f692926f562 ("ASoC: codecs: lpass-rx-macro: add dapm widgets and route")
+Signed-off-by: Ian Rogers <irogers@google.com>
+Link: https://patch.msgid.link/8af31a87f52c4cebc5ac7db6696a91545adb6ac4.1795106962.git.irogers@google.com
+Signed-off-by: Mark Brown <broonie@kernel.org>
+(cherry picked from commit b1ff4cf03d7e023fd79b1088216806a5cf591bcd https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git next-20261221)
+[iceland: applies unchanged. The AUX output is not wired on this tablet and the HD2 mode is off, so nothing
+ changes for the headphones]
+---
+ sound/soc/codecs/lpass-rx-macro.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+index 5253ad4381888..a8ab545147054 100644
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -2460,6 +2460,8 @@ static void rx_macro_hd2_control(struct snd_soc_component *component,
+ 		hd2_scale_reg = CDC_RX_RXn_RX_PATH_SEC3(rx, 1);
+ 		hd2_enable_reg = CDC_RX_RXn_RX_PATH_CFG0(rx, 1);
+ 		break;
++	default:
++		return;
+ 	}
+ 
+ 	if (hd2_enable_reg && SND_SOC_DAPM_EVENT_ON(event)) {
+-- 
+2.43.0
+

@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Date: Mon, 30 Nov 2026 15:45:02 +0800
+Subject: [PATCH 066/130] FROMGIT: ASoC: codecs: wcd939x: check component match
+ allocation
+
+component_match_add_release() reports allocation failures by storing an
+ERR_PTR in the caller supplied match pointer. The wcd939x helper ignores
+that state and can later pass the error pointer to
+component_master_add_with_match(), which dereferences match->num.
+
+The failed add also does not take ownership of the phandle reference
+passed as compare data, so the current rx or tx node must be released by
+the caller.
+
+Check the match pointer after each add, drop the node reference that was
+not transferred to the match entry, and return the allocation error.
+
+Fixes: 10f514bd172a ("ASoC: codecs: Add WCD939x Codec driver")
+Signed-off-by: Zhiqi Zhang <zhiqizhangg@gmail.com>
+Link: https://patch.msgid.link/20261130074502.98224-5-zhiqizhangg@gmail.com
+Signed-off-by: Mark Brown <broonie@kernel.org>
+(cherry picked from commit 441d6a9067353d1473fd2f22e0cc1bf9c40a5953 https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git next-20261221)
+[iceland: applies unchanged; only matters when memory runs out during the probe]
+---
+ sound/soc/codecs/wcd939x.c | 13 +++++++++++++
+ 1 file changed, 13 insertions(+)
+
+diff --git a/sound/soc/codecs/wcd939x.c b/sound/soc/codecs/wcd939x.c
+index d7653d429bbbd..5da779f1e8bcc 100644
+--- a/sound/soc/codecs/wcd939x.c
++++ b/sound/soc/codecs/wcd939x.c
+@@ -3649,6 +3649,7 @@ static int wcd939x_add_slave_components(struct wcd939x_priv *wcd939x,
+ 					struct component_match **matchptr)
+ {
+ 	struct device_node *np = dev->of_node;
++	int ret;
+ 
+ 	wcd939x->rxnode = of_parse_phandle(np, "qcom,rx-device", 0);
+ 	if (!wcd939x->rxnode) {
+@@ -3658,6 +3659,12 @@ static int wcd939x_add_slave_components(struct wcd939x_priv *wcd939x,
+ 
+ 	component_match_add_release(dev, matchptr, component_release_of,
+ 				    component_compare_of, wcd939x->rxnode);
++	if (IS_ERR(*matchptr)) {
++		ret = PTR_ERR(*matchptr);
++		of_node_put(wcd939x->rxnode);
++		wcd939x->rxnode = NULL;
++		return ret;
++	}
+ 
+ 	wcd939x->txnode = of_parse_phandle(np, "qcom,tx-device", 0);
+ 	if (!wcd939x->txnode) {
+@@ -3667,6 +3674,12 @@ static int wcd939x_add_slave_components(struct wcd939x_priv *wcd939x,
+ 
+ 	component_match_add_release(dev, matchptr, component_release_of,
+ 				    component_compare_of, wcd939x->txnode);
++	if (IS_ERR(*matchptr)) {
++		ret = PTR_ERR(*matchptr);
++		of_node_put(wcd939x->txnode);
++		wcd939x->txnode = NULL;
++		return ret;
++	}
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

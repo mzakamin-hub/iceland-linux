@@ -1,0 +1,164 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 06:33:58 +0200
+Subject: [PATCH 122/130] drm/msm/dpu: wake up in time for the write window
+
+The wait for the lines in which a new vertical total or new porches may be
+written sleeps until 300 us before them. In a long frame that can be longer
+than the 11.3 ms after which the power domain of cpu6 and cpu7 goes off on
+the OnePlus Pad 4 when both sleep. Coming back takes 2 ms, and 4.4 ms when
+the whole CPU subsystem was off: the wake-up comes after the window. The
+next try waits for almost a whole frame and can miss in the same way. The
+latency limit that the driver asks for covers only the CPUs that take the
+display interrupt.
+
+Cut a wait of more than 8.5 ms in two: wake up 6 ms before the lines, look
+at the line count again, and sleep the rest, which is too short for such a
+power-down. No wait within a frame at 120 Hz is that long, so nothing
+changes there.
+
+The way back from the idle refresh rate and the in-place changes of the front
+porch use this wait today, so it concerns them, too.
+
+Found in a review with a model of the wait, not measured on a device.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 90 ++++++++++++++-------
+ 1 file changed, 59 insertions(+), 31 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index d4428985087ee..4eebdcc6dfab0 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -544,6 +544,16 @@ MODULE_PARM_DESC(dpu_vfp_win_tail, "Lines kept free at the end of the write wind
+ /* sleep until this long before the window opens, then poll with irqs off */
+ #define DPU_VFP_WIN_SLACK_US		300
+ #define DPU_VFP_WIN_POLL_US		600
++/*
++ * A CPU cluster whose CPUs all sleep long enough powers down, and coming back
++ * takes longer than the slack: on the OnePlus Pad 4 it powers down from
++ * 11.3 ms on and needs 2 ms, the whole CPU subsystem 4.4 ms. So a wait longer
++ * than LONG (more than a frame at 120 Hz) is cut in two: wake up EARLY before
++ * the window, look at the line count again, and sleep the rest, which is too
++ * short for that.
++ */
++#define DPU_VFP_WIN_LONG_US		8500
++#define DPU_VFP_WIN_EARLY_US		6000
+ /* frames to wait for the window before writing anyway */
+ #define DPU_VFP_WIN_TRIES		4
+ 
+@@ -782,29 +792,57 @@ static unsigned int dpu_idle_rr_window(const struct dpu_encoder_virt *dpu_enc,
+ }
+ 
+ /*
+- * Sleep until shortly before the lines [@lo, @hi] of a timing of @run lines;
+- * the write then polls for them with interrupts off. Under the commit lock,
+- * outside the encoder spinlock.
++ * The time in us until the INTF line count comes to line @lo of a timing of
++ * @run lines: 0 if it is in [@lo, @hi] now, U32_MAX if it tells nothing. A
++ * window at the start of a frame is reached from the last lines of the frame
++ * before it. @line is the line count read here.
+  */
+-static void dpu_idle_rr_sleep_to_lines(struct dpu_encoder_virt *dpu_enc,
+-				       u32 run, u32 lo, u32 hi)
++static u32 dpu_idle_rr_us_to_lines(struct dpu_encoder_virt *dpu_enc, u32 run,
++				   u32 lo, u32 hi, int *line)
+ {
+-	struct dpu_encoder_phys *master = dpu_enc->cur_master;
+ 	const struct drm_display_mode *m = &dpu_enc->idle_rr.mode;
+-	int line, ahead;
+-	u64 us;
++	struct dpu_encoder_phys *master = dpu_enc->cur_master;
++	int ahead;
+ 
+-	line = master->ops.get_line_count(master);
+-	if (line < 0 || (line >= lo && line <= hi))
+-		return;
++	*line = master->ops.get_line_count(master);
++	if (*line < 0 || !m->clock)
++		return U32_MAX;
++	if (*line >= lo && *line <= hi)
++		return 0;
+ 
+-	ahead = (int)lo - line;
++	ahead = (int)lo - *line;
+ 	if (ahead < 0)
+ 		ahead += run;
+ 	if (ahead < 0)
+-		return;
++		return U32_MAX;
++
++	return div_u64((u64)ahead * m->htotal * 1000, m->clock);
++}
++
++/*
++ * Sleep until shortly before the lines [@lo, @hi] of a timing of @run lines;
++ * the write then polls for them with interrupts off. A long wait is cut in
++ * two (DPU_VFP_WIN_LONG_US), so that the last sleep is always a short one.
++ * Under the commit lock, outside the encoder spinlock.
++ */
++static void dpu_idle_rr_sleep_to_lines(struct dpu_encoder_virt *dpu_enc,
++				       u32 run, u32 lo, u32 hi)
++{
++	unsigned int naps;
++	int line;
++	u32 us;
++
++	for (naps = 0; ; naps++) {
++		us = dpu_idle_rr_us_to_lines(dpu_enc, run, lo, hi, &line);
++		if (us <= DPU_VFP_WIN_LONG_US)
++			break;
++		/* no line count, or twice too late: the caller tries again */
++		if (us == U32_MAX || naps == 2)
++			return;
++		usleep_range(us - DPU_VFP_WIN_EARLY_US,
++			     us - DPU_VFP_WIN_EARLY_US + 100);
++	}
+ 
+-	us = div_u64((u64)ahead * m->htotal * 1000, m->clock);
+ 	if (us > DPU_VFP_WIN_SLACK_US)
+ 		usleep_range(us - DPU_VFP_WIN_SLACK_US,
+ 			     us - DPU_VFP_WIN_SLACK_US + 50);
+@@ -827,31 +865,21 @@ static void dpu_idle_rr_sleep_to_window(struct dpu_encoder_virt *dpu_enc)
+ 
+ /*
+  * Poll the INTF line count into [@lo, @hi] of a timing of @run lines for at
+- * most DPU_VFP_WIN_POLL_US. A window at the start of a frame is reached from
+- * the last lines of the frame before it. Return false at once when the window
+- * is further away than the poll lasts: the one of this frame is gone. Called
+- * with the encoder spinlock held.
++ * most DPU_VFP_WIN_POLL_US. Return false at once when the window is further
++ * away than the poll lasts: the one of this frame is gone. Called with the
++ * encoder spinlock held.
+  */
+ static bool dpu_idle_rr_poll_window(struct dpu_encoder_virt *dpu_enc,
+ 				    u32 run, u32 lo, u32 hi, int *line)
+ {
+-	const struct drm_display_mode *m = &dpu_enc->idle_rr.mode;
+-	struct dpu_encoder_phys *master = dpu_enc->cur_master;
+ 	ktime_t end = ktime_add_us(ktime_get(), DPU_VFP_WIN_POLL_US);
+-	int ahead;
++	u32 us;
+ 
+ 	do {
+-		*line = master->ops.get_line_count(master);
+-		if (*line < 0)
+-			return false;
+-		if (*line >= lo && *line <= hi)
++		us = dpu_idle_rr_us_to_lines(dpu_enc, run, lo, hi, line);
++		if (!us)
+ 			return true;
+-
+-		ahead = (int)lo - *line;
+-		if (ahead < 0)
+-			ahead += run;
+-		if (ahead < 0 || (u64)ahead * m->htotal * 1000 >
+-				 (u64)DPU_VFP_WIN_POLL_US * m->clock)
++		if (us > DPU_VFP_WIN_POLL_US)
+ 			return false;
+ 		udelay(1);
+ 	} while (ktime_before(ktime_get(), end));
+-- 
+2.43.0
+

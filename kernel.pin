@@ -217,6 +217,13 @@ INFINITI_COMMIT=10650ae7bef447d04eb820bfc0c2d5a98d83e4e2
 # replay of q92x2's 1074 patches (same file names, numbers kept with gaps): 1073 kept, 1 merged upstream by v7.4
 # (docs/Q92Z-QUEUE.md). The tree hashes after 0001-0068 on v7.4-rc7 are in the history of this file (branch
 # iceland-7.4-rc7).
+# q92z (TEST, 26 Dec 2026, not yet run on the tablet) = q92x2 + 0069-q92z: upstream, list and peer fixes and fixes of
+# our own for the GPU, Wi-Fi, Bluetooth, USB role changes, the DSP links, I2C / SPI / UFS, touch and pen, camera,
+# temperature control, video, sound and the audio DSP, and a round of kernel options. New since q92y: refresh rate
+# changes without a modeset (switch), sound of a chosen monitor on a DisplayPort MST dock, DisplayPort when a plug is
+# turned round, the battery connector's temperature in fast charging, the thermistors behind the shell estimate, the
+# vendor's USB tuning in host mode, Wi-Fi addresses, and dithering to 8 bits (switch).
+# Kernel 7.4.0-iceland-01203-g7838e4409886.
 
 # Tree hash expected after each series on v7.4 (scripts/prepare.sh checks them):
 TREE_AFTER_0001_infiniti=3c724374979b772182e8f35877ce1062736f1694
@@ -287,3 +294,4 @@ TREE_AFTER_0065_q92u=2722959ca2a77f8b76f31870b7afcf629d147385
 TREE_AFTER_0066_q92v=6ac5007d35d05e109abb9393298176d303055da4
 TREE_AFTER_0067_q92w=5a7ddc9cac15937c6e2feba6c5c006c9b9c46753
 TREE_AFTER_0068_q92x2=b3d3fc4a958efdaf179066ed970840389526e306
+TREE_AFTER_0069_q92z=5bb70aa6703552f31195aeefdadb6b98cf5fa439

@@ -1,0 +1,53 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Sat, 19 Dec 2026 19:43:24 +0000
+Subject: [PATCH 026/130] FROMGIT: drm/msm/a6xx: force off an uninitialized
+ IFPC GMU
+
+On GPUs with ADRENO_QUIRK_IFPC, a6xx_gmu_shutdown waits until the GMU
+reports IFPC with GX off. After a runtime resume with no submit
+(needs_hw_init still set) the GMU stays ACTIVE with GX on, so the wait
+runs to the 1 s ADRENO_IDLE_TIMEOUT and then falls back to
+a6xx_gmu_force_off, without a message. Sending PREPARE_SLUMBER instead
+is no better: the GMU acks it but posts an HFI_F2H_MSG_ERROR from its
+power task, only in this state.
+
+On Adreno 845 every such runtime suspend takes 1 s. A libcamera soft
+ISP stream resumes the GPU while it sets up EGL, the 66 ms autosuspend
+fires before the first frame, and the first submit waits behind the
+suspend: 276 to 323 ms, which the camera pipeline keeps as its latency.
+
+Go to a6xx_gmu_force_off right after the dummy OOB handshake in that
+case, where the shutdown ended up after the timeout anyway.
+
+Fixes: 365075b7d0b9 ("drm/msm: Add support for IFPC")
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+(cherry picked from commit 95acb373f98f188f74f08a578cd284783ebcabd1 https://github.com/EmbeddedAndroid/linux)
+[iceland: applies unchanged; not posted to the lists as of 22 Dec 2026. Here the wait ended with "GMU not idle
+ before slumber (idle level 3, hw_init pending)", an error line of our own; it stays for the other cases]
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index adb56cdc46a62..32adb6e6ea13b 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -1604,6 +1604,14 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
+ 			goto force_off;
+ 
+ 		a6xx_gmu_clear_oob(&a6xx_gpu->gmu, GMU_OOB_GPU_SET);
++
++		/*
++		 * Without hw_init() since the last resume an IFPC GMU never
++		 * reaches its idle level, and its firmware reports an error on
++		 * PREPARE_SLUMBER from this state.
++		 */
++		if (gmu->idle_level == GMU_IDLE_STATE_IFPC)
++			goto force_off;
+ 	}
+ 
+ 	if (test_and_clear_bit(GMU_STATUS_OOB_PERF_SET, &gmu->status))
+-- 
+2.43.0
+

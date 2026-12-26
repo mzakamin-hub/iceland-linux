@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:00:59 +0200
+Subject: [PATCH 110/130] drm/msm/dpu: the vendor's safe level for wide screens
+ (switch, off)
+
+A plane tells the memory system when its pixel buffer is full enough
+to go without data for a while ("safe"). A table with one bit per fill
+level says from where on. This driver has one table for Kaanapali,
+0xff00: safe from level 8 on. The vendor's device tree has two of them:
+0xff00 for screens that are higher than wide, and 0xfff0, safe from
+level 4 on, for screens that are wider than high. Its driver takes the
+second one for the panel of the OnePlus Pad 4 (3392 x 2400) in all of
+its modes.
+
+The difference may matter there. One data path reads the whole picture,
+and this driver's own estimate puts 7 lines into its buffer. If the
+levels count lines, which is not documented, level 8 is never reached
+and the display never says that it can wait.
+
+Add msm.dpu_safe_lut_wide to use the vendor's value on such screens. Off
+by default, because the effect can go both ways: the memory system
+may get its pause in time instead of taking it at a bad moment, but
+the pause may also come with less in the buffer. The switch is read
+at every plane update and takes effect with that frame. The tracepoint
+dpu_perf_set_danger_luts shows the value in use.
+
+The vendor driver goes back to the first table for lines shorter than
+about 1.1 us. The shortest line of this panel takes 2.8 us, so that
+part is left out.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../disp/dpu1/catalog/dpu_13_0_kaanapali.h    |  1 +
+ .../gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h    |  3 +++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c     | 25 ++++++++++++++++---
+ 3 files changed, 26 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_13_0_kaanapali.h b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_13_0_kaanapali.h
+index 3d12e0d3320ac..713d3b83bbab0 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_13_0_kaanapali.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/catalog/dpu_13_0_kaanapali.h
+@@ -433,6 +433,7 @@ static const struct dpu_perf_cfg kaanapali_perf_data = {
+ 	.min_prefill_lines = 35,
+ 	.danger_lut_tbl = {0x0ffff, 0x0ffff, 0x0},
+ 	.safe_lut_tbl = {0xff00, 0xff00, 0xffff},
++	.safe_lut_wide_tbl = {0xfff0, 0xfff0, 0},
+ 	.qos_lut_tbl = {
+ 		{.nentry = ARRAY_SIZE(kaanapali_qos_linear),
+ 		.entries = kaanapali_qos_linear
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
+index ba1554095a339..19cf0ae4cba34 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_catalog.h
+@@ -674,6 +674,8 @@ struct dpu_mdss_version {
+  * @clk_inefficiency_factor DPU src clock inefficiency factor
+  * @bw_inefficiency_factor DPU axi bus bw inefficiency factor
+  * @safe_lut_tbl: LUT tables for safe signals
++ * @safe_lut_wide_tbl: the same for screens that are wider than high, where the
++ *                     vendor has other values; 0: none (msm.dpu_safe_lut_wide)
+  * @danger_lut_tbl: LUT tables for danger signals
+  * @qos_lut_tbl: LUT tables for QoS signals
+  * @cdp_cfg            cdp use case configurations
+@@ -696,6 +698,7 @@ struct dpu_perf_cfg {
+ 	u32 clk_inefficiency_factor;
+ 	u32 bw_inefficiency_factor;
+ 	u32 safe_lut_tbl[DPU_QOS_LUT_USAGE_MAX];
++	u32 safe_lut_wide_tbl[DPU_QOS_LUT_USAGE_MAX];
+ 	u32 danger_lut_tbl[DPU_QOS_LUT_USAGE_MAX];
+ 	struct dpu_qos_lut_tbl qos_lut_tbl[DPU_QOS_LUT_USAGE_MAX];
+ 	struct dpu_perf_cdp_cfg cdp_cfg[DPU_PERF_CDP_USAGE_MAX];
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+index abe40651ad0fa..1866343513fcb 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_plane.c
+@@ -58,6 +58,20 @@
+ 
+ #define DEFAULT_REFRESH_RATE	60
+ 
++/*
++ * A plane tells the memory system when its pixel buffer is full enough to go
++ * without data for a while ("safe"). A LUT gives the answer for each fill
++ * level, bit n for level n. The vendor driver has a second LUT for screens
++ * that are wider than high: their lines are longer, so the buffer holds fewer
++ * of them. On: use it where the catalog has it (Kaanapali: safe from level 4
++ * on instead of from level 8). Off: one LUT for all screens, as upstream. Read
++ * at every plane update.
++ */
++static bool dpu_safe_lut_wide;
++module_param(dpu_safe_lut_wide, bool, 0644);
++MODULE_PARM_DESC(dpu_safe_lut_wide,
++		 "Use the vendor's 'buffer is full enough' levels for screens that are wider than high (default: off)");
++
+ static const uint32_t qcom_compressed_supported_formats[] = {
+ 	DRM_FORMAT_ABGR8888,
+ 	DRM_FORMAT_ARGB8888,
+@@ -256,6 +270,8 @@ static void _dpu_plane_set_qos_lut(struct drm_plane *plane,
+ 		const struct msm_format *fmt, struct dpu_sw_pipe_cfg *pipe_cfg)
+ {
+ 	struct dpu_plane *pdpu = to_dpu_plane(plane);
++	const struct dpu_perf_cfg *perf = pdpu->catalog->perf;
++	const struct drm_display_mode *mode = &plane->state->crtc->mode;
+ 	struct dpu_hw_qos_cfg cfg;
+ 	u32 total_fl, lut_usage;
+ 
+@@ -271,9 +287,12 @@ static void _dpu_plane_set_qos_lut(struct drm_plane *plane,
+ 	total_fl = _dpu_plane_calc_fill_level(plane, pipe, lut_usage, fmt,
+ 				drm_rect_width(&pipe_cfg->src_rect));
+ 
+-	cfg.creq_lut = _dpu_hw_get_qos_lut(&pdpu->catalog->perf->qos_lut_tbl[lut_usage], total_fl);
+-	cfg.danger_lut = pdpu->catalog->perf->danger_lut_tbl[lut_usage];
+-	cfg.safe_lut = pdpu->catalog->perf->safe_lut_tbl[lut_usage];
++	cfg.creq_lut = _dpu_hw_get_qos_lut(&perf->qos_lut_tbl[lut_usage], total_fl);
++	cfg.danger_lut = perf->danger_lut_tbl[lut_usage];
++	cfg.safe_lut = perf->safe_lut_tbl[lut_usage];
++	if (READ_ONCE(dpu_safe_lut_wide) && perf->safe_lut_wide_tbl[lut_usage] &&
++	    mode->hdisplay > mode->vdisplay)
++		cfg.safe_lut = perf->safe_lut_wide_tbl[lut_usage];
+ 
+ 	if (pipe->sspp->idx != SSPP_CURSOR0 &&
+ 	    pipe->sspp->idx != SSPP_CURSOR1 &&
+-- 
+2.43.0
+

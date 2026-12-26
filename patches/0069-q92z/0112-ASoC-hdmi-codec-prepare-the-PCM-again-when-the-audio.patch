@@ -1,0 +1,231 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:08:24 +0200
+Subject: [PATCH 112/130] ASoC: hdmi-codec: prepare the PCM again when the
+ audio changed its MST stream
+
+The audio interface of a DisplayPort controller is set up for one MST
+stream when the PCM gets prepared. If the audio then goes out with another
+stream, the interface keeps addressing the old one and the monitor stays
+silent.
+
+A PCM that runs when this happens is covered: the display driver reports the
+sink as gone and plugged again, and hdmi_codec_restart_playback() stops the
+PCM. A PCM that is prepared or paused at that moment, or whose prepare is
+still going on, is not running yet and slips through. The last case is not
+rare: at a dock the sound server opens the PCM as soon as the first monitor
+is reported, while the second one is still being switched on.
+
+Note the stream that the audio interface asked for, and compare it when the
+PCM starts. If they differ, stop the PCM from a work, so that the user
+prepares it again. Doing it at the start and not when the sink is reported
+matters for DPCM, too: a back end that is prepared but was never started is
+not prepared a second time.
+
+The same stream number does not prove that nothing changed: the stream can
+have gone and come back between the prepare and the start, and the display
+was then never set up for this PCM. So forget the noted stream whenever a
+sink is reported.
+
+Nothing changes for a driver without get_dp_mst_stream(), nor for a sink
+that is not driven with MST.
+
+[The need for this is known from "ASoC: hdmi-codec: restart the stream when
+ the DisplayPort MST stream changes" by Xilin Wu, commit
+ ff350d7349a7ec7d6d3dd337942575aaf698022b of
+ https://github.com/strongtz/linux-radxa-qcom, which stops the PCM from a
+ work when the sink is reported]
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/codecs/hdmi-codec.c | 84 +++++++++++++++++++++++++++++++++--
+ 1 file changed, 81 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/hdmi-codec.c b/sound/soc/codecs/hdmi-codec.c
+index d170d8dfaf647..706dddd4bc479 100644
+--- a/sound/soc/codecs/hdmi-codec.c
++++ b/sound/soc/codecs/hdmi-codec.c
+@@ -5,8 +5,10 @@
+  * Author: Jyri Sarha <jsarha@ti.com>
+  */
+ #include <linux/cleanup.h>
++#include <linux/limits.h>
+ #include <linux/module.h>
+ #include <linux/string.h>
++#include <linux/workqueue.h>
+ #include <sound/core.h>
+ #include <sound/jack.h>
+ #include <sound/pcm.h>
+@@ -280,6 +282,11 @@ static const struct hdmi_codec_cea_spk_alloc hdmi_codec_channel_alloc[] = {
+ 	  .mask = FL | FR | LFE },
+ };
+ 
++/* the audio interface has not asked for the DP MST stream of this PCM */
++#define HDMI_CODEC_DP_MST_UNSET	INT_MIN
++/* the sink was gone since it asked: the PCM is not set up for any stream */
++#define HDMI_CODEC_DP_MST_GONE	(INT_MIN + 1)
++
+ struct hdmi_codec_priv {
+ 	struct hdmi_codec_pdata hcd;
+ 	uint8_t eld[MAX_ELD_BYTES];
+@@ -294,6 +301,9 @@ struct hdmi_codec_priv {
+ 	unsigned int jack_status;
+ 	u8 iec_status[AES_IEC958_STATUS_SIZE];
+ 	struct snd_info_entry *proc_entry;
++	struct device *hdmi_dev;
++	int dp_mst_stream; /* stream the audio interface is set up for */
++	struct work_struct dp_mst_work;
+ };
+ 
+ static const struct snd_soc_dapm_widget hdmi_widgets[] = {
+@@ -495,8 +505,10 @@ static int hdmi_codec_startup(struct snd_pcm_substream *substream,
+ 	}
+ 
+ 	hcp->busy = true;
+-	if (tx)
++	if (tx) {
+ 		hcp->playback = substream;
++		WRITE_ONCE(hcp->dp_mst_stream, HDMI_CODEC_DP_MST_UNSET);
++	}
+ 
+ 	return ret;
+ }
+@@ -1000,6 +1012,50 @@ static void hdmi_codec_restart_playback(struct hdmi_codec_priv *hcp)
+ 	snd_soc_dpcm_mutex_unlock(card);
+ }
+ 
++/* whether the audio interface is set up for another DP MST stream */
++static bool hdmi_codec_dp_mst_moved(struct hdmi_codec_priv *hcp)
++{
++	int stream = READ_ONCE(hcp->dp_mst_stream);
++
++	return stream != HDMI_CODEC_DP_MST_UNSET &&
++	       stream != hcp->hcd.ops->get_dp_mst_stream(hcp->hdmi_dev, hcp->hcd.data);
++}
++
++static void hdmi_codec_dp_mst_work(struct work_struct *work)
++{
++	struct hdmi_codec_priv *hcp = container_of(work, struct hdmi_codec_priv,
++						   dp_mst_work);
++
++	/* the stream may have been prepared again meanwhile */
++	if (hdmi_codec_dp_mst_moved(hcp))
++		hdmi_codec_restart_playback(hcp);
++}
++
++/*
++ * A stream that runs while the audio moves to another DP MST stream is stopped
++ * when the sink is reported. One that is prepared, paused or just being
++ * prepared at that moment is not: catch it here, when it starts.
++ */
++static int hdmi_codec_trigger(struct snd_pcm_substream *substream, int cmd,
++			      struct snd_soc_dai *dai)
++{
++	struct hdmi_codec_priv *hcp = snd_soc_dai_get_drvdata(dai);
++
++	if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK)
++		return 0;
++
++	switch (cmd) {
++	case SNDRV_PCM_TRIGGER_START:
++	case SNDRV_PCM_TRIGGER_RESUME:
++	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
++		if (hdmi_codec_dp_mst_moved(hcp))
++			schedule_work(&hcp->dp_mst_work);
++		break;
++	}
++
++	return 0;
++}
++
+ static void plugged_cb(struct device *dev, bool plugged)
+ {
+ 	struct hdmi_codec_priv *hcp = dev_get_drvdata(dev);
+@@ -1017,8 +1073,16 @@ static void plugged_cb(struct device *dev, bool plugged)
+ 			else
+ 				snd_show_eld(dev, &hcp->eld_parsed);
+ 		}
+-		if (hdmi_codec_jack_report(hcp, SND_JACK_AVOUT))
++		if (hdmi_codec_jack_report(hcp, SND_JACK_AVOUT)) {
++			/*
++			 * The same stream number does not mean that nothing
++			 * changed: a PCM prepared before the sink went away has
++			 * to be prepared again, see hdmi_codec_trigger().
++			 */
++			if (READ_ONCE(hcp->dp_mst_stream) >= 0)
++				WRITE_ONCE(hcp->dp_mst_stream, HDMI_CODEC_DP_MST_GONE);
+ 			hdmi_codec_restart_playback(hcp);
++		}
+ 	} else {
+ 		scoped_guard(mutex, &hcp->lock) {
+ 			memset(hcp->eld, 0, sizeof(hcp->eld));
+@@ -1071,6 +1135,7 @@ static const struct snd_soc_dai_ops hdmi_codec_i2s_dai_ops = {
+ 	.shutdown			= hdmi_codec_shutdown,
+ 	.hw_params			= hdmi_codec_hw_params,
+ 	.prepare			= hdmi_codec_prepare,
++	.trigger			= hdmi_codec_trigger,
+ 	.set_fmt			= hdmi_codec_i2s_set_fmt,
+ 	.mute_stream			= hdmi_codec_mute,
+ 	.pcm_new			= hdmi_codec_pcm_new,
+@@ -1084,6 +1149,7 @@ static const struct snd_soc_dai_ops hdmi_codec_spdif_dai_ops = {
+ 	.shutdown	= hdmi_codec_shutdown,
+ 	.hw_params	= hdmi_codec_hw_params,
+ 	.prepare	= hdmi_codec_prepare,
++	.trigger	= hdmi_codec_trigger,
+ 	.mute_stream	= hdmi_codec_mute,
+ 	.pcm_new	= hdmi_codec_pcm_new,
+ };
+@@ -1165,6 +1231,8 @@ static void hdmi_remove(struct snd_soc_component *component)
+ 		hcp->hcd.ops->hook_plugged_cb(component->dev->parent,
+ 					      hcp->hcd.data, NULL, NULL);
+ 
++	cancel_work_sync(&hcp->dp_mst_work);
++
+ 	/* wait for a restart still using the card */
+ 	mutex_lock(&hcp->restart_lock);
+ 	mutex_unlock(&hcp->restart_lock);
+@@ -1188,6 +1256,9 @@ static const struct snd_soc_component_driver hdmi_driver = {
+  *
+  * The audio interface of a DisplayPort controller may have to address the
+  * MST stream sending the audio, which only the DisplayPort driver knows.
++ * Call this when the PCM gets prepared: if the audio is sent with another
++ * stream than the one returned here once the PCM starts, the PCM is stopped to
++ * be prepared again.
+  *
+  * Returns: the index of the DisplayPort MST stream sending the audio of @dai,
+  * or a negative error code if @dai is not an HDMI codec DAI or no MST stream
+@@ -1196,6 +1267,7 @@ static const struct snd_soc_component_driver hdmi_driver = {
+ int hdmi_codec_get_dp_mst_stream(struct snd_soc_dai *dai)
+ {
+ 	struct hdmi_codec_priv *hcp;
++	int stream;
+ 
+ 	if (dai->component->driver != &hdmi_driver)
+ 		return -EINVAL;
+@@ -1204,7 +1276,10 @@ int hdmi_codec_get_dp_mst_stream(struct snd_soc_dai *dai)
+ 	if (!hcp->hcd.ops->get_dp_mst_stream)
+ 		return -EOPNOTSUPP;
+ 
+-	return hcp->hcd.ops->get_dp_mst_stream(dai->dev->parent, hcp->hcd.data);
++	stream = hcp->hcd.ops->get_dp_mst_stream(dai->dev->parent, hcp->hcd.data);
++	WRITE_ONCE(hcp->dp_mst_stream, stream);
++
++	return stream;
+ }
+ EXPORT_SYMBOL_GPL(hdmi_codec_get_dp_mst_stream);
+ 
+@@ -1235,8 +1310,11 @@ static int hdmi_codec_probe(struct platform_device *pdev)
+ 		return -ENOMEM;
+ 
+ 	hcp->hcd = *hcd;
++	hcp->hdmi_dev = dev->parent;
++	hcp->dp_mst_stream = HDMI_CODEC_DP_MST_UNSET;
+ 	mutex_init(&hcp->lock);
+ 	mutex_init(&hcp->restart_lock);
++	INIT_WORK(&hcp->dp_mst_work, hdmi_codec_dp_mst_work);
+ 
+ 	ret = snd_pcm_create_iec958_consumer_default(hcp->iec_status,
+ 						     sizeof(hcp->iec_status));
+-- 
+2.43.0
+

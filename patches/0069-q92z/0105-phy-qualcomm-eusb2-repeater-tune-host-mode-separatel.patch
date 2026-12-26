@@ -1,0 +1,223 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:57:11 +0200
+Subject: [PATCH 105/130] phy: qualcomm: eusb2-repeater: tune host mode
+ separately
+
+The driver writes one set of tuning values when it starts the repeater
+and keeps it in both roles. Boards tune device and host mode differently,
+and the vendor's driver picks its list by role (eusb2_repeater_init() in
+repeater-qti-pmic-eusb2.c).
+
+Write the values for host mode, if the device tree has any, when the
+port becomes a host, and the usual ones again when it becomes a device. The
+USB controller calls set_mode() right after it has started the host, and
+the hub driver waits at least 100 ms before it resets a new device, so the
+values are in place before the first high-speed handshake.
+
+A system sleep starts the repeater again without a new set_mode() while a
+hub or a stick stays plugged in. Remember the last mode and write its
+values then, too.
+
+Nothing changes for boards without the new properties. The module
+parameter host_tuning=0 goes back to one set for both roles; it can be
+changed at run time and counts from the next change to host mode on, to
+compare both with the same dock.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../phy/qualcomm/phy-qcom-eusb2-repeater.c    | 123 +++++++++++++-----
+ 1 file changed, 91 insertions(+), 32 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c b/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
+index 1b86aa10a5888..0cc252212bbc1 100644
+--- a/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
++++ b/drivers/phy/qualcomm/phy-qcom-eusb2-repeater.c
+@@ -39,6 +39,11 @@
+ #define EUSB2_TUNE_EUSB_EQU		0x5A
+ #define EUSB2_TUNE_EUSB_HS_COMP_CUR	0x5B
+ 
++static bool host_tuning = true;
++module_param(host_tuning, bool, 0644);
++MODULE_PARM_DESC(host_tuning,
++		 "Use the device tree's own USB 2 tuning for host mode, from the next change to host mode on (default: Y)");
++
+ static const int squelch_detector[] = {
+ 	[0] = -6000,
+ 	[1] = -5000,
+@@ -50,6 +55,19 @@ static const int squelch_detector[] = {
+ 	[7] = 1000,
+ };
+ 
++/* Tuning of the board, from the device tree. Host mode can have its own. */
++static const struct {
++	const char *prop;
++	const char *host_prop;
++	unsigned int reg;
++} eusb2_repeater_dt_tune[] = {
++	{ "qcom,tune-usb2-preem", "qcom,host-tune-usb2-preem", EUSB2_TUNE_USB2_PREEM },
++	{ "qcom,tune-usb2-disc-thres", "qcom,host-tune-usb2-disc-thres", EUSB2_TUNE_HSDISC },
++	{ "qcom,tune-usb2-amplitude", "qcom,host-tune-usb2-amplitude", EUSB2_TUNE_IUSB2 },
++	{ "qcom,tune-res-fsdif", "qcom,host-tune-res-fsdif", EUSB2_TUNE_RES_FSDIF },
++	{ "qcom,tune-usb2-slew", "qcom,host-tune-usb2-slew", EUSB2_TUNE_USB2_SLEW },
++};
++
+ struct eusb2_repeater_init_tbl_reg {
+ 	unsigned int reg;
+ 	unsigned int value;
+@@ -68,7 +86,10 @@ struct eusb2_repeater {
+ 	struct phy *phy;
+ 	struct regulator_bulk_data *vregs;
+ 	const struct eusb2_repeater_cfg *cfg;
++	/* the last mode set, kept across exit and init */
+ 	enum phy_mode mode;
++	/* the registers hold values for host mode */
++	bool host_tuned;
+ };
+ 
+ static const char * const pm8550b_vreg_l[] = {
+@@ -139,16 +160,69 @@ static int eusb2_repeater_init_vregs(struct eusb2_repeater *rptr)
+ 	return devm_regulator_bulk_get(dev, num, rptr->vregs);
+ }
+ 
++/* Returns true if the device tree has at least one value for the mode */
++static bool eusb2_repeater_write_dt_tune(struct eusb2_repeater *rptr, bool host)
++{
++	struct device_node *np = rptr->dev->of_node;
++	bool found = false;
++	const char *prop;
++	s32 dt_val;
++	int i;
++	u8 val;
++
++	for (i = 0; i < ARRAY_SIZE(eusb2_repeater_dt_tune); i++) {
++		prop = host ? eusb2_repeater_dt_tune[i].host_prop :
++			      eusb2_repeater_dt_tune[i].prop;
++
++		if (!of_property_read_u8(np, prop, &val)) {
++			regmap_write(rptr->regmap, eusb2_repeater_dt_tune[i].reg, val);
++			found = true;
++		}
++	}
++
++	prop = host ? "qcom,host-squelch-detector-bp" : "qcom,squelch-detector-bp";
++	if (!of_property_read_s32(np, prop, &dt_val)) {
++		for (i = 0; i < ARRAY_SIZE(squelch_detector); i++) {
++			if (squelch_detector[i] == dt_val) {
++				regmap_write(rptr->regmap, EUSB2_TUNE_SQUELCH_U, i);
++				found = true;
++				break;
++			}
++		}
++	}
++
++	return found;
++}
++
++/* The values for device mode, which also hold for host mode without its own */
++static void eusb2_repeater_tune(struct eusb2_repeater *rptr)
++{
++	/* Write registers from init table */
++	for (int i = 0; i < rptr->cfg->init_tbl_num; i++)
++		regmap_write(rptr->regmap, rptr->cfg->init_tbl[i].reg,
++			     rptr->cfg->init_tbl[i].value);
++
++	/* Override registers from devicetree values */
++	eusb2_repeater_write_dt_tune(rptr, false);
++
++	rptr->host_tuned = false;
++}
++
++static void eusb2_repeater_tune_host(struct eusb2_repeater *rptr)
++{
++	if (!host_tuning || !eusb2_repeater_write_dt_tune(rptr, true))
++		return;
++
++	rptr->host_tuned = true;
++	dev_dbg(rptr->dev, "tuned for host mode\n");
++}
++
+ static int eusb2_repeater_init(struct phy *phy)
+ {
+ 	struct eusb2_repeater *rptr = phy_get_drvdata(phy);
+-	struct device_node *np = rptr->dev->of_node;
+ 	struct regmap *regmap = rptr->regmap;
+ 	u32 poll_val;
+-	s32 dt_val;
+ 	int ret;
+-	int i;
+-	u8 val;
+ 
+ 	ret = regulator_bulk_enable(rptr->cfg->num_vregs, rptr->vregs);
+ 	if (ret)
+@@ -174,35 +248,11 @@ static int eusb2_repeater_init(struct phy *phy)
+ 	regmap_write(regmap, EUSB2_FORCE_VAL_5, V_CLK_19P2M_EN);
+ 	regmap_write(regmap, EUSB2_FORCE_EN_5, F_CLK_19P2M_EN);
+ 
+-	/* Write registers from init table */
+-	for (int i = 0; i < rptr->cfg->init_tbl_num; i++)
+-		regmap_write(regmap, rptr->cfg->init_tbl[i].reg,
+-			     rptr->cfg->init_tbl[i].value);
+-
+-	/* Override registers from devicetree values */
+-	if (!of_property_read_u8(np, "qcom,tune-usb2-preem", &val))
+-		regmap_write(regmap, EUSB2_TUNE_USB2_PREEM, val);
+-
+-	if (!of_property_read_u8(np, "qcom,tune-usb2-disc-thres", &val))
+-		regmap_write(regmap, EUSB2_TUNE_HSDISC, val);
+-
+-	if (!of_property_read_u8(np, "qcom,tune-usb2-amplitude", &val))
+-		regmap_write(regmap, EUSB2_TUNE_IUSB2, val);
+-
+-	if (!of_property_read_u8(np, "qcom,tune-res-fsdif", &val))
+-		regmap_write(regmap, EUSB2_TUNE_RES_FSDIF, val);
++	eusb2_repeater_tune(rptr);
+ 
+-	if (!of_property_read_u8(np, "qcom,tune-usb2-slew", &val))
+-		regmap_write(regmap, EUSB2_TUNE_USB2_SLEW, val);
+-
+-	if (!of_property_read_s32(np, "qcom,squelch-detector-bp", &dt_val)) {
+-		for (i = 0; i < ARRAY_SIZE(squelch_detector); i++) {
+-			if (squelch_detector[i] == dt_val) {
+-				regmap_write(regmap, EUSB2_TUNE_SQUELCH_U, i);
+-				break;
+-			}
+-		}
+-	}
++	/* After a system sleep a host starts again without a set_mode() */
++	if (rptr->mode == PHY_MODE_USB_HOST)
++		eusb2_repeater_tune_host(rptr);
+ 
+ 	/* Wait for status OK */
+ 	ret = regmap_read_poll_timeout(regmap, EUSB2_RPTR_STATUS, poll_val,
+@@ -228,6 +278,8 @@ static int eusb2_repeater_set_mode(struct phy *phy,
+ 		 */
+ 		regmap_write(regmap, EUSB2_FORCE_EN_5, F_CLK_19P2M_EN);
+ 		regmap_write(regmap, EUSB2_FORCE_VAL_5, V_CLK_19P2M_EN);
++
++		eusb2_repeater_tune_host(rptr);
+ 		break;
+ 	case PHY_MODE_USB_DEVICE:
+ 		/*
+@@ -238,11 +290,18 @@ static int eusb2_repeater_set_mode(struct phy *phy,
+ 		 */
+ 		regmap_write(regmap, EUSB2_FORCE_EN_5, 0);
+ 		regmap_write(regmap, EUSB2_FORCE_VAL_5, 0);
++
++		if (rptr->host_tuned) {
++			eusb2_repeater_tune(rptr);
++			dev_dbg(rptr->dev, "tuned for device mode\n");
++		}
+ 		break;
+ 	default:
+ 		return -EINVAL;
+ 	}
+ 
++	rptr->mode = mode;
++
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

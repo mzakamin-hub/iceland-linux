@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:26:54 +0200
+Subject: [PATCH 027/130] drm/msm/a6xx: clear the perf counter vote's flag when
+ the GMU is forced off
+
+GMU_STATUS_OOB_PERF_SET records that the driver has asked the GMU to stay
+out of IFPC because somebody samples performance counters.
+a6xx_gmu_shutdown() clears the flag on its regular path. The jumps to
+force_off in the needs_hw_init branch come before that line: a failed OOB
+handshake, and since the previous commit also every shutdown of a GPU that
+was resumed but never initialised.
+
+If a GPU profiler is active at that moment, the flag stays set although the
+GMU loses the request with its state. hw_init() sends the request again for
+a profiler that keeps running, but until then, and for a profiler that has
+gone, flag and GMU disagree: a6xx_gmu_sysprof_setup() takes the vote as
+given and does not send it, or withdraws one that the GMU does not have.
+
+Clear the flag at the force_off label, for all jumps there. No failure is
+known from this and without a profiler nothing changes; it keeps the flag
+honest now that the jump is a normal event. linux-next has the same line
+since commit 3a75c64cbcf4 ("drm/msm: Rework IFPC disable"); the rest of
+that commit reworks the IFPC votes and comes with Linux 7.5.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index 32adb6e6ea13b..20f62c6e9938a 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -1668,6 +1668,8 @@ static void a6xx_gmu_shutdown(struct a6xx_gmu *gmu)
+ 	return;
+ 
+ force_off:
++	/* The GMU forgets the perf counter request together with its state */
++	clear_bit(GMU_STATUS_OOB_PERF_SET, &gmu->status);
+ 	a6xx_gmu_force_off(gmu);
+ }
+ 
+-- 
+2.43.0
+

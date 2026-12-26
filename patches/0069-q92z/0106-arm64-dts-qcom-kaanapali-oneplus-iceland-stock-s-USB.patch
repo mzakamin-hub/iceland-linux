@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:57:11 +0200
+Subject: [PATCH 106/130] arm64: dts: qcom: kaanapali-oneplus-iceland: stock's
+ USB 2 repeater tuning for host mode
+
+The board file has stock's values for device mode only, and they were used
+for sticks, hubs and docks as well. Stock has a second list for host mode:
+
+  register                    device   host
+  0x51 TUNE_IUSB2               14      14
+  0x53 TUNE_HSDISC               7       7
+  0x54 TUNE_SQUELCH_U            4       5
+  0x55 TUNE_USB2_SLEW            2       3
+  0x57 TUNE_USB2_PREEM           3       5
+
+Read from the device tree that this tablet's own firmware passes to the
+kernel (system 16.0.10.501):
+
+  qcom,host-param-override-seq = <0x0e 0x51 0x07 0x53 0x05 0x54 0x03 0x55 0x05 0x57>;
+
+OnePlus' published source has the same list for host mode
+(oplus/oplus_misc/oplus-misc-25926.dtsi).
+
+On 14 Oct 2026 the hub in a dock was not detected ("device descriptor
+read/64, error -71"). The device-mode values were the first suspect; that
+they were the cause is not proven. Values for device mode are unchanged.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index 4aca9913cb1bb..698a91f623b90 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -1941,6 +1941,16 @@
+ 	qcom,tune-usb2-preem = /bits/ 8 <3>;
+ 	/* stock's device-mode list: TUNE_USB2_SLEW (0x55) = 2 */
+ 	qcom,tune-usb2-slew = /bits/ 8 <2>;
++
++	/*
++	 * stock's host-mode list (qcom,host-param-override-seq): 0x51 = 14, 0x53 = 7, 0x54 = 5, 0x55 = 3,
++	 * 0x57 = 5
++	 */
++	qcom,host-tune-usb2-amplitude = /bits/ 8 <14>;
++	qcom,host-tune-usb2-disc-thres = /bits/ 8 <7>;
++	qcom,host-squelch-detector-bp = <(-1000)>;
++	qcom,host-tune-usb2-slew = /bits/ 8 <3>;
++	qcom,host-tune-usb2-preem = /bits/ 8 <5>;
+ };
+ 
+ &pmk8850_gpios {
+-- 
+2.43.0
+

@@ -1,0 +1,101 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 20 Nov 2026 12:56:41 +0800
+Subject: [PATCH 111/130] FROMGIT: ASoC: hdmi-codec: add an operation getting
+ the DisplayPort MST stream
+
+A DisplayPort controller may send audio with one of several MST
+streams, while its audio interface has to address the stream sending
+the audio, which only the DisplayPort driver knows.
+
+Add an optional operation getting the index of the MST stream sending
+the audio, and a helper for audio interface drivers to call it on the
+codec DAI of their DAI link.
+
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+(cherry picked from commit dd9b36881c1ca3ce1c40d1f689739ba99536a40e https://github.com/strongtz/linux-radxa-qcom)
+[iceland: applies unchanged, in the version of branch linux-7.3.6; not posted to the lists as of 22 Dec 2026.
+ First of the patches that send sound to a monitor behind an MST dock. The display side stays off until
+ msm.dp_mst_audio is set]
+---
+ include/sound/hdmi-codec.h    | 17 +++++++++++++++++
+ sound/soc/codecs/hdmi-codec.c | 26 ++++++++++++++++++++++++++
+ 2 files changed, 43 insertions(+)
+
+diff --git a/include/sound/hdmi-codec.h b/include/sound/hdmi-codec.h
+index 273f4c36fad98..0bcb4bae61da1 100644
+--- a/include/sound/hdmi-codec.h
++++ b/include/sound/hdmi-codec.h
+@@ -115,6 +115,13 @@ struct hdmi_codec_ops {
+ 	int (*hook_plugged_cb)(struct device *dev, void *data,
+ 			       hdmi_codec_plugged_cb fn,
+ 			       struct device *codec_dev);
++
++	/*
++	 * Getting the index of the DisplayPort MST stream sending the audio,
++	 * or a negative error code if no stream sends it.
++	 * Optional
++	 */
++	int (*get_dp_mst_stream)(struct device *dev, void *data);
+ };
+ 
+ /* HDMI codec initalization data */
+@@ -133,8 +140,18 @@ struct hdmi_codec_pdata {
+ };
+ 
+ struct snd_soc_component;
++struct snd_soc_dai;
+ struct snd_soc_jack;
+ 
++#if IS_REACHABLE(CONFIG_SND_SOC_HDMI_CODEC)
++int hdmi_codec_get_dp_mst_stream(struct snd_soc_dai *dai);
++#else
++static inline int hdmi_codec_get_dp_mst_stream(struct snd_soc_dai *dai)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
+ #define HDMI_CODEC_DRV_NAME "hdmi-audio-codec"
+ 
+ #endif /* __HDMI_CODEC_H__ */
+diff --git a/sound/soc/codecs/hdmi-codec.c b/sound/soc/codecs/hdmi-codec.c
+index d2a62c14610ba..d170d8dfaf647 100644
+--- a/sound/soc/codecs/hdmi-codec.c
++++ b/sound/soc/codecs/hdmi-codec.c
+@@ -1182,6 +1182,32 @@ static const struct snd_soc_component_driver hdmi_driver = {
+ 	.set_jack		= hdmi_codec_set_jack,
+ };
+ 
++/**
++ * hdmi_codec_get_dp_mst_stream() - get the DisplayPort MST stream of the audio
++ * @dai: a DAI of any component
++ *
++ * The audio interface of a DisplayPort controller may have to address the
++ * MST stream sending the audio, which only the DisplayPort driver knows.
++ *
++ * Returns: the index of the DisplayPort MST stream sending the audio of @dai,
++ * or a negative error code if @dai is not an HDMI codec DAI or no MST stream
++ * is known to send the audio.
++ */
++int hdmi_codec_get_dp_mst_stream(struct snd_soc_dai *dai)
++{
++	struct hdmi_codec_priv *hcp;
++
++	if (dai->component->driver != &hdmi_driver)
++		return -EINVAL;
++
++	hcp = snd_soc_dai_get_drvdata(dai);
++	if (!hcp->hcd.ops->get_dp_mst_stream)
++		return -EOPNOTSUPP;
++
++	return hcp->hcd.ops->get_dp_mst_stream(dai->dev->parent, hcp->hcd.data);
++}
++EXPORT_SYMBOL_GPL(hdmi_codec_get_dp_mst_stream);
++
+ static int hdmi_codec_probe(struct platform_device *pdev)
+ {
+ 	struct hdmi_codec_pdata *hcd = pdev->dev.platform_data;
+-- 
+2.43.0
+

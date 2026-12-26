@@ -1,0 +1,77 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 23:54:20 +0200
+Subject: [PATCH 086/130] wifi: ath12k: do not leave an old power limit on the
+ radio
+
+Since a station's TX power limit is set on its own vdev, nothing writes
+the limits of the whole radio any more when only a station on 2.4 or 5 GHz
+is left. A low limit from a hotspot or from a 6 GHz network then stays in
+the firmware until the chip starts again.
+
+Lift it when no vdev asks for a radio limit: write the highest value of
+the channel list, which the driver used to write before a 2.4 GHz login
+anyway. Never do that while a connection runs, because such a write is
+what broke the link in the first place.
+
+A power change that arrives while the station has no channel yet also
+ended up in the limit of the radio, with the previous access point's
+value. Mark the station as automatic then; its limit is sent with the
+channel or at the latest with the association.
+
+Found by review, not seen on a device.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/mac.c | 28 +++++++++++++++++++++------
+ 1 file changed, 22 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 65548ee89005a..94ea62ff5059c 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -1064,8 +1064,15 @@ static int ath12k_mac_txpower_recalc(struct ath12k *ar)
+ 			txpower = min(txpower, arvif->txpower);
+ 	}
+ 
+-	if (txpower == -1)
+-		return 0;
++	if (txpower == -1) {
++		/* No vdev asks for a radio limit any more: lift an old one, but
++		 * never under a running connection. 36 dBm is the highest value
++		 * in the channel list.
++		 */
++		if (ath12k_mac_get_vif_up(ar))
++			return 0;
++		txpower = 36;
++	}
+ 
+ 	/* txpwr is set as 2 units per dBm in FW*/
+ 	txpower = min_t(u32, max_t(u32, ar->min_tx_power, txpower),
+@@ -4012,10 +4019,19 @@ static bool ath12k_mac_sta_set_txpower(struct ath12k *ar,
+ 	int txpower = info->txpower;
+ 	int ret;
+ 
+-	if (ahvif->vdev_type != WMI_VDEV_TYPE_STA ||
+-	    ath12k_mac_vif_link_chan(ath12k_ahvif_to_vif(ahvif),
+-				     arvif->link_id, &def) ||
+-	    def.chan->band == NL80211_BAND_6GHZ)
++	if (ahvif->vdev_type != WMI_VDEV_TYPE_STA)
++		return false;
++
++	/* No channel yet: the limit follows with the channel or at the latest
++	 * with the association.
++	 */
++	if (ath12k_mac_vif_link_chan(ath12k_ahvif_to_vif(ahvif),
++				     arvif->link_id, &def)) {
++		arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
++		return true;
++	}
++
++	if (def.chan->band == NL80211_BAND_6GHZ)
+ 		return false;
+ 
+ 	/* Without a limit, replace an earlier one */
+-- 
+2.43.0
+

@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 06:33:58 +0200
+Subject: [PATCH 124/130] ASoC: qcom: q6apm-lpass-dais: stop a DisplayPort port
+ before the codec closes
+
+The DSP can only stop a DisplayPort port while the display still sends the
+stream. The codec's .shutdown() tells the display driver that it may switch
+the stream off, and ASoC calls it before the one of this DAI, in which the
+port was stopped so far.
+
+Stop the port in .hw_free(), which ASoC calls for the whole back end before
+any .shutdown(). The port's state is kept, so .prepare() and .shutdown() find
+it stopped and do not stop it again.
+
+For sound over a single monitor the port stops a little earlier than before;
+nothing else changes there.
+
+Found in a review with a model of the callbacks, not seen on a device.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/qcom/qdsp6/q6apm-lpass-dais.c | 22 ++++++++++++++++++++++
+ 1 file changed, 22 insertions(+)
+
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index 5ea1729f3f02d..cb452fd181d1b 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -470,10 +470,32 @@ static int q6hdmi_prepare(struct snd_pcm_substream *substream, struct snd_soc_da
+ 	return q6apm_lpass_dai_prepare(substream, dai);
+ }
+ 
++/*
++ * The DSP can only stop a DisplayPort port while the display stream runs. The
++ * codec's .shutdown() tells the display driver that it may switch the stream
++ * off, and it runs before the one of this DAI: stop the port here, which is
++ * before any .shutdown().
++ */
++static int q6hdmi_hw_free(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
++	int rc;
++
++	if (dai_data->is_port_started[dai->id]) {
++		rc = q6apm_graph_stop(dai_data->graph[dai->id]);
++		dai_data->is_port_started[dai->id] = false;
++		if (rc < 0)
++			dev_err(dai->dev, "failed to stop APM port (%d)\n", rc);
++	}
++
++	return 0;
++}
++
+ static const struct snd_soc_dai_ops q6hdmi_ops = {
+ 	.prepare	= q6hdmi_prepare,
+ 	.startup	= q6apm_lpass_dai_startup,
+ 	.shutdown	= q6apm_lpass_dai_shutdown,
++	.hw_free	= q6hdmi_hw_free,
+ 	.hw_params	= q6hdmi_hw_params,
+ 	.set_fmt	= q6i2s_set_fmt,
+ 	.trigger	= q6apm_lpass_dai_trigger,
+-- 
+2.43.0
+

@@ -1,0 +1,102 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 20 Nov 2026 12:56:46 +0800
+Subject: [PATCH 113/130] FROMGIT: ASoC: qcom: q6apm-lpass-dais: address the
+ DisplayPort MST stream
+
+The DisplayPort sink module addresses an MST stream of the DisplayPort
+controller, with the mst_idx field of its interface configuration, but
+the field is always set to 0. When the controller sends the audio with
+the second MST stream, the audio is either sent with the first stream
+or lost, whatever the audio configuration of the controller.
+
+Get the MST stream from the HDMI codec of the DAI link when the PCM is
+prepared, as the stream may change while the PCM stays open, and keep
+addressing stream 0 when the codec does not report one.
+
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+(cherry picked from commit 4c31391a1894d548edcfaee9b37a853fc340db05 https://github.com/strongtz/linux-radxa-qcom)
+[iceland: applies unchanged. Checked in this tablet's own audio DSP firmware (LPAIDSP.HT.1.2-00854): the DisplayPort
+ driver takes mst_idx when it is below 2, and writes it to the MST field of the one DP metadata register of the
+ LPASS HDMI transmitter, the same bits as mst_index in sound/soc/qcom/lpass-sc7280.c. There is one such
+ transmitter, so one stream at a time gets sound]
+---
+ sound/soc/qcom/qdsp6/audioreach.c       |  2 +-
+ sound/soc/qcom/qdsp6/audioreach.h       |  1 +
+ sound/soc/qcom/qdsp6/q6apm-lpass-dais.c | 27 ++++++++++++++++++++++++-
+ 3 files changed, 28 insertions(+), 2 deletions(-)
+
+diff --git a/sound/soc/qcom/qdsp6/audioreach.c b/sound/soc/qcom/qdsp6/audioreach.c
+index 3768f9b387799..a3ca2b3382553 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.c
++++ b/sound/soc/qcom/qdsp6/audioreach.c
+@@ -720,7 +720,7 @@ static int audioreach_display_port_set_media_format(struct q6apm_graph *graph,
+ 	param_data->param_size = ic_sz - APM_MODULE_PARAM_DATA_SIZE;
+ 
+ 	intf_cfg->cfg.channel_allocation = cfg->channel_allocation;
+-	intf_cfg->cfg.mst_idx = 0;
++	intf_cfg->cfg.mst_idx = cfg->mst_idx;
+ 	intf_cfg->cfg.dptx_idx = cfg->dp_idx;
+ 
+ 	return q6apm_send_cmd_sync(graph->apm, pkt, 0);
+diff --git a/sound/soc/qcom/qdsp6/audioreach.h b/sound/soc/qcom/qdsp6/audioreach.h
+index 202f215de00c7..d922e7752ac67 100644
+--- a/sound/soc/qcom/qdsp6/audioreach.h
++++ b/sound/soc/qcom/qdsp6/audioreach.h
+@@ -1030,6 +1030,7 @@ struct audioreach_module_config {
+ 	u16	data_format;
+ 	u16	num_channels;
+ 	u16	dp_idx;
++	u16	mst_idx;
+ 	u32	channel_allocation;
+ 	u32	sd_line_mask;
+ 	int	fmt;
+diff --git a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+index 3dca8c42db51f..5ea1729f3f02d 100644
+--- a/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
++++ b/sound/soc/qcom/qdsp6/q6apm-lpass-dais.c
+@@ -10,6 +10,7 @@
+ #include <linux/of.h>
+ #include <linux/platform_device.h>
+ #include <linux/slab.h>
++#include <sound/hdmi-codec.h>
+ #include <sound/pcm.h>
+ #include <sound/soc.h>
+ #include <sound/pcm_params.h>
+@@ -445,8 +446,32 @@ static const struct snd_soc_dai_ops q6i2s_ops = {
+ 	.trigger	= q6apm_lpass_dai_trigger,
+ };
+ 
++static int q6hdmi_prepare(struct snd_pcm_substream *substream, struct snd_soc_dai *dai)
++{
++	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
++	struct q6apm_lpass_dai_data *dai_data = dev_get_drvdata(dai->dev);
++	struct audioreach_module_config *cfg = &dai_data->module_config[dai->id];
++	struct snd_soc_dai *codec_dai;
++	int ret, i;
++
++	/*
++	 * The DisplayPort controller sends the audio with the given MST stream,
++	 * which can change while the PCM stays open.
++	 */
++	cfg->mst_idx = 0;
++	for_each_rtd_codec_dais(rtd, i, codec_dai) {
++		ret = hdmi_codec_get_dp_mst_stream(codec_dai);
++		if (ret >= 0) {
++			cfg->mst_idx = ret;
++			break;
++		}
++	}
++
++	return q6apm_lpass_dai_prepare(substream, dai);
++}
++
+ static const struct snd_soc_dai_ops q6hdmi_ops = {
+-	.prepare	= q6apm_lpass_dai_prepare,
++	.prepare	= q6hdmi_prepare,
+ 	.startup	= q6apm_lpass_dai_startup,
+ 	.shutdown	= q6apm_lpass_dai_shutdown,
+ 	.hw_params	= q6hdmi_hw_params,
+-- 
+2.43.0
+

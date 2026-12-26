@@ -1,0 +1,68 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:39:19 +0200
+Subject: [PATCH 073/130] ASoC: codecs: lpass-tx-macro: switch off every
+ decimator of a capture stream
+
+The switches "TX_AIF1_CAP Mixer DECn" remember only the decimator that was
+switched on last. When one of them is switched off, that memory is
+cleared, and the next one to switch off is taken for already off: the
+write is ignored and nobody is told.
+
+The sound profile of this tablet does exactly that. Its two microphones
+use DEC0 and DEC1, and the profile switches off DEC0, then DEC1. DEC1
+stays on: with the headset microphone, which needs DEC0 only, a second
+decimator runs along with no input, and the channel count grows by one
+with each change of the profile (nothing on this tablet uses the count).
+
+Decide from the bit of the decimator itself. If the one that the mute
+callback works on goes away while another is still in use, let it work on
+that one. Gain, mute timing and the order of the power-up stay the same.
+
+The problem was found and described in patch 0080 of the Armada kernel
+(unsigned); this is a smaller fix that keeps the state variables.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/codecs/lpass-tx-macro.c | 19 ++++++++++---------
+ 1 file changed, 10 insertions(+), 9 deletions(-)
+
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index 4b0cd8f16f86e..37c985069f5af 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -950,21 +950,22 @@ static int tx_macro_tx_mixer_put(struct snd_kcontrol *kcontrol,
+ 	u32 dec_id = mc->shift;
+ 	u32 enable = ucontrol->value.integer.value[0];
+ 	struct tx_macro *tx = snd_soc_component_get_drvdata(component);
++	unsigned long *mask = &tx->active_ch_mask[dai_id];
+ 
+-	if (enable) {
+-		if (tx->active_decimator[dai_id] == dec_id)
+-			return 0;
++	/* An AIF can record from several decimators, so ask for the bit of this one */
++	if (!!enable == test_bit(dec_id, mask))
++		return 0;
+ 
+-		set_bit(dec_id, &tx->active_ch_mask[dai_id]);
++	if (enable) {
++		set_bit(dec_id, mask);
+ 		tx->active_ch_cnt[dai_id]++;
+ 		tx->active_decimator[dai_id] = dec_id;
+ 	} else {
+-		if (tx->active_decimator[dai_id] == -1)
+-			return 0;
+-
++		clear_bit(dec_id, mask);
+ 		tx->active_ch_cnt[dai_id]--;
+-		clear_bit(dec_id, &tx->active_ch_mask[dai_id]);
+-		tx->active_decimator[dai_id] = -1;
++		/* the mute callback needs one that is still in use */
++		if (tx->active_decimator[dai_id] == dec_id)
++			tx->active_decimator[dai_id] = *mask ? __ffs(*mask) : -1;
+ 	}
+ 	snd_soc_dapm_mixer_update_power(widget->dapm, kcontrol, enable, update);
+ 
+-- 
+2.43.0
+

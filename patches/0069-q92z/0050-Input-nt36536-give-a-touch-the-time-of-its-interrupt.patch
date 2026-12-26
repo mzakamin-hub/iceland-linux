@@ -1,0 +1,104 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:59:36 +0200
+Subject: [PATCH 050/130] Input: nt36536: give a touch the time of its
+ interrupt
+
+A touch event carried the time at which the interrupt thread had read and
+parsed the report. That is later than the scan by the wake-up of the
+thread, a possible wait for the driver's lock and two SPI transfers, and
+the delay changes from report to report. Scrolling and fling speed are
+computed from positions and times, so this shows up as uneven speed.
+
+Take the time in the hard interrupt handler and set it with
+input_set_timestamp(). The stock driver does the same on this tablet
+(set_input_timestamp_in_top_irq(), switched on by the device tree
+property input_timestamp_in_top_irq_support).
+
+Only the touchscreen gets the time, as on stock. The pen device also
+receives buttons from user space and the delayed "pen left" between two
+reports, and an older time after a newer one must not appear there.
+
+The interrupt is edge triggered, so a second one can arrive while the
+thread still runs. The time is read before the report: at worst a report
+carries the time of the one before, and the thread runs once more with
+the right time. The times never go back.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 18 +++++++++++++++++-
+ drivers/input/touchscreen/nt36536/nt36xxx.h |  1 +
+ 2 files changed, 18 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 20f5d80df78c5..daa1f2a458722 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1435,6 +1435,16 @@ static void nvt_pen_out_hold(struct nvt_ts_data *data)
+ 	}
+ }
+ 
++/* Note when the controller announced the report; the thread reads it some time later. */
++static irqreturn_t nvt_ts_hard_irq(int irq, void *data)
++{
++	struct nvt_ts_data *ts = data;
++
++	WRITE_ONCE(ts->irq_time, ktime_get());
++
++	return IRQ_WAKE_THREAD;
++}
++
+ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ {
+ 	int32_t ret = -1;
+@@ -1459,6 +1469,7 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 	uint32_t pen_btn1 = 0;
+ 	uint32_t pen_btn2 = 0;
+ 	uint32_t pen_battery = 0;
++	ktime_t irq_time;
+ 
+ 	mutex_lock(&ts->lock);
+ 
+@@ -1470,6 +1481,9 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 		}
+ 	}
+ 
++	/* read before the report: a newer interrupt runs this thread once more */
++	irq_time = READ_ONCE(ts->irq_time);
++
+ 	point_data[0] = 0x00;
+ 	ret = CTP_SPI_READ(ts->client, point_data, POINT_DATA_LEN + 1);
+ 	if (ret < 0) {
+@@ -1506,6 +1520,8 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ 	if (!nvt_report_half_ok(&point_data[1], NVT_TOUCH_SUM_LEN, &touch_sum, "touch"))
+ 		goto pen_half;
+ 
++	input_set_timestamp(ts->input_dev, irq_time);
++
+ 	for (i = 0; i < ts->max_touch_num; i++) {
+ 		position = 1 + 6 * i;
+ 		input_id = (uint8_t)(point_data[position + 0] >> 3);
+@@ -2026,7 +2042,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 		if (ts->pen_support && devm_device_add_group(&client->dev, &nvt_pen_attr_group))
+ 		NVT_ERR("pen handshake attributes not created\n");
+ 
+-	ret = request_threaded_irq(client->irq, NULL, nvt_ts_work_func,
++	ret = request_threaded_irq(client->irq, nvt_ts_hard_irq, nvt_ts_work_func,
+ 				ts->int_trigger_type | IRQF_ONESHOT, NVT_SPI_NAME, ts);
+ 		if (ret != 0) {
+ 			NVT_ERR("request irq failed. ret=%d\n", ret);
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.h b/drivers/input/touchscreen/nt36536/nt36xxx.h
+index 73c47c15242da..cf24ef8cead6b 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.h
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.h
+@@ -145,6 +145,7 @@ struct nvt_ts_data {
+ 	uint8_t *xbuf;
+ 	struct mutex xbuf_lock;
+ 	bool irq_enabled;
++	ktime_t irq_time;	/* of the last interrupt, nvt_ts_hard_irq() */
+ 	bool pen_support;
+ 	uint8_t x_gang_num;
+ 	uint8_t y_gang_num;
+-- 
+2.43.0
+

@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Wed, 23 Dec 2026 00:41:54 +0100
+Subject: [PATCH 126/130] wifi: ath12k: find the peer of group frames received
+ in power save
+
+A sleeping station loses most broadcasts, ARP requests among them, so other
+hosts cannot reach it until it transmits. The frames do arrive: mac80211
+drops them as unprotected (RX_DROP_U_UNPROTECTED).
+
+For group frames the driver replaces the peer ID from the REO descriptor by
+the one in the MPDU start TLV. In power save WCN7850 leaves that one at 0
+for most of them. No peer is found, the cipher falls back to open, and the
+frame goes up without RX_FLAG_DECRYPTED although the hardware decrypted it.
+
+Keep the REO descriptor's ID when the other one names no peer. qcacld uses
+it for every frame.
+
+OnePlus 12R, about 29 broadcasts per window in power save: 3 to 5 arrived
+and 10 to 14 were dropped before, 17 arrive and at most 1 is dropped now.
+
+[https://github.com/denialwm/linux-perpetua, commit 7cc401cc3223]
+[iceland: the same change, one context line differs. Measured by the author on WCN7850; not yet
+ looked for on this tablet's WCN7860]
+---
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c | 17 +++++++++++++----
+ 1 file changed, 13 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+index d65c992c0d5e4..f043c0ed529c8 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+@@ -349,7 +349,7 @@ static int ath12k_wifi7_dp_rx_h_mpdu(struct ath12k_pdev_dp *dp_pdev,
+ 	enum hal_encrypt_type enctype;
+ 	bool is_decrypted = false;
+ 	struct ieee80211_hdr *hdr;
+-	struct ath12k_dp_peer *peer;
++	struct ath12k_dp_peer *peer = NULL;
+ 	struct ieee80211_rx_status *rx_status = rx_info->rx_status;
+ 	u32 err_bitmap = rx_info->err_bitmap;
+ 	int err;
+@@ -361,10 +361,19 @@ static int ath12k_wifi7_dp_rx_h_mpdu(struct ath12k_pdev_dp *dp_pdev,
+ 	rxcb = ATH12K_SKB_RXCB(msdu);
+ 	rxcb->is_mcbc = rx_info->is_mcbc;
+ 
+-	if (rxcb->is_mcbc)
+-		rxcb->peer_id = rx_info->peer_id;
++	/*
++	 * While the station sleeps, WCN7850 leaves the peer ID in the MPDU
++	 * start TLV at 0 for most group frames. The REO descriptor, whose ID
++	 * is in rxcb already, still names the peer.
++	 */
++	if (rxcb->is_mcbc) {
++		peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rx_info->peer_id);
++		if (peer)
++			rxcb->peer_id = rx_info->peer_id;
++	}
+ 
+-	peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
++	if (!peer)
++		peer = ath12k_dp_peer_find_by_peerid(dp_pdev, rxcb->peer_id);
+ 	if (peer) {
+ 		/*
+ 		 * Drop the 3-address multicast packet from 4-address
+-- 
+2.43.0
+

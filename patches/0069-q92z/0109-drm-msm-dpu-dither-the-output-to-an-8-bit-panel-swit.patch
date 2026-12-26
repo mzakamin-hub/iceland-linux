@@ -1,0 +1,212 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:59:02 +0200
+Subject: [PATCH 109/130] drm/msm/dpu: dither the output to an 8 bit panel
+ (switch, off)
+
+The mixers work with 10 bits per colour and compositors hand over 10
+bit pictures where they can. A panel with 8 bits per colour gets the
+upper eight bits, the lower two are cut off. Four neighbouring grey
+levels then look the same, and a dark gradient shows steps, most of
+all when a colour matrix or a tone mapping has produced values between
+the 8 bit levels.
+
+The pingpong blocks have a dither unit for this, but the driver uses it
+for 6 bit panels only. The vendor software has it on for the panel of
+the OnePlus Pad 4, with the same 4 x 4 pattern that is in this driver.
+
+Add msm.dpu_dither_8bpc: use the unit for DSI panels with 8 bits per
+colour, too. The pattern is fixed, it does not change from frame to
+frame. Off by default, because it changes the picture: also an ordinary
+8 bit picture moves by up to one step where the mixer's 10 bit value
+lies between two levels. The switch is read at every kickoff, so the
+two can be compared on a running screen; it takes effect with the next
+new picture.
+
+The dither unit of DPU 13 is version 3. Stock's driver for this chip
+sets two more bits when it switches that version on, so set them as
+well. 6 bit panels on DPU 13 would get them, too; none is known.
+
+Describe dsc_programmed in the encoder's comment on the way, W=1 asked
+for it.
+
+The idea is from another port (ArmadaOS-Freedom patch 0049, not signed
+off, which lets a device tree property decide); the code is our own.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c   | 65 +++++++++++++------
+ .../gpu/drm/msm/disp/dpu1/dpu_hw_pingpong.c   |  9 ++-
+ 2 files changed, 53 insertions(+), 21 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index 8f7f2fec4027c..d4428985087ee 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -253,6 +253,8 @@ struct dpu_enc_idle_rr {
+  * @idle_timeout:		idle timeout duration in milliseconds
+  * @wide_bus_en:		wide bus is enabled on this interface
+  * @dsc:			drm_dsc_config pointer, for DSC-enabled encoders
++ * @dsc_programmed:		the DSC blocks are programmed (dpu_dsc_once)
++ * @dither_8bpc:		dpu_dither_8bpc as programmed
+  * @idle_rr:			lower refresh rate while idle
+  */
+ struct dpu_encoder_virt {
+@@ -301,6 +303,8 @@ struct dpu_encoder_virt {
+ 	struct drm_dsc_config *dsc;
+ 	bool dsc_programmed;
+ 
++	bool dither_8bpc;
++
+ 	struct dpu_enc_idle_rr idle_rr;
+ };
+ 
+@@ -459,6 +463,18 @@ msm_module_param_given(dpu_dsc_once, bool, 0644);
+ MODULE_PARM_DESC(dpu_dsc_once,
+ 		 "Program the DSC blocks once per enable / mode set (default: on every commit)");
+ 
++/*
++ * The mixers work with 10 bits per colour, a panel with 8 bits gets the upper
++ * eight. Off: the lower two are cut off, as upstream. On: the pingpong blocks
++ * add a fixed 4 x 4 pattern before that, so that a value between two steps
++ * comes out as a mix of both (what the vendor software does on the OnePlus
++ * Pad 4). Only DSI panels with 8 bits per colour. Read at every kickoff.
++ */
++static bool dpu_dither_8bpc;
++module_param(dpu_dither_8bpc, bool, 0644);
++MODULE_PARM_DESC(dpu_dither_8bpc,
++		 "Dither the output to a DSI panel with 8 bits per colour instead of cutting the lower bits off (default: off)");
++
+ /*
+  * dpu_encoder_helper_phys_cleanup() drops the cached CTL pending flush mask
+  * before it builds the teardown flush, so that bits a running timing engine
+@@ -1932,32 +1948,45 @@ int dpu_encoder_get_crc(const struct drm_encoder *drm_enc, u32 *crcs, int pos)
+ 	return entries_added;
+ }
+ 
+-static void _dpu_encoder_setup_dither(struct dpu_hw_pingpong *hw_pp, unsigned bpc)
++static void _dpu_encoder_setup_dither(struct dpu_hw_pingpong *hw_pp,
++				      unsigned int bpc, bool dither_8bpc)
+ {
+ 	struct dpu_hw_dither_cfg dither_cfg = { 0 };
+ 
+ 	if (!hw_pp->ops.setup_dither)
+ 		return;
+ 
+-	switch (bpc) {
+-	case 6:
+-		dither_cfg.c0_bitdepth = 6;
+-		dither_cfg.c1_bitdepth = 6;
+-		dither_cfg.c2_bitdepth = 6;
+-		dither_cfg.c3_bitdepth = 6;
+-		dither_cfg.temporal_en = 0;
+-		break;
+-	default:
++	if (bpc != 6 && !(bpc == 8 && dither_8bpc)) {
+ 		hw_pp->ops.setup_dither(hw_pp, NULL);
+ 		return;
+ 	}
+ 
++	dither_cfg.c0_bitdepth = bpc;
++	dither_cfg.c1_bitdepth = bpc;
++	dither_cfg.c2_bitdepth = bpc;
++	dither_cfg.c3_bitdepth = bpc;
++	dither_cfg.temporal_en = 0;
++
+ 	memcpy(&dither_cfg.matrix, dither_matrix,
+ 			sizeof(u32) * DITHER_MATRIX_SZ);
+ 
+ 	hw_pp->ops.setup_dither(hw_pp, &dither_cfg);
+ }
+ 
++/* the dither of an enabled DSI encoder's pingpong blocks */
++static void dpu_encoder_setup_dither(struct dpu_encoder_virt *dpu_enc)
++{
++	unsigned int bpc = dpu_enc->connector->display_info.bpc;
++	unsigned int i;
++
++	dpu_enc->dither_8bpc = READ_ONCE(dpu_dither_8bpc);
++
++	for (i = 0; i < ARRAY_SIZE(dpu_enc->hw_pp); i++)
++		if (dpu_enc->hw_pp[i])
++			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i], bpc,
++						  dpu_enc->dither_8bpc);
++}
++
+ static char *dpu_encoder_helper_get_intf_type(enum dpu_intf_mode intf_mode)
+ {
+ 	switch (intf_mode) {
+@@ -2811,7 +2840,6 @@ static void dpu_encoder_virt_atomic_mode_set(struct drm_encoder *drm_enc,
+ static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
+ {
+ 	struct dpu_encoder_virt *dpu_enc = NULL;
+-	int i;
+ 
+ 	if (!drm_enc || !drm_enc->dev) {
+ 		DPU_ERROR("invalid parameters\n");
+@@ -2835,14 +2863,8 @@ static void _dpu_encoder_virt_enable_helper(struct drm_encoder *drm_enc)
+ 		_dpu_encoder_update_vsync_source(dpu_enc, &dpu_enc->disp_info);
+ 
+ 	if (dpu_enc->disp_info.intf_type == INTF_DSI &&
+-			!WARN_ON(dpu_enc->num_phys_encs == 0)) {
+-		unsigned bpc = dpu_enc->connector->display_info.bpc;
+-		for (i = 0; i < ARRAY_SIZE(dpu_enc->hw_pp); i++) {
+-			if (!dpu_enc->hw_pp[i])
+-				continue;
+-			_dpu_encoder_setup_dither(dpu_enc->hw_pp[i], bpc);
+-		}
+-	}
++			!WARN_ON(dpu_enc->num_phys_encs == 0))
++		dpu_encoder_setup_dither(dpu_enc);
+ }
+ 
+ /**
+@@ -3719,6 +3741,11 @@ void dpu_encoder_prepare_for_kickoff(struct drm_encoder *drm_enc)
+ 		dpu_enc->dsc_programmed = true;
+ 	}
+ 
++	/* dpu_dither_8bpc was changed while the panel is on */
++	if (dpu_enc->enabled && dpu_enc->disp_info.intf_type == INTF_DSI &&
++	    dpu_enc->dither_8bpc != READ_ONCE(dpu_dither_8bpc))
++		dpu_encoder_setup_dither(dpu_enc);
++
+ 	dpu_idle_rr_prepare_kickoff(dpu_enc);
+ }
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_pingpong.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_pingpong.c
+index 138071be56496..69e67fdb831f3 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_pingpong.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_hw_pingpong.c
+@@ -35,6 +35,9 @@
+ #define PP_DCE_DATA_OUT_SWAP            0x0c8
+ 
+ #define PP_DITHER_EN			0x000
++#define PP_DITHER_EN_ON			BIT(0)
++/* set by the vendor driver with version 3 of the block (DPU 13) */
++#define PP_DITHER_EN_V3			(BIT(1) | BIT(2))
+ #define PP_DITHER_BITDEPTH		0x004
+ #define PP_DITHER_MATRIX		0x008
+ 
+@@ -48,7 +51,7 @@ static void dpu_hw_pp_setup_dither(struct dpu_hw_pingpong *pp,
+ 				    struct dpu_hw_dither_cfg *cfg)
+ {
+ 	struct dpu_hw_blk_reg_map *c;
+-	u32 i, base, data = 0;
++	u32 i, base, data = 0, en = PP_DITHER_EN_ON;
+ 
+ 	c = &pp->hw;
+ 	base = pp->caps->sblk->dither.base;
+@@ -72,7 +75,9 @@ static void dpu_hw_pp_setup_dither(struct dpu_hw_pingpong *pp,
+ 			((cfg->matrix[i + 3] & REG_MASK(4)) << 12);
+ 		DPU_REG_WRITE(c, base + PP_DITHER_MATRIX + i, data);
+ 	}
+-	DPU_REG_WRITE(c, base + PP_DITHER_EN, 1);
++	if (pp->caps->sblk->dither.version >> 16 >= 3)
++		en |= PP_DITHER_EN_V3;
++	DPU_REG_WRITE(c, base + PP_DITHER_EN, en);
+ }
+ 
+ static int dpu_hw_pp_enable_te(struct dpu_hw_pingpong *pp,
+-- 
+2.43.0
+

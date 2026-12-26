@@ -1,0 +1,33 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Jagadeesh Kona <jagadeesh.kona@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 16:21:17 +0530
+Subject: [PATCH 054/130] FROMLIST: arm64: dts: qcom: kaanapali: Add MMNoC
+ interconnects to camcc
+
+Add MMNoC interconnects to the camcc node to vote for MMNoC bandwidth
+while the camera titan top GDSC is enabled.
+
+Signed-off-by: Jagadeesh Kona <jagadeesh.kona@oss.qualcomm.com>
+Link: https://lore.kernel.org/all/20261218-camcc-titan-top-gdsc-mmnoc-voting-v1-5-b4865dc93199@oss.qualcomm.com/
+[iceland: posted 18 Dec 2026, no comments yet; applies unchanged, the binding already has the property]
+---
+ arch/arm64/boot/dts/qcom/kaanapali.dtsi | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali.dtsi b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+index d6b41f441f84e..5bcf881e0699a 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali.dtsi
++++ b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+@@ -4562,6 +4562,9 @@
+ 			required-opps = <&rpmhpd_opp_low_svs>,
+ 					<&rpmhpd_opp_low_svs>;
+ 
++			interconnects = <&mmss_noc MASTER_CAMNOC_HF QCOM_ICC_TAG_ALWAYS
++					 &mmss_noc SLAVE_MNOC_HF_MEM_NOC QCOM_ICC_TAG_ALWAYS>;
++
+ 			#clock-cells = <1>;
+ 			#reset-cells = <1>;
+ 			#power-domain-cells = <1>;
+-- 
+2.43.0
+

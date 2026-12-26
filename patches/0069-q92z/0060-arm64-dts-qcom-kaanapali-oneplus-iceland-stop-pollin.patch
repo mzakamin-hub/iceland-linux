@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:30:02 +0200
+Subject: [PATCH 060/130] arm64: dts: qcom: kaanapali-oneplus-iceland: stop
+ polling the USB-C thermistor zones
+
+The kernel reads five zones on a timer all the time, also when they are
+cold: skin-thermal and xo-thermal every 2 s, the three USB-C zones every
+5 s. That is 1.6 ADC readings a second while the tablet is awake.
+
+The three USB-C zones do not need the timer. Their trips only mark the
+stock limit and have no cooling device; the charging guard reads the
+temperatures itself, and a read always starts a new measurement. The PMIC
+also measures these channels once a second and interrupts when one leaves
+the window between its next lower and next higher trip
+(qcom-spmi-adc-tm5-gen3, .set_trips). That saves 0.6 of the 1.6 readings.
+
+Skin and XO keep their 2 s. They carry the last limits of the kernel (60 /
+61 C and 78 / 80 C) and the switch-off (70 and 90 C), the skin sensor can
+rise by 10 C within 5 s under full load, and the threshold interrupt has
+never been seen working on this tablet, because no trip was ever reached.
+Both can follow once a test has shown the interrupt and a failed
+set_trips() is repeated.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts | 9 +++++----
+ 1 file changed, 5 insertions(+), 4 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index f2957f5b3d8be..1247a298224a2 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -3038,11 +3038,12 @@
+ 	/*
+ 	 * USB-C connector. Stock's connector protection stops charging at 57 C (69 C with the battery above
+ 	 * 50 C) on the L/R thermistors; that is done by iceland-battery-guard in userspace, which reads all three
+-	 * zones. The trips only mark the stock limit.
++	 * zones itself. The trips only mark the stock limit, so the kernel does not poll these zones: the ADC
++	 * interrupts when a trip is crossed.
+ 	 */
+ 	usb-therm-thermal {
+ 		polling-delay-passive = <1000>;
+-		polling-delay = <5000>;
++		polling-delay = <0>;
+ 		thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX4_THM_100K_PU(1, 7)>;
+ 
+ 		trips {
+@@ -3056,7 +3057,7 @@
+ 
+ 	usb-temp-l-thermal {
+ 		polling-delay-passive = <1000>;
+-		polling-delay = <5000>;
++		polling-delay = <0>;
+ 		thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX1_GPIO_100K_PU(1, 7)>;
+ 
+ 		trips {
+@@ -3070,7 +3071,7 @@
+ 
+ 	usb-temp-r-thermal {
+ 		polling-delay-passive = <1000>;
+-		polling-delay = <5000>;
++		polling-delay = <0>;
+ 		thermal-sensors = <&pmk8850_vadc ADC5_GEN4_AMUX5_GPIO_100K_PU(1, 7)>;
+ 
+ 		trips {
+-- 
+2.43.0
+

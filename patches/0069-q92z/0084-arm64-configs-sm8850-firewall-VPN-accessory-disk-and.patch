@@ -1,0 +1,116 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 22:26:45 +0200
+Subject: [PATCH 084/130] arm64: configs: sm8850: firewall, VPN, accessory,
+ disk and MIDI options
+
+The kernel lacked options that Arch, Fedora and postmarketOS have, so some
+programs and devices failed or worked only in part:
+
+- Tailscale adds rules with "-m connmark" and "-j CONNMARK" on every start.
+  iptables refuses them without xt_connmark, and Tailscale reports "failed
+  to add connmark rules". The rule set of the running tablet shows that
+  its other rules do go through the xt modules.
+- ufw cannot load its own IPv6 rule file: 22 of its rules use "-m hl" and
+  3 "-m rt", and one unknown match makes ip6tables-restore refuse the
+  file. "ufw limit", its log rules, "reject" for IPv6 and the connection
+  helpers need recent, limit, ip6t_REJECT and the CT target.
+- Apple trackpads, Huion and similar drawing tablets, and the Stadia,
+  Shield and Wii controllers have drivers of their own; without them they
+  are plain mice, have no rumble, or do not work at all. The Switch
+  controller driver was built without its rumble half.
+- WireGuard was the only VPN type. Add IPsec (ESP over the netlink
+  interface, with XFRM interfaces and address migration), L2TP with PPP,
+  and the OpenVPN data path. AH, IPComp and PF_KEY stay off: they are
+  hardly used or deprecated, and any local user can make the kernel load
+  such a module.
+- squashfs and EROFS images packed with zstd, CD and DVD drives and HFS+
+  disks could not be read. CHR_DEV_SG stays off: drives work without it,
+  and it would add a raw command node for each unit of the internal UFS
+  storage.
+- The ALSA sequencer had no better clock than the 250 Hz tick, and USB
+  MIDI 2.0 devices were driven as MIDI 1.0.
+
+Almost all of it is modules that are loaded on demand: 36 files, 1.5 MiB
+on disk. The kernel image gets 146 KiB of code and data: 138 KiB for the
+XFRM core that IPsec selects, 5 KiB for the zstd and deflate parts of
+squashfs and EROFS, 3 KiB for the stream parser that OpenVPN selects.
+All new code builds with W=1 without a warning.
+
+Sources: the rule code of Tailscale 1.106.6, ufw's rule files, manual
+and check-requirements script, the kernel module lists of strongSwan,
+NetworkManager-l2tp and OpenVPN, and postmarketOS's kconfigcheck.toml.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ arch/arm64/configs/sm8850.config | 50 ++++++++++++++++++++++++++++++++
+ 1 file changed, 50 insertions(+)
+
+diff --git a/arch/arm64/configs/sm8850.config b/arch/arm64/configs/sm8850.config
+index 57d47df6e8217..738ae06933c3c 100644
+--- a/arch/arm64/configs/sm8850.config
++++ b/arch/arm64/configs/sm8850.config
+@@ -321,10 +321,60 @@ CONFIG_LEDS_CLASS=y
+ CONFIG_HID_SONY=m
+ CONFIG_SONY_FF=y
+ CONFIG_HID_NINTENDO=m
++CONFIG_NINTENDO_FF=y
+ CONFIG_INPUT_JOYSTICK=y
+ CONFIG_JOYSTICK_XPAD=m
+ CONFIG_JOYSTICK_XPAD_FF=y
+ CONFIG_JOYSTICK_XPAD_LEDS=y
++CONFIG_HID_GOOGLE_STADIA_FF=m
++CONFIG_HID_NVIDIA_SHIELD=m
++CONFIG_NVIDIA_SHIELD_FF=y
++CONFIG_HID_WIIMOTE=m
++
++# Apple trackpads and mice, Huion / UC-Logic / Ugee / XP-Pen drawing tablets
++CONFIG_HID_MAGICMOUSE=m
++CONFIG_HID_UCLOGIC=m
++
++# Firewall matches and targets of Tailscale and ufw (also behind iptables-nft)
++CONFIG_NETFILTER_XT_CONNMARK=m
++CONFIG_NETFILTER_XT_MATCH_LIMIT=m
++CONFIG_NETFILTER_XT_MATCH_HL=m
++CONFIG_NETFILTER_XT_MATCH_RECENT=m
++CONFIG_NETFILTER_XT_MATCH_HASHLIMIT=m
++CONFIG_NETFILTER_XT_MATCH_STATISTIC=m
++CONFIG_NETFILTER_XT_TARGET_CT=m
++CONFIG_IP6_NF_MATCH_RT=m
++CONFIG_IP6_NF_TARGET_REJECT=m
++
++# IPsec (strongSwan)
++CONFIG_XFRM_USER=m
++CONFIG_XFRM_INTERFACE=m
++CONFIG_XFRM_MIGRATE=y
++CONFIG_INET_ESP=m
++CONFIG_INET6_ESP=m
++CONFIG_NETFILTER_XT_MATCH_POLICY=m
++
++# L2TP with PPP, OpenVPN data path
++CONFIG_L2TP=m
++CONFIG_PPP=m
++CONFIG_PPPOL2TP=m
++CONFIG_PPP_MPPE=m
++CONFIG_PPP_ASYNC=m
++CONFIG_OVPN=m
++
++# Images packed with zstd or deflate, CD / DVD drives, HFS+ disks
++CONFIG_SQUASHFS_ZSTD=y
++CONFIG_EROFS_FS_ZIP_ZSTD=y
++CONFIG_EROFS_FS_ZIP_DEFLATE=y
++CONFIG_BLK_DEV_SR=m
++CONFIG_HFSPLUS_FS=m
++
++# MIDI: hrtimer clock for the sequencer, MIDI 2.0
++CONFIG_SND_HRTIMER=m
++CONFIG_SND_SEQ_HRTIMER_DEFAULT=y
++CONFIG_SND_USB_AUDIO_MIDI_V2=y
++CONFIG_SND_SEQ_UMP=y
++CONFIG_SND_UMP_LEGACY_RAWMIDI=y
+ 
+ # Disable all unrelated stuffs afaik
+ #CONFIG_COMPAT=n
+-- 
+2.43.0
+

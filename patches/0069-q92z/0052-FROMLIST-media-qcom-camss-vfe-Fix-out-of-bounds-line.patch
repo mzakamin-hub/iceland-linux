@@ -1,0 +1,78 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Wenmeng Liu <wenmeng.liu@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 17:14:38 +0800
+Subject: [PATCH 052/130] FROMLIST: media: qcom: camss: vfe: Fix out-of-bounds
+ line lookup in buf_done
+
+Hit the following crash during stream-off:
+
+Call trace:
+ vfe_buf_done+0x238/0x270 [qcom_camss] (P)
+ camss_buf_done+0x48/0x60 [qcom_camss]
+ csid_isr+0x230/0x4e8 [qcom_camss]
+ __handle_irq_event_percpu+0x68/0x2a0
+ handle_irq_event+0x4c/0xc0
+ handle_fasteoi_irq+0xfc/0x1a8
+ handle_irq_desc+0x3c/0x68
+ generic_handle_domain_irq+0x24/0x40
+ gic_handle_irq+0x54/0x140
+ call_on_irq_stack+0x30/0x48
+ do_interrupt_handler+0x88/0x98
+ el1_interrupt+0x38/0x60
+ el1h_64_irq_handler+0x18/0x30
+ el1h_64_irq+0x70/0x78
+ cpuidle_enter_state+0x294/0x518 (P)
+ cpuidle_enter+0x3c/0x60
+ do_idle+0x158/0x2c0
+ cpu_startup_entry+0x3c/0x50
+ rest_init+0xf0/0x100
+ start_kernel+0x7c4/0x7d0
+ __primary_switched+0x88/0x98
+
+vfe_buf_done() reads wm_output_map[wm] into "line" before taking
+vfe->output_lock, while vfe_put_output() clears wm_output_map[wm] to
+VFE_LINE_NONE under that lock on stream-off. The two aren't actually
+synchronized on this field, so a buf_done IRQ racing a stream-off can
+see -1 and index vfe->line[-1].
+
+Move the lookup below the existing VFE_LINE_NONE check, under the lock.
+
+Fixes: 10693fed125d ("media: qcom: camss: vfe: Move common code into vfe core")
+Cc: stable@vger.kernel.org
+Signed-off-by: Wenmeng Liu <wenmeng.liu@oss.qualcomm.com>
+Reviewed-by: Loic Poulain <loic.poulain@oss.qualcomm.com>
+Reviewed-by: Bryan O'Donoghue <bryan.odonoghue@linaro.org>
+Link: https://lore.kernel.org/all/20261218-vfe-fix-v1-1-fc08a3869f4c@oss.qualcomm.com/
+[iceland: posted 18 Dec 2026, two Reviewed-by on the list; applies unchanged. The author added in the review
+ that the bad index needs a stream stop directly followed by a stream start. Our VFE Gen4 reports its
+ buffers through this function. Patch 2/2 of the series is for the VFE 17x, which this SoC does not have]
+---
+ drivers/media/platform/qcom/camss/camss-vfe.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/camss/camss-vfe.c b/drivers/media/platform/qcom/camss/camss-vfe.c
+index 77934e6e2a585..777ad357737a6 100644
+--- a/drivers/media/platform/qcom/camss/camss-vfe.c
++++ b/drivers/media/platform/qcom/camss/camss-vfe.c
+@@ -450,7 +450,7 @@ u32 vfe_hw_version(struct vfe_device *vfe)
+  */
+ void vfe_buf_done(struct vfe_device *vfe, int wm)
+ {
+-	struct vfe_line *line = &vfe->line[vfe->wm_output_map[wm]];
++	struct vfe_line *line;
+ 	const struct vfe_hw_ops *ops = vfe->res->hw_ops;
+ 	struct camss_buffer *ready_buf;
+ 	struct vfe_output *output;
+@@ -465,7 +465,8 @@ void vfe_buf_done(struct vfe_device *vfe, int wm)
+ 				    "Received wm done for unmapped index\n");
+ 		goto out_unlock;
+ 	}
+-	output = &vfe->line[vfe->wm_output_map[wm]].output;
++	line = &vfe->line[vfe->wm_output_map[wm]];
++	output = &line->output;
+ 
+ 	ready_buf = output->buf[0];
+ 	if (!ready_buf) {
+-- 
+2.43.0
+

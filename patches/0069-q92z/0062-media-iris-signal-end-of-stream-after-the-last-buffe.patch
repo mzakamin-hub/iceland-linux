@@ -1,0 +1,74 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:33:32 +0200
+Subject: [PATCH 062/130] media: iris: signal end of stream after the last
+ buffer, not before
+
+At the end of a drain the driver queues V4L2_EVENT_EOS and only then hands
+the last buffer over. The V4L2 rule is the other way round: the event says
+that all frames are ready to be dequeued. FFmpeg, for one, marks the queue
+as done when it sees the event and does not wait for another buffer, so a
+program that runs between the two steps can lose the last picture of a
+recording.
+
+Hand over the buffer first, then queue the event and mark the context as
+stopped, in the order iris_vb2_buf_queue() already uses for an empty last
+buffer. The caller holds inst->lock over both steps, so no start or stop
+command can come in between; the buffer itself is not touched any more
+after it was handed over.
+
+This narrows the gap, it does not close it for every program:
+v4l2_m2m_poll() looks for buffers first and for events second, and both can
+arrive between its two looks. Whether the one H.264 picture that was
+missing in a test on this tablet was lost here is not proven.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_buffer.c | 18 +++++++++++-------
+ 1 file changed, 11 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_buffer.c b/drivers/media/platform/qcom/iris/iris_buffer.c
+index c32706a1ca30e..e6252d711ce5f 100644
+--- a/drivers/media/platform/qcom/iris/iris_buffer.c
++++ b/drivers/media/platform/qcom/iris/iris_buffer.c
+@@ -875,6 +875,7 @@ int iris_vb2_buffer_done(struct iris_inst *inst, struct iris_buffer *buf)
+ 	struct v4l2_m2m_ctx *m2m_ctx = inst->m2m_ctx;
+ 	struct vb2_v4l2_buffer *vbuf;
+ 	struct vb2_buffer *vb2;
++	bool eos = false;
+ 	u32 type, state;
+ 
+ 	switch (buf->type) {
+@@ -919,13 +920,8 @@ int iris_vb2_buffer_done(struct iris_inst *inst, struct iris_buffer *buf)
+ 		 * that closes a source change (PSC_LAST, e.g. after every seek)
+ 		 * must not signal end of stream.
+ 		 */
+-		if (inst->sub_state & IRIS_INST_SUB_DRAIN &&
+-		    !v4l2_m2m_has_stopped(m2m_ctx)) {
+-			const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
+-
+-			v4l2_event_queue_fh(&inst->fh, &ev);
+-			v4l2_m2m_mark_stopped(m2m_ctx);
+-		}
++		eos = inst->sub_state & IRIS_INST_SUB_DRAIN &&
++		      !v4l2_m2m_has_stopped(m2m_ctx);
+ 		inst->last_buffer_dequeued = true;
+ 	}
+ 
+@@ -933,5 +929,13 @@ int iris_vb2_buffer_done(struct iris_inst *inst, struct iris_buffer *buf)
+ 	vb2->timestamp = buf->timestamp;
+ 	v4l2_m2m_buf_done(vbuf, state);
+ 
++	/* The event tells user space that all frames are ready, so this one has to be */
++	if (eos) {
++		const struct v4l2_event ev = { .type = V4L2_EVENT_EOS };
++
++		v4l2_event_queue_fh(&inst->fh, &ev);
++		v4l2_m2m_mark_stopped(m2m_ctx);
++	}
++
+ 	return 0;
+ }
+-- 
+2.43.0
+

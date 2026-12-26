@@ -1,0 +1,440 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:39:10 +0200
+Subject: [PATCH 047/130] Input: nt36536: fetch the reports while a host
+ command waits
+
+A host command gives the firmware 20 ms to take it, 20 to 24 ms at
+HZ=250, and nvt_host_cmd() waited for that with ts->lock held. The
+interrupt thread needs the same lock to read a report, the controller
+overwrites a report that is not read in time, and the interrupt is edge
+triggered. So every touch and pen report of that time was lost.
+
+The pen's user space sends such a command ("press") at the start and at
+the end of every stroke. At about 200 pen reports a second that makes 4
+to 5 missing positions at each end (calculated, the gap was not
+measured). The pen handshake (five commands), the charger mode and a
+command that has to be repeated, up to 20 times, did the same.
+
+The stock driver of the OnePlus Pad 4 sends the same commands with the
+same wait, but not under the lock of its interrupt thread
+(touch_pen_downlink_msg_ioctl() in touch_pen_core.c calls
+nvt_multi_cmd_store() without a lock; LineageOS
+android_kernel_oneplus_sm8850-modules 68e2422e0ef7). No code is taken
+from it.
+
+Give the commands a lock of their own, cmd_lock. A command holds it until
+the firmware has answered. So does everything that must not meet a
+command: the firmware download at boot, at resume and after a watchdog
+reset, and the suspend, which uses the same command byte. ts->lock is now
+held for each bus access of a command only.
+
+The interrupt thread stays protected:
+
+ - The SPI buffers have a lock of their own already. CTP_SPI_READ() and
+   CTP_SPI_WRITE() hold xbuf_lock from filling the buffer until the data
+   is copied out, and nothing else touches the buffers.
+
+ - The page register: the thread reads the report from offset 0 of the
+   selected page and selects none itself. The host command byte lies in
+   the same page as the report, so a command does not move the register
+   away. Everything that selects another page (firmware download,
+   firmware history) keeps ts->lock until the event buffer is selected
+   again. An annotated copy of the driver was checked with clang's thread
+   safety analysis: except for the chip detection in the probe, which
+   runs before the interrupt is requested, no page selection and no bus
+   access happens without ts->lock, and no command is sent with it.
+
+The locks are taken in the order cmd_lock, lock. The interrupt thread
+needs cmd_lock only to reload a dead firmware and drops ts->lock before.
+The suspend waits for that thread in disable_irq() and therefore takes
+both locks afterwards, as it did with the one lock before.
+
+At resume the interrupt is now enabled before the pen scan command and
+not after it, so touch works one command earlier. pen_downlink returns
+-EAGAIN, as before the lock, if the controller went to sleep while the
+writer waited for cmd_lock.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c   | 140 +++++++++++++-----
+ drivers/input/touchscreen/nt36536/nt36xxx.h   |   3 +-
+ .../touchscreen/nt36536/nt36xxx_fw_update.c   |   4 +-
+ 3 files changed, 111 insertions(+), 36 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 593dc4ace3a37..52a9b9d98bce0 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -52,6 +52,25 @@ uint32_t SPI_RD_FAST_ADDR = 0;	//read from dtsi
+ 
+ static uint8_t bTouchIsAwake = 0;
+ 
++/*
++ * Locking, in the order in which the locks are taken:
++ *
++ * cmd_lock   The host command byte, which holds one command at a time: a host command keeps this
++ *            lock until the firmware has answered (20 ms and more), a firmware download keeps it
++ *            to its end.  After the probe bTouchIsAwake only changes under it, so a command never
++ *            meets a sleeping or half loaded controller.  Also protects charger_sent and
++ *            pen_uplink.press.  The interrupt thread takes it only to reload a dead firmware, and
++ *            drops "lock" first.
++ * lock       The controller's page register and the two input devices.  The interrupt thread needs
++ *            it for every report, and the controller overwrites a report that was not fetched in
++ *            time: do not hold it while a host command waits for its answer.
++ * xbuf_lock  The SPI bounce buffers, for one transfer (CTP_SPI_READ() and CTP_SPI_WRITE()).
++ *
++ * The interrupt thread reads the report from offset 0 of the selected page and selects none itself.
++ * Whoever selects another page than the event buffer's therefore keeps "lock" until the event
++ * buffer is selected again.
++ */
++
+ /*
+  * Pen scanning is off when the firmware comes up.  The stock driver turns it
+  * on with the extended host command 0x7F once a pen is connected over
+@@ -95,7 +114,7 @@ static unsigned int pen_type = 1;
+ 
+ static struct {
+ 	bool fresh;			/* an uplink frame arrived since the last enable */
+-	bool press;			/* last pressure state told to the firmware (ts->lock) */
++	bool press;			/* last pressure state told to the firmware (cmd_lock) */
+ 	u8 type, len;
+ 	u8 data[NVT_PEN_UPLINK_MAX];
+ 	u32 seq;
+@@ -106,26 +125,39 @@ static bool pen_debug;
+ module_param(pen_debug, bool, 0644);
+ MODULE_PARM_DESC(pen_debug, "log every pen protocol frame; allow raw downlink bytes");
+ 
+-/* host command: the bytes after EVENT_MAP_HOST_CMD; the firmware clears the first to 0x00 once taken */
++/*
++ * host command: the bytes after EVENT_MAP_HOST_CMD; the firmware clears the first to 0 once taken
++ *
++ * Called with ts->cmd_lock held and ts->lock not held: that one is taken for the bus accesses only,
++ * so that the interrupt thread can fetch the reports which arrive during the wait.  The host
++ * command byte is part of the event buffer, so the page register keeps the value that the interrupt
++ * thread needs.
++ */
+ static int32_t nvt_host_cmd(const uint8_t *cmd, uint8_t len)
+ {
+ 	uint8_t buf[16] = { 0 };
+ 	int32_t i;
+ 
++	lockdep_assert_held(&ts->cmd_lock);
++
+ 	if (len == 0 || len + 1 > sizeof(buf))
+ 		return -EINVAL;
+ 
+-	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+ 	for (i = 0; i < 20; i++) {
+ 		if (i == 0 || buf[1] != cmd[0]) {
++			mutex_lock(&ts->lock);
++			nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+ 			buf[0] = EVENT_MAP_HOST_CMD;
+ 			memcpy(buf + 1, cmd, len);
+ 			CTP_SPI_WRITE(ts->client, buf, len + 1);
++			mutex_unlock(&ts->lock);
+ 		}
+ 		msleep(20);
++		mutex_lock(&ts->lock);
+ 		buf[0] = EVENT_MAP_HOST_CMD;
+ 		buf[1] = 0xFF;
+ 		CTP_SPI_READ(ts->client, buf, 2);
++		mutex_unlock(&ts->lock);
+ 		if (buf[1] == 0x00)
+ 			return 0;
+ 	}
+@@ -139,9 +171,10 @@ static int32_t nvt_host_cmd(const uint8_t *cmd, uint8_t len)
+  * sends (EVENTBUFFER_PWR_PLUG_IN / _OUT). The firmware forgets it with every download, so it is sent again
+  * after each one.
+  *
+- * The supply state is read from the system workqueue, outside ts->lock: power_supply_is_system_supplied() can
+- * wait on a supply driver, and the panel follower callbacks must never wait for it (they run inside a display
+- * commit). Only the short host command runs under ts->lock.
++ * The supply state is read from the system workqueue, outside the locks:
++ * power_supply_is_system_supplied() can wait on a supply driver, and the panel follower callbacks
++ * must never wait for it (they run inside a display commit). Only the host command itself runs
++ * under ts->cmd_lock.
+  */
+ static bool charger_mode = true;
+ module_param(charger_mode, bool, 0644);
+@@ -158,7 +191,7 @@ static void nvt_charger_work(struct work_struct *work)
+ 
+ 	supplied = power_supply_is_system_supplied() > 0;
+ 
+-	mutex_lock(&data->lock);
++	mutex_lock(&data->cmd_lock);
+ 	if (!bTouchIsAwake || !data->panel_on || data->charger_sent == supplied)
+ 		goto out;
+ 
+@@ -168,7 +201,7 @@ static void nvt_charger_work(struct work_struct *work)
+ 		pr_info("[%s] charger mode %d\n", NVT_SPI_NAME, supplied);
+ 	}
+ out:
+-	mutex_unlock(&data->lock);
++	mutex_unlock(&data->cmd_lock);
+ }
+ 
+ static int nvt_charger_notify(struct notifier_block *nb, unsigned long event, void *ptr)
+@@ -181,7 +214,7 @@ static int nvt_charger_notify(struct notifier_block *nb, unsigned long event, vo
+ 	return NOTIFY_DONE;
+ }
+ 
+-/* after a firmware download: the new firmware starts without the charger mode */
++/* after a firmware download, cmd_lock held: the new firmware starts without the charger mode */
+ void nvt_charger_mode_refresh(void)
+ {
+ 	if (!ts || !ts->charger_nb_on)
+@@ -191,13 +224,15 @@ void nvt_charger_mode_refresh(void)
+ 	queue_work(system_dfl_wq, &ts->charger_work);
+ }
+ 
+-/* called with ts->lock held and the firmware running */
++/* called with ts->cmd_lock held, ts->lock not held and the firmware running */
+ void nvt_pen_mode(void)
+ {
+ 	static const uint8_t sub[] = { 0x10, 0x12, 0x13, 0x15, 0x18, 0x19 };
+ 	uint8_t cmd[3] = { NVT_HOST_CMD_EXT, NVT_EXT_PEN_OFF, NVT_PEN_UPLINK_RESUME };
+ 	uint8_t len = 2;
+ 
++	lockdep_assert_held(&ts->cmd_lock);
++
+ 	if (!ts->pen_support)
+ 		return;
+ 	if (pen_type >= 1 && pen_type <= ARRAY_SIZE(sub)) {
+@@ -221,9 +256,11 @@ static int nvt_pen_type_set(const char *val, const struct kernel_param *kp)
+ 	if (ret)
+ 		return ret;
+ 	if (ts && bTouchIsAwake) {
+-		mutex_lock(&ts->lock);
+-		nvt_pen_mode();
+-		mutex_unlock(&ts->lock);
++		mutex_lock(&ts->cmd_lock);
++		/* a resume sends the new value with its firmware download */
++		if (bTouchIsAwake)
++			nvt_pen_mode();
++		mutex_unlock(&ts->cmd_lock);
+ 	}
+ 	return 0;
+ }
+@@ -279,7 +316,7 @@ static ssize_t pen_uplink_show(struct device *dev, struct device_attribute *attr
+ }
+ static DEVICE_ATTR_RO(pen_uplink);
+ 
+-/* called with ts->lock held */
++/* called with ts->cmd_lock held */
+ static int32_t nvt_pen_opp_cmd(unsigned int value, uint8_t opcode)
+ {
+ 	const uint8_t cmd[3] = { NVT_HOST_CMD_EXT, NVT_EXT_OPP_CMD,
+@@ -325,8 +362,10 @@ static ssize_t pen_downlink_store(struct device *dev, struct device_attribute *a
+ 		return -ENODATA;
+ 	}
+ 
+-	mutex_lock(&ts->lock);
+-	if (!strcmp(word, "req_cfg")) {
++	mutex_lock(&ts->cmd_lock);
++	if (!bTouchIsAwake) {
++		ret = -EAGAIN;
++	} else if (!strcmp(word, "req_cfg")) {
+ 		nvt_pen_mode();
+ 		ret = 0;
+ 	} else if (!strcmp(word, "con_sta") && n >= 2) {
+@@ -359,7 +398,7 @@ static ssize_t pen_downlink_store(struct device *dev, struct device_attribute *a
+ 	} else {
+ 		ret = -EINVAL;
+ 	}
+-	mutex_unlock(&ts->lock);
++	mutex_unlock(&ts->cmd_lock);
+ 	if (!ret)
+ 		NVT_LOG("pen downlink %s %u\n", word, a[0]);
+ 	return ret ? ret : count;
+@@ -1253,6 +1292,30 @@ void nvt_read_fw_history(uint32_t fw_history_addr)
+ 
+ 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+ }
++
++/*
++ * Load the firmware again after its watchdog has stopped it.  Runs in the interrupt thread, without
++ * ts->lock: a host command that holds cmd_lock needs that one to finish.  The suspend does not hold
++ * cmd_lock while it waits for this thread in disable_irq().
++ */
++static void nvt_wdt_reload_fw(uint8_t state)
++{
++	mutex_lock(&ts->cmd_lock);
++	mutex_lock(&ts->lock);
++	NVT_ERR("Recover for fw reset, %02X\n", state);
++	if (state == 0xFE)
++		nvt_sw_reset_idle();
++	nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT0);
++	nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT1);
++	release_touch_event();
++	release_pen_event();
++	nvt_update_firmware(ts->fw_name);
++	mutex_unlock(&ts->lock);
++
++	nvt_pen_mode();
++	nvt_charger_mode_refresh();
++	mutex_unlock(&ts->cmd_lock);
++}
+ #endif	/* #if NVT_TOUCH_WDT_RECOVERY */
+ 
+ /*******************************************************
+@@ -1360,17 +1423,9 @@ static irqreturn_t nvt_ts_work_func(int irq, void *data)
+ #if NVT_TOUCH_WDT_RECOVERY
+ 	/* ESD protect by WDT */
+ 	if (nvt_wdt_fw_recovery(fw_state)) {
+-		NVT_ERR("Recover for fw reset, %02X\n", fw_state[1]);
+-		if (fw_state[1] == 0xFE) {
+-			nvt_sw_reset_idle();
+-		}
+-		nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT0);
+-		nvt_read_fw_history(ts->mmap->MMAP_HISTORY_EVENT1);
+-		release_touch_event();
+-		release_pen_event();
+-		nvt_update_firmware(ts->fw_name);
+-		nvt_pen_mode();
+-		goto XFER_ERROR;
++		mutex_unlock(&ts->lock);
++		nvt_wdt_reload_fw(fw_state[1]);
++		return IRQ_HANDLED;
+ 	}
+ #endif /* #if NVT_TOUCH_WDT_RECOVERY */
+ 
+@@ -1763,6 +1818,7 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 		goto err_spi_setup;
+ 	}
+ 
++	mutex_init(&ts->cmd_lock);
+ 	mutex_init(&ts->lock);
+ 	mutex_init(&ts->xbuf_lock);
+ 
+@@ -1987,6 +2043,7 @@ err_panelwait_failed:
+ err_chipvertrim_failed:
+ 	mutex_destroy(&ts->xbuf_lock);
+ 	mutex_destroy(&ts->lock);
++	mutex_destroy(&ts->cmd_lock);
+ 	nvt_gpio_deconfig(ts);
+ err_spi_setup:
+ err_ckeck_full_duplex:
+@@ -2024,7 +2081,10 @@ static void nvt_ts_remove(struct spi_device *client)
+ 	}
+ 	cancel_work_sync(&ts->charger_work);
+ 
++	/* wait for a host command from sysfs; none starts any more */
++	mutex_lock(&ts->cmd_lock);
+ 	bTouchIsAwake = 0;
++	mutex_unlock(&ts->cmd_lock);
+ 
+ 	cancel_delayed_work_sync(&ts->pen_out_work);
+ 	mutex_destroy(&ts->pen_switch_lock);
+@@ -2044,6 +2104,7 @@ static void nvt_ts_remove(struct spi_device *client)
+ 
+ 	mutex_destroy(&ts->xbuf_lock);
+ 	mutex_destroy(&ts->lock);
++	mutex_destroy(&ts->cmd_lock);
+ 
+ 	nvt_gpio_deconfig(ts);
+ 
+@@ -2125,8 +2186,10 @@ static int32_t nvt_ts_suspend(struct device *dev)
+ 	pm_stay_awake(dev);
+ 	ts->ic_state = NVT_IC_SUSPEND_IN;
+ 
++	/* before the locks: this waits for the interrupt thread, which may need both */
+ 	nvt_irq_enable(false);
+ 
++	mutex_lock(&ts->cmd_lock);
+ 	mutex_lock(&ts->lock);
+ 
+ 	NVT_LOG("start\n");
+@@ -2139,6 +2202,7 @@ static int32_t nvt_ts_suspend(struct device *dev)
+ 	nvt_set_page(ts->mmap->EVENT_BUF_ADDR);
+ 	CTP_SPI_WRITE(ts->client, buf, 2);
+ 	mutex_unlock(&ts->lock);
++	mutex_unlock(&ts->cmd_lock);
+ 
+ 	/* release all touches */
+ 	for (i = 0; i < ts->max_touch_num; i++) {
+@@ -2188,6 +2252,8 @@ return:
+ *******************************************************/
+ static int32_t nvt_ts_resume(struct device *dev)
+ {
++	bool running;
++
+ 	if (bTouchIsAwake) {
+ 		NVT_LOG("Touch is already resume\n");
+ 		return 0;
+@@ -2201,6 +2267,7 @@ static int32_t nvt_ts_resume(struct device *dev)
+ 	if (ts->dev_pm_suspend)
+ 		pm_stay_awake(dev);
+ 
++	mutex_lock(&ts->cmd_lock);
+ 	mutex_lock(&ts->lock);
+ 
+ 	NVT_LOG("start\n");
+@@ -2208,13 +2275,11 @@ static int32_t nvt_ts_resume(struct device *dev)
+ 	ts->ic_state = NVT_IC_RESUME_IN;
+ 
+ 	// please make sure display reset(RESX) sequence and mipi dsi cmds sent before this
+-	if (nvt_update_firmware(ts->fw_name)) {
+-		NVT_ERR("download firmware failed, ignore check fw state\n");
+-	} else {
++	running = !nvt_update_firmware(ts->fw_name);
++	if (running)
+ 		nvt_check_fw_reset_state(RESET_STATE_REK);
+-		nvt_pen_mode();
+-		nvt_charger_mode_refresh();
+-	}
++	else
++		NVT_ERR("download firmware failed, ignore check fw state\n");
+ 
+ 	nvt_irq_enable(true);
+ 
+@@ -2228,6 +2293,13 @@ static int32_t nvt_ts_resume(struct device *dev)
+ 
+ 	mutex_unlock(&ts->lock);
+ 
++	/* touch works from here on, the pen after the firmware has taken this */
++	if (running) {
++		nvt_pen_mode();
++		nvt_charger_mode_refresh();
++	}
++	mutex_unlock(&ts->cmd_lock);
++
+ 	NVT_LOG("end\n");
+ 
+ 	if (ts->dev_pm_suspend)
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.h b/drivers/input/touchscreen/nt36536/nt36xxx.h
+index 8c9cd2d560d29..73c47c15242da 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.h
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.h
+@@ -135,7 +135,8 @@ struct nvt_ts_data {
+ 	uint32_t irq_flags;
+ 	int32_t reset_gpio;
+ 	uint32_t reset_flags;
+-	struct mutex lock;
++	struct mutex cmd_lock;	/* host commands, firmware downloads; see "Locking" in nt36xxx.c */
++	struct mutex lock;	/* page register and input devices, needed for every report */
+ 	const struct nvt_ts_mem_map *mmap;
+ 	uint8_t hw_crc;
+ 	uint8_t auto_copy;
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx_fw_update.c b/drivers/input/touchscreen/nt36536/nt36xxx_fw_update.c
+index 6ea3e35709ad2..79b7a0a3e680e 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx_fw_update.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx_fw_update.c
+@@ -893,11 +893,13 @@ return:
+ *******************************************************/
+ void Boot_Update_Firmware(struct work_struct *work)
+ {
++	mutex_lock(&ts->cmd_lock);
+ 	mutex_lock(&ts->lock);
+ 	nvt_update_firmware(ts->fw_name);
+ 	nvt_get_fw_info();
++	mutex_unlock(&ts->lock);
+ 	nvt_pen_mode();
+ 	nvt_charger_mode_refresh();
+-	mutex_unlock(&ts->lock);
++	mutex_unlock(&ts->cmd_lock);
+ }
+ #endif /* BOOT_UPDATE_FIRMWARE */
+-- 
+2.43.0
+

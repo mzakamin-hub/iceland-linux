@@ -1,0 +1,95 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:44:44 +0200
+Subject: [PATCH 018/130] usb: dwc3: forget the lost xHCI state once it has
+ been used
+
+When the tablet sleeps with a USB device plugged in, the controller is
+switched off, and a flag tells the xHCI driver at resume that its
+registers are gone. The driver then resets the controller and finds the
+devices again.
+
+Our copy of that patch cleared the flag only at the next suspend of the
+controller. If that next sleep is given up before it gets there, because
+another device refused or a wake-up came in, the xHCI driver is resumed
+with the old flag still set. It resets a controller that never lost its
+power, and every USB device disappears and comes back for nothing. A USB
+stick that was in use is gone for the programs that had it open.
+
+Clear the flag as soon as the xHCI driver has read it, and set it in OTG
+mode with the host role as well. That is the form in which upstream took
+the patch, 7de1b8c87e05 ("usb: dwc3: tell xHCI that it lost its state when
+the core is powered off"); our copy, 60a4cd9a0, has the same title.
+
+OTG mode is not used on our tablet, where the USB-C port picks the role.
+
+[drop this commit and 60a4cd9a0 at the 7.5 rebase]
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/usb/dwc3/core.c | 3 ++-
+ drivers/usb/dwc3/core.h | 4 ++--
+ drivers/usb/dwc3/host.c | 6 ++----
+ 3 files changed, 6 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index ff51559f2d598..6406948e7a4a3 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -2656,7 +2656,6 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ 			dwc->xhci_power_lost = 1;
+ 			break;
+ 		}
+-		dwc->xhci_power_lost = 0;
+ 
+ 		/* Let controller to suspend HSPHY before PHY driver suspends */
+ 		if (dwc->dis_u2_susphy_quirk ||
+@@ -2691,6 +2690,8 @@ static int dwc3_suspend_common(struct dwc3 *dwc, pm_message_t msg)
+ 
+ 		dwc3_otg_exit(dwc);
+ 		dwc3_core_exit(dwc);
++		if (dwc->current_otg_role == DWC3_OTG_ROLE_HOST)
++			dwc->xhci_power_lost = 1;
+ 		break;
+ 	default:
+ 		/* do nothing */
+diff --git a/drivers/usb/dwc3/core.h b/drivers/usb/dwc3/core.h
+index 25ef9377b4ca2..73be972e8c3b2 100644
+--- a/drivers/usb/dwc3/core.h
++++ b/drivers/usb/dwc3/core.h
+@@ -1144,8 +1144,8 @@ struct dwc3_glue_ops {
+  * @usb3_lpm_capable: set if hadrware supports Link Power Management
+  * @usb2_lpm_disable: set to disable usb2 lpm for host
+  * @usb2_gadget_lpm_disable: set to disable usb2 lpm for gadget
+- * @xhci_power_lost: the core was powered off for system suspend in host
+- *	mode; xHCI must not try to restore its state on resume
++ * @xhci_power_lost: the core was powered off for system suspend; xHCI
++ *		     must not try to restore its state on resume
+  * @needs_full_reinit: set to indicate the core may lose power and need full
+  *			initialization during system pm
+  * @disable_scramble_quirk: set if we enable the disable scramble quirk
+diff --git a/drivers/usb/dwc3/host.c b/drivers/usb/dwc3/host.c
+index 7e458b6f6c46c..756eb33476e29 100644
+--- a/drivers/usb/dwc3/host.c
++++ b/drivers/usb/dwc3/host.c
+@@ -76,15 +76,13 @@ static void dwc3_xhci_plat_start(struct usb_hcd *hcd)
+ 	dwc3_enable_susphy(dwc, true);
+ }
+ 
+-/*
+- * dwc3_suspend_common() powers the core off in host mode when it may not wake
+- * the system: xHCI then has to reset instead of restoring its state.
+- */
+ static int dwc3_xhci_resume_quirk(struct usb_hcd *hcd)
+ {
+ 	struct dwc3 *dwc = dev_get_drvdata(hcd->self.controller->parent);
+ 
+ 	hcd_to_xhci_priv(hcd)->power_lost = dwc->xhci_power_lost;
++	dwc->xhci_power_lost = 0;
++
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

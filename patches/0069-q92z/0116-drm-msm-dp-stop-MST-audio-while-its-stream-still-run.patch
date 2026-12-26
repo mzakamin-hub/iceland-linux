@@ -1,0 +1,114 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:10:48 +0200
+Subject: [PATCH 116/130] drm/msm/dp: stop MST audio while its stream still
+ runs
+
+The audio is taken off an MST stream only after the stream was disabled. By
+then its payload is gone, the stream was pushed to the idle pattern and the
+timing engine of the DPU is off. On the Qualcomm DSPs that feed DisplayPort
+audio, the DisplayPort port of the DSP stalls once the controller takes no
+audio any more: stopping the port then fails, and the DSP refuses the next
+start. For a single monitor "drm/msm/dp: stop audio before the link goes
+idle" solves this. Do the same for MST.
+
+Take the audio off at the very start of the disable, before the payload is
+removed. This is also before the way out for an unplugged dock, as the
+stream runs until that point in this case, too. The later call remains for a
+stream that got the audio back in between; otherwise it finds nothing to do.
+
+Also report the sink as gone as soon as the dock is unplugged, as it is done
+for a single monitor. The sound server then closes the PCM earlier, and the
+disable waits less for it.
+
+Nothing changes without msm.dp_mst_audio=1. Found by review, not run on a
+device yet.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 27 +++++++++++++++++++++------
+ drivers/gpu/drm/msm/dp/dp_display.h |  2 ++
+ drivers/gpu/drm/msm/dp/dp_mst_drm.c |  3 +++
+ 3 files changed, 26 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 8bafc355494c6..7843ae31627ee 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -733,7 +733,10 @@ static int msm_dp_hpd_unplug_handle(struct msm_dp_display_private *dp)
+ 	}
+ 
+ 	/* signal the disconnect event early to ensure proper teardown */
+-	msm_dp_display_handle_plugged_change(&dp->msm_dp_display, false);
++	if (dp->audio->mst)
++		drm_connector_hdmi_audio_plugged_notify(dp->msm_dp_display.connector, false);
++	else
++		msm_dp_display_handle_plugged_change(&dp->msm_dp_display, false);
+ 
+ 	drm_dbg_dp(dp->drm_dev, "After, type=%d, sink_count=%d\n",
+ 			dp->msm_dp_display.connector_type,
+@@ -1166,11 +1169,23 @@ static void msm_dp_display_mst_audio_stop(struct msm_dp_display_private *dp)
+ 	msm_dp_display_set_audio_eld(msm_dp_display, NULL);
+ }
+ 
+-/* Stop sending the audio with the MST stream of @panel, if it sends it. */
+-static void msm_dp_display_mst_audio_detach(struct msm_dp_display_private *dp,
+-					    struct msm_dp_panel *panel)
++/**
++ * msm_dp_display_mst_audio_detach() - take the audio off an MST stream
++ * @msm_dp_display: the DP controller
++ * @panel: the panel of the MST stream that is about to be disabled
++ *
++ * Stop sending the audio with the stream of @panel, if it sends it. Call this
++ * while the stream still runs: the DSP can only stop its port as long as the
++ * controller takes the audio from it.
++ */
++void msm_dp_display_mst_audio_detach(struct msm_dp *msm_dp_display,
++				     struct msm_dp_panel *panel)
+ {
+-	if (dp->audio->stream_id != panel->stream_id)
++	struct msm_dp_display_private *dp;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++
++	if (!dp->audio->mst || dp->audio->stream_id != panel->stream_id)
+ 		return;
+ 
+ 	msm_dp_display_mst_audio_stop(dp);
+@@ -2245,7 +2260,7 @@ void msm_dp_display_atomic_post_disable_helper(struct msm_dp *dp, struct msm_dp_
+ 
+ 	/* MST streams have their own panels. */
+ 	if (msm_dp_display->audio->mst && msm_dp_panel != msm_dp_display->panel)
+-		msm_dp_display_mst_audio_detach(msm_dp_display, msm_dp_panel);
++		msm_dp_display_mst_audio_detach(dp, msm_dp_panel);
+ 	else
+ 		msm_dp_display_audio_notify_disable(msm_dp_display);
+ 
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index de0fdf0953c63..50378e7733885 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -71,4 +71,6 @@ bool msm_dp_display_is_plugged(struct msm_dp *msm_dp_display);
+ bool msm_dp_display_link_is_bad(struct msm_dp *msm_dp_display);
+ void msm_dp_display_mst_audio_select(struct msm_dp *msm_dp_display,
+ 				     struct msm_dp_panel *panel);
++void msm_dp_display_mst_audio_detach(struct msm_dp *msm_dp_display,
++				     struct msm_dp_panel *panel);
+ #endif /* _DP_DISPLAY_H_ */
+diff --git a/drivers/gpu/drm/msm/dp/dp_mst_drm.c b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+index 0a8c31f2bf67a..3ecd630941e15 100644
+--- a/drivers/gpu/drm/msm/dp/dp_mst_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+@@ -416,6 +416,9 @@ void msm_dp_mst_stream_disable(struct drm_encoder *encoder,
+ 
+ 	guard(mutex)(&mst->mst_lock);
+ 
++	/* let an open audio stream stop while this stream still carries audio */
++	msm_dp_display_mst_audio_detach(mst->msm_dp, panel);
++
+ 	drm_dp_remove_payload_part1(&mst->mst_mgr, new_mst_state, new_payload);
+ 
+ 	drm_dp_remove_payload_part2(&mst->mst_mgr, new_mst_state, old_payload, new_payload);
+-- 
+2.43.0
+

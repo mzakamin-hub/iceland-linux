@@ -1,0 +1,54 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:49:03 +0200
+Subject: [PATCH 093/130] wifi: ath12k: give each interface of the WCN7860 an
+ address of its own
+
+A second Wi-Fi interface does not come up while the first one is: both
+get the permanent address, and mac80211 refuses that with -ENOTUNIQ. So
+no hotspot can run next to the normal connection.
+
+Since commit 4b2f8de21708 ("wifi: ath12k: advertise interface MAC address
+pool") the driver offers mac80211 a list of addresses, the permanent one
+and 15 locally administered ones made from it, for the chips that are
+marked for it. The WCN7850 and the QCC2072 are; our entry for the WCN7860
+is older than the mark and lacks it. Set it. The chip runs interfaces with
+other addresses already: every Wi-Fi Direct group has one, which
+wpa_supplicant sets.
+
+What it changes for the interfaces we have:
+
+- The station keeps the permanent address: it is created first and takes
+  the first entry of the list, which is the permanent address.
+- An interface that is added without an address gets the first free entry.
+  This includes the Wi-Fi Direct device, which had the address of the
+  station so far. wpa_supplicant adds it again after every sleep and
+  whenever Wi-Fi is switched on. It gets the second entry, or the permanent
+  address as before when the station has another one at that moment (next
+  point). So its address can go back and forth, and a screen or a phone
+  that remembers the tablet may have to be paired again more than once.
+- While the station carries another address, as when NetworkManager scans
+  with a random one, a new interface gets the permanent address, as it did
+  before.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/wifi7/hw.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/hw.c b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+index b1578f4ec1ed4..292e9c646222f 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -810,6 +810,8 @@ static const struct ath12k_hw_params ath12k_wifi7_hw_params[] = {
+ 		.current_cc_support = true,
+ 
+ 		.dp_primary_link_only = false,
++
++		.advertise_iface_mac_pool = true,
+ 	},
+ 	{
+ 		.name = "qcc2072 hw1.0",
+-- 
+2.43.0
+

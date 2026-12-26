@@ -1,0 +1,85 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rob Clark <robin.clark@oss.qualcomm.com>
+Date: Mon, 9 Nov 2026 06:19:56 -0800
+Subject: [PATCH 032/130] BACKPORT: drm/msm/a8xx: Import generated headers
+ (Kaanapali protection table)
+
+Wire up the generated GPU snapshot tables, which will be used in
+the next commit, immediately.
+
+The generated tables also contain nonctx reglist and protect table.
+We'll switch to those in later commits.
+
+Tested-by: Alexander Koskovich <akoskovich@pm.me> # Milos (Nothing Phone 3a)
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+Patchwork: https://patchwork.freedesktop.org/patch/767645/
+Message-ID: <20261109142111.256630-11-robin.clark@oss.qualcomm.com>
+(cherry picked from commit f3816c62a065c777da9ded5d11e4f9a0b9a008c8 https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git next-20261221)
+[iceland: of this commit only kaanapali_protect, the list of GPU registers that programs may not touch. The
+ rest of the generated headers is in our queue since November from the posted version; the merged ones drop
+ kaanapali_nonctxt_regs, which our A840 entry uses, so they come with Linux 7.5.
+ 68 entries instead of 63, nothing is lost and nothing new is hidden: 8789 more register addresses become
+ read-only for command streams of user space, all in 0x580-0x58e, 0x759-0x774, 0x78c-0x79f, 0x8e7-0x8ea,
+ 0x3cc6-0x3cff, 0xfc00-0x11bff, 0x1f878-0x1f92f and 0x1fc60-0x1fd7f (status and counter registers and a part
+ of the GMU). Mesa only reads one of them, CP_ALWAYS_ON_COUNTER. Entries 64 to 67 go to CP_PROTECT_PIPE, which
+ a8xx_set_cp_protect() has supported since "Use CP_PROTECT_PIPE regs" and which A840's IFPC list restores]
+---
+ drivers/gpu/drm/msm/adreno/catalog/adreno_kaanapali.h | 11 ++++++++---
+ 1 file changed, 8 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/catalog/adreno_kaanapali.h b/drivers/gpu/drm/msm/adreno/catalog/adreno_kaanapali.h
+index dce6fd84a3a7b..2c035faf29d08 100644
+--- a/drivers/gpu/drm/msm/adreno/catalog/adreno_kaanapali.h
++++ b/drivers/gpu/drm/msm/adreno/catalog/adreno_kaanapali.h
+@@ -2276,14 +2276,16 @@ static const u32 kaanapali_protect_regs[] __maybe_unused = {
+ 	A6XX_PROTECT_RDONLY(0x003b4, 0x008b),
+ 	A6XX_PROTECT_NORDWR(0x00440, 0x0000),
+ 	A6XX_PROTECT_NORDWR(0x00449, 0x0016),
+-	A6XX_PROTECT_RDONLY(0x0058f, 0x0050),
++	A6XX_PROTECT_RDONLY(0x00580, 0x005f),
+ 	A6XX_PROTECT_NORDWR(0x005e8, 0x0117),
+ 	A6XX_PROTECT_RDONLY(0x0074a, 0x0005),
++	A6XX_PROTECT_RDONLY(0x00759, 0x001b),
+ 	A6XX_PROTECT_NORDWR(0x00775, 0x000a),
+ 	A6XX_PROTECT_RDONLY(0x00789, 0x0000),
++	A6XX_PROTECT_RDONLY(0x0078c, 0x0013),
+ 	A6XX_PROTECT_NORDWR(0x00800, 0x0029),
+ 	A6XX_PROTECT_NORDWR(0x00837, 0x0099),
+-	A6XX_PROTECT_RDONLY(0x008eb, 0x00c5),
++	A6XX_PROTECT_RDONLY(0x008e7, 0x00c9),
+ 	A6XX_PROTECT_NORDWR(0x008ec, 0x00c3),
+ 	A6XX_PROTECT_NORDWR(0x009b1, 0x0250),
+ 	A6XX_PROTECT_NORDWR(0x00c07, 0x0008),
+@@ -2294,6 +2296,7 @@ static const u32 kaanapali_protect_regs[] __maybe_unused = {
+ 	A6XX_PROTECT_NORDWR(0x00e03, 0x001c),
+ 	A6XX_PROTECT_NORDWR(0x00e40, 0x00df),
+ 	A6XX_PROTECT_NORDWR(0x03c00, 0x00c5),
++	A6XX_PROTECT_RDONLY(0x03cc6, 0x0039),
+ 	A6XX_PROTECT_NORDWR(0x03d00, 0x1fff),
+ 	A6XX_PROTECT_NORDWR(0x08600, 0x000f),
+ 	A6XX_PROTECT_NORDWR(0x08700, 0x000f),
+@@ -2324,11 +2327,13 @@ static const u32 kaanapali_protect_regs[] __maybe_unused = {
+ 	A6XX_PROTECT_NORDWR(0x0b600, 0x001f),
+ 	A6XX_PROTECT_NORDWR(0x0d200, 0x03ff),
+ 	A6XX_PROTECT_NORDWR(0x0dc00, 0x1fff),
++	A6XX_PROTECT_RDONLY(0x0fc00, 0x1fff),
+ 	A6XX_PROTECT_NORDWR(0x18400, 0x003f),
+ 	A6XX_PROTECT_RDONLY(0x18440, 0x013f),
+ 	A6XX_PROTECT_NORDWR(0x18580, 0x1fff),
+ 	A6XX_PROTECT_NORDWR(0x1b400, 0x1fff),
+ 	A6XX_PROTECT_NORDWR(0x1f400, 0x0477),
++	A6XX_PROTECT_RDONLY(0x1f878, 0x0507),
+ 	A6XX_PROTECT_NORDWR(0x1f930, 0x032f),
+ 	A6XX_PROTECT_NORDWR(0x1fd80, 0x1fff),
+ 	A6XX_PROTECT_NORDWR(0x27800, 0x007f),
+@@ -2336,4 +2341,4 @@ static const u32 kaanapali_protect_regs[] __maybe_unused = {
+ 	A6XX_PROTECT_NORDWR(0x27882, 0x037d),
+ 	A6XX_PROTECT_NORDWR(0x27c06, 0x0000),
+ };
+-DECLARE_ADRENO_PROTECT(kaanapali_protect, 64);
+\ No newline at end of file
++DECLARE_ADRENO_PROTECT(kaanapali_protect, 80);
+\ No newline at end of file
+-- 
+2.43.0
+

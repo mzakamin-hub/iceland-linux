@@ -1,0 +1,224 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vishnu Santhosh <vishnu.santhosh@oss.qualcomm.com>
+Date: Wed, 9 Dec 2026 12:02:17 +0530
+Subject: [PATCH 020/130] FROMLIST: rpmsg: glink: Hold back requested intents
+ until the endpoint can receive
+
+On X1E80100 the USB Type-C ports are sometimes missing after a warm
+reboot. GLINK drops the QRTR HELLO packet from the ADSP before the
+IPCRTR receive callback is set, so the QRTR handshake never completes
+and no ADSP services are registered. Without them, pmic_glink never
+learns that the ADSP charger firmware (msm/adsp/charger_pd) is up, and
+never initializes the Type-C ports.
+
+When the remote opens a channel first, qcom_glink_create_ept() sets the
+receive callback only after the channel is fully open. Before that, the
+remote can ask for an intent (a receive buffer), get one at once, and
+send data. qcom_glink_rx_data() then drops the data but still tells the
+remote it was received, so it is never resent.
+
+Trace of a failing boot. The packet is marked received 36 us after it
+arrives, and qcom_smd_qrtr_probe() runs 0.3 ms later:
+
+  15.141864: qcom_glink_cmd_tx_data: rx remote: lpass
+      channel: IPCRTR[4/2] iid: 1 chunk_size: 52 left_size: 0 cont: 0
+  15.141900: qcom_glink_cmd_rx_done: tx remote: lpass
+      channel: IPCRTR[4/2] iid: 1 reuse: 0
+
+To fix this, keep granting intent requests, but send the intents to
+the remote only once the endpoint can receive. For the endpoint that
+the rpmsg core creates for a driver, that is after the driver's probe()
+returns. For any other endpoint, it is as soon as its callback is set.
+Hold the intents back again when the endpoint is destroyed.
+
+Add a mutex, ready_lock, so that a new intent request cannot race with
+sending the held intents.
+
+Fixes: 27b9c5b66b23 ("rpmsg: glink: Request for intents when unavailable")
+Cc: stable@vger.kernel.org
+Co-developed-by: Deepak Kumar Singh <deepak.singh@oss.qualcomm.com>
+Signed-off-by: Deepak Kumar Singh <deepak.singh@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261209-rpmsg-glink-hold-back-intents-v1-1-f0afa8ef3ebb@oss.qualcomm.com
+Signed-off-by: Vishnu Santhosh <vishnu.santhosh@oss.qualcomm.com>
+[https://patchwork.kernel.org/project/linux-arm-msm/patch/20261209-rpmsg-glink-hold-back-intents-v1-1-f0afa8ef3ebb@oss.qualcomm.com/, version 1, as in Qualcomm's qcom-next 9c325269849e, unchanged]
+[The automatic review on the list names one real risk: a driver that waits in its probe() for an answer of the DSP would wait in vain. None of our rpmsg drivers does that (fastrpc, gpr, qrtr, pmic_glink, sysmon, glink_ssr, pdcharger_ulog were read), and the audio services are added from the protection domain callback, not from the probe]
+---
+ drivers/rpmsg/qcom_glink_native.c | 80 ++++++++++++++++++++++++++++++-
+ 1 file changed, 79 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/rpmsg/qcom_glink_native.c b/drivers/rpmsg/qcom_glink_native.c
+index 17679a9b9697c..c7947d21a45f8 100644
+--- a/drivers/rpmsg/qcom_glink_native.c
++++ b/drivers/rpmsg/qcom_glink_native.c
+@@ -69,6 +69,7 @@ struct glink_defer_cmd {
+  * @size: size of the original intent (do not modify)
+  * @reuse: To mark if the intent can be reused after first use
+  * @in_use: To mark if intent is already in use for the channel
++ * @advertised: To mark if intent has been advertised to the remote
+  * @offset: next write offset (initially 0)
+  * @node:	list node
+  */
+@@ -78,6 +79,7 @@ struct glink_core_rx_intent {
+ 	size_t size;
+ 	bool reuse;
+ 	bool in_use;
++	bool advertised;
+ 	u32 offset;
+ 
+ 	struct list_head node;
+@@ -159,6 +161,8 @@ enum {
+  * @intent_req_result: Result of intent request
+  * @intent_received: flag indicating that an intent has been received
+  * @intent_req_wq: wait queue for intent_req signalling
++ * @ready_lock:	serialises @channel_ready and advertising held back intents
++ * @channel_ready: the endpoint can receive, so intents may be advertised
+  */
+ struct glink_channel {
+ 	struct rpmsg_endpoint ept;
+@@ -191,6 +195,9 @@ struct glink_channel {
+ 	int intent_req_result;
+ 	bool intent_received;
+ 	wait_queue_head_t intent_req_wq;
++
++	struct mutex ready_lock;
++	bool channel_ready;
+ };
+ 
+ #define to_glink_channel(_ept) container_of(_ept, struct glink_channel, ept)
+@@ -235,6 +242,7 @@ static struct glink_channel *qcom_glink_alloc_channel(struct qcom_glink *glink,
+ 	spin_lock_init(&channel->recv_lock);
+ 	spin_lock_init(&channel->intent_lock);
+ 	mutex_init(&channel->intent_req_lock);
++	mutex_init(&channel->ready_lock);
+ 
+ 	channel->glink = glink;
+ 	channel->name = kstrdup(name, GFP_KERNEL);
+@@ -735,6 +743,21 @@ static int qcom_glink_advertise_intent(struct qcom_glink *glink,
+ 		__le32 liid;
+ 	} __packed;
+ 	struct command cmd;
++	unsigned long flags;
++
++	/*
++	 * Mark the intent before sending it: once the remote has it, the remote
++	 * can use it and it can be freed. With wait set, qcom_glink_tx() only
++	 * fails after abort_tx is set, when the transport is going away and the
++	 * intent will never be used.
++	 */
++	spin_lock_irqsave(&channel->intent_lock, flags);
++	if (intent->advertised) {
++		spin_unlock_irqrestore(&channel->intent_lock, flags);
++		return 0;
++	}
++	intent->advertised = true;
++	spin_unlock_irqrestore(&channel->intent_lock, flags);
+ 
+ 	cmd.id = cpu_to_le16(GLINK_CMD_INTENT);
+ 	cmd.lcid = cpu_to_le16(channel->lcid);
+@@ -834,6 +857,29 @@ static void qcom_glink_handle_rx_done(struct qcom_glink *glink,
+ 	}
+ }
+ 
++/* The endpoint can receive, so advertise the intents held back so far */
++static void qcom_glink_channel_ready(struct qcom_glink *glink,
++				     struct glink_channel *channel)
++{
++	struct glink_core_rx_intent *intent;
++	unsigned long flags;
++	int iid;
++
++	mutex_lock(&channel->ready_lock);
++	channel->channel_ready = true;
++
++	spin_lock_irqsave(&channel->intent_lock, flags);
++	idr_for_each_entry(&channel->liids, intent, iid) {
++		if (!intent->reuse && !intent->advertised) {
++			spin_unlock_irqrestore(&channel->intent_lock, flags);
++			qcom_glink_advertise_intent(glink, channel, intent);
++			spin_lock_irqsave(&channel->intent_lock, flags);
++		}
++	}
++	spin_unlock_irqrestore(&channel->intent_lock, flags);
++	mutex_unlock(&channel->ready_lock);
++}
++
+ /**
+  * qcom_glink_handle_intent_req() - Receive a request for rx_intent
+  *					    from remote side
+@@ -864,9 +910,18 @@ static void qcom_glink_handle_intent_req(struct qcom_glink *glink,
+ 		return;
+ 	}
+ 
++	/*
++	 * Data sent before the endpoint can receive would be acked and
++	 * dropped, so until then grant the request but hold the intent back.
++	 * ready_lock keeps qcom_glink_channel_ready() from advertising the new
++	 * intent, which the remote could then consume and free, while it is
++	 * still used here.
++	 */
++	mutex_lock(&channel->ready_lock);
+ 	intent = qcom_glink_alloc_intent(glink, channel, size, false);
+-	if (intent)
++	if (intent && channel->channel_ready)
+ 		qcom_glink_advertise_intent(glink, channel, intent);
++	mutex_unlock(&channel->ready_lock);
+ 
+ 	qcom_glink_send_intent_req_ack(glink, channel, !!intent);
+ }
+@@ -1335,6 +1390,7 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
+ 									chinfo)
+ {
+ 	struct glink_channel *parent = to_glink_channel(rpdev->ept);
++	const struct rpmsg_driver *rpdrv = NULL;
+ 	struct glink_channel *channel;
+ 	struct qcom_glink *glink = parent->glink;
+ 	struct rpmsg_endpoint *ept;
+@@ -1371,6 +1427,16 @@ static struct rpmsg_endpoint *qcom_glink_create_ept(struct rpmsg_device *rpdev,
+ 	ept->priv = priv;
+ 	ept->ops = &glink_endpoint_ops;
+ 
++	/*
++	 * rpmsg_dev_probe() calls announce_create() after the driver's probe(),
++	 * but only for the endpoint it creates for a driver with a callback.
++	 * Any other endpoint can receive now.
++	 */
++	if (rpdev->dev.driver)
++		rpdrv = to_rpmsg_driver(rpdev->dev.driver);
++	if (parent != channel || !rpdrv || !rpdrv->callback)
++		qcom_glink_channel_ready(glink, channel);
++
+ 	return ept;
+ }
+ 
+@@ -1390,6 +1456,9 @@ static int qcom_glink_announce_create(struct rpmsg_device *rpdev)
+ 	if (glink->intentless || !completion_done(&channel->open_ack))
+ 		return 0;
+ 
++	/* The driver's probe() has returned, so its callback can take data */
++	qcom_glink_channel_ready(glink, channel);
++
+ 	prop = of_find_property(np, "qcom,intents", NULL);
+ 	if (prop) {
+ 		val = prop->value;
+@@ -1431,9 +1500,18 @@ static void qcom_glink_destroy_ept(struct rpmsg_endpoint *ept)
+ 	struct qcom_glink *glink = channel->glink;
+ 	unsigned long flags;
+ 
++	/*
++	 * Hold intents back again, in case the channel is opened again. Do it
++	 * before clearing the callback, so that no new intent is offered to an
++	 * endpoint that can no longer receive.
++	 */
++	mutex_lock(&channel->ready_lock);
++	channel->channel_ready = false;
++
+ 	spin_lock_irqsave(&channel->recv_lock, flags);
+ 	channel->ept.cb = NULL;
+ 	spin_unlock_irqrestore(&channel->recv_lock, flags);
++	mutex_unlock(&channel->ready_lock);
+ 
+ 	qcom_glink_send_close_req(glink, channel);
+ }
+-- 
+2.43.0
+
