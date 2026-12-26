@@ -19,14 +19,14 @@ mk defconfig
 # line as built-in defaults; q90s: vhost-net; q90t: writeback throttling (off by default) and the LZ4 zram backend).
 # q90y: the weighted thermal sensor module. q90z: SWIOTLB 2 MB dynamic, CMA 128 MB. q91c-q91e: the v7.4-rc1 queues'
 # options. q92d: the iceland-supervooc module. q92e: its automatic sessions. q92o: SELinux not the default LSM, no
-# EFI capsule loader / pstore backend. q92q: qcom_stats built in. q92s: no ACPI WMI on v7.4-rc7. On v7.4-rc7 the
-# result is the q92x2 package config.
+# EFI capsule loader / pstore backend. q92q: qcom_stats built in. q92s: no ACPI WMI on v7.4-rc7. q92y: firewall, VPN,
+# accessory, disk image and MIDI modules, no QTEE driver. On v7.4 the result is the q92z test kernel's config.
 frags=("$top/configs/distro-neutral.config" "$top/configs/q90b.config" "$top/configs/q90i.config"
 	"$top/configs/q90i-shipped.config" "$top/configs/q90m.config" "$top/configs/q90n.config"
 	"$top/configs/q90o.config" "$top/configs/q90p.config" "$top/configs/q90q.config" "$top/configs/q90r.config"
 	"$top/configs/q90s.config" "$top/configs/q90t.config" "$top/configs/q90y.config" "$top/configs/q90z.config" "$top/configs/q91c.config" "$top/configs/q91d.config" "$top/configs/q91e.config"
 	"$top/configs/q92d.config" "$top/configs/q92e.config" "$top/configs/q92o.config" "$top/configs/q92q.config"
-	"$top/configs/q92s.config")
+	"$top/configs/q92s.config" "$top/configs/q92z.config")
 "$src/scripts/kconfig/merge_config.sh" -m -O "$out" "$out/.config" 	"$src/arch/arm64/configs/sm8850.config" "${frags[@]}" >/dev/null
 mk olddefconfig
 
@@ -60,8 +60,13 @@ check "$top/configs/q90i.config" 1 && check "$top/configs/q90i-shipped.config" 1
 	check "$top/configs/q92e.config" 1 &&
 	check "$top/configs/q92o.config" 1 &&
 	check "$top/configs/q92q.config" 1 &&
+	check "$top/configs/q92z.config" 1 &&
 	check "$top/configs/required.config" 1 || {
 	echo "config check failed (fix fragment dependencies)"; [ "${ALLOW_CONFIG_DRIFT:-0}" = 1 ] || exit 1; }
+# the rule list of the kernel tree (since q92y): what the tablet and the distributions need, with the reasons
+if [ -f "$src/scripts/check-config-rules.py" ]; then
+	python3 "$src/scripts/check-config-rules.py" "$out/.config" || [ "${ALLOW_CONFIG_DRIFT:-0}" = 1 ] || exit 1
+fi
 
 mk Image Image.gz dtbs modules
 dist=$out/dist
