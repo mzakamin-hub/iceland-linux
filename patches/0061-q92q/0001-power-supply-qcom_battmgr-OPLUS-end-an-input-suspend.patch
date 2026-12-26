@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 01:20:47 +0200
+Subject: [PATCH 01/16] power: supply: qcom_battmgr: OPLUS: end an input
+ suspend at every attach setup
+
+The Kaanapali charger firmware keeps an input suspend (input current limit
+0) under any positive limit: only the unsuspend word (0xFFFFFFFF) lifts it.
+The iceland attach setup sent that word once per service up, for a suspend
+kept from an earlier boot. A suspend the firmware sets later, e.g. after a
+dock or hub offers 0 mA, then outlives every re-plug and the input can sit
+at 0 mA under a working contract.
+
+Stock sends the unsuspend on every plug change
+(oplus_chg_suspend_charger(false, PD_PDO_ICL_VOTER) in oplus_hal_adsp.c).
+Send it at every attach setup, right before the first step of the input
+current ladder, which sets the limit again: no limit is raised. The host's
+own input suspend (input_current_limit 0) is left alone, as before.
+
+Ported from John Stockdale's qcom_battmgr patch 0140 ("release the
+Kaanapali Oplus input on every plug event", Signed-off-by there); that
+patch does not apply to this driver, the change is rewritten for the
+iceland attach setup.
+
+Link: https://github.com/jstockdale/ubuntu-oneplus-pad-4
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/power/supply/qcom_battmgr.c | 13 ++++++++-----
+ 1 file changed, 8 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/power/supply/qcom_battmgr.c b/drivers/power/supply/qcom_battmgr.c
+index c7ef98deaf8b3..a1f8bc0717cae 100644
+--- a/drivers/power/supply/qcom_battmgr.c
++++ b/drivers/power/supply/qcom_battmgr.c
+@@ -491,7 +491,7 @@ struct qcom_battmgr {
+ 	bool chg_pump_hold;
+ 	/* the host's input suspend (input_current_limit 0), see qcom_battmgr_oplus_set_input_limit() */
+ 	bool input_suspend;
+-	bool icl_unsuspended;		/* a suspend the firmware kept from an earlier boot was ended */
++	bool icl_unsuspended;		/* the last attach setup's unsuspend word was accepted */
+ 	/* the charger type the limits were last set for, and its changes during this attach */
+ 	unsigned int chg_type;
+ 	unsigned int chg_type_changes;
+@@ -3375,15 +3375,18 @@ static void qcom_battmgr_iceland_setup_charger(struct qcom_battmgr *battmgr)
+ 											   battmgr->chg_fcc_ua)),
+ 				   "charge current limit");
+ 	/*
+-	 * An input suspend the firmware kept from an earlier boot (the host's state is new): stock ends it at its
+-	 * hardware init, before its first input current (oplus_chg_8350_hardware_init()). The same once per service
+-	 * up, right before the first step of the ladder.
++	 * End any input suspend the firmware holds, right before the first step of the ladder (which sets the
++	 * limit again, so nothing is raised). Stock ends it at its hardware init (oplus_chg_8350_hardware_init())
++	 * and again on every plug change (oplus_chg_suspend_charger(false, ...)): a suspend that a source's 0 mA
++	 * offer left behind outlives any positive limit, and only the unsuspend word lifts it. So the word goes out
++	 * at every attach setup, not once per service up. The host's own suspend is left alone.
+ 	 */
+-	if (!battmgr->icl_unsuspended && !battmgr->input_suspend) {
++	if (!battmgr->input_suspend) {
+ 		ret = qcom_battmgr_oplus_set(battmgr, OPLUS_USB_INPUT_CURR_LIMIT, OPLUS_USB_ICL_UNSUSPEND);
+ 		qcom_battmgr_iceland_check(battmgr, ret, "input unsuspend");
+ 		/* refused: sent again at the next setup */
+ 		battmgr->icl_unsuspended = !ret;
++		dev_dbg(battmgr->dev, "charger: input unsuspend at the attach setup: %d\n", ret);
+ 	}
+ 	/* the host suspended the input: 0 in place of the ladder, and no 9 V request */
+ 	if (battmgr->input_suspend) {
+-- 
+2.43.0
+

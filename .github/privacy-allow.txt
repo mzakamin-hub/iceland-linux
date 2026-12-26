@@ -1,0 +1,24 @@
+# privacy-scan allow-list (read by .github/scripts/privacy-scan.py).
+#   value <string>        a known-safe value, allowed in every file (exact match, case-insensitive)
+#   skip <rule|*> <glob>  do not apply a rule to matching paths (rules: mac ipv4 email key nm name blob)
+# Only generic, documented values belong here. Never add a value that belongs to one device or one person's
+# network (serial numbers, MAC / Bluetooth addresses, network names): fix the file instead.
+#
+# Licence and notice texts carry their authors' published addresses.
+skip email *Notice-*.txt
+skip email *NOTICE*
+skip email *LICENSE*
+skip email *COPYING*
+#
+# Upstream patch authors named in the provenance notes (their addresses are public on lore.kernel.org).
+value 26rote@gmail.com
+# The lore Message-ID of the qrtr re-announce fix v3 (net, 29 Oct 2026), quoted in the q90z queue commit.
+value 20261029105142.2503-1-26rote@gmail.com
+#
+# A section number of the IEEE 802.11be standard quoted in an upstream mac80211 patch (0019-q90r/0008), not an address.
+value 10.3.2.14
+#
+# lore Message-IDs quoted in the q91c / q91k queue (the dwc3 UTMI resume idea credited in 0028-q91/0010, the USB
+# connector temperature patch picked in 0038-q91k/0002).
+value 20261027-dwc3-utmi-resume-v1-1-ca9f0aa65783@gmail.com
+value 20261020-topic-usb_temp-v1-1-3dbe390f9834@oss.qualcomm.com

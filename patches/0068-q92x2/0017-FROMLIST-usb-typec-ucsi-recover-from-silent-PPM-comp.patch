@@ -1,0 +1,91 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Chia-Lin Kao (AceLan)" <acelan.kao@canonical.com>
+Date: Tue, 15 Dec 2026 08:51:15 +0800
+Subject: [PATCH 17/27] FROMLIST: usb: typec: ucsi: recover from silent PPM
+ completion in sync_control
+
+Some firmware completes UCSI commands and sets COMMAND_COMPLETE (or
+ACK_COMPLETE for ACK_CC_CI) in CCI, but the notification never reaches
+the OS, so ucsi_sync_control_common() is never woken up.  The driver
+then waits UCSI_TIMEOUT_MS and returns -ETIMEDOUT even though the PPM
+finished the command.  When this hits during initialization,
+ucsi_init_work() fails with "PPM init failed" and the Type-C ports are
+never registered.
+
+This has been seen on several Dell laptops.  The EC logs show the
+completion event being sent, and reading CCI back after the timeout
+shows the completion bit already set.
+
+Fix this by reading CCI back from the PPM once with ->poll_cci() when
+the wait times out, and passing the result to ucsi_notify_common(), as
+if the notification had been delivered.  This reuses the existing
+notification handling instead of open-coding a second copy of it:
+
+ - CCI is ignored while BUSY is set, so bogus completion bits reported
+   alongside BUSY are not mistaken for a completion;
+ - a connector change reported in the polled CCI is dispatched rather
+   than lost (on ucsi_itepd, ->poll_cci() also consumes the pending
+   hardware event);
+ - the pending bit is cleared only if the expected completion bit is
+   set.
+
+If the pending bit is still set afterwards, or ->poll_cci() fails, the
+PPM really has not completed the command and -ETIMEDOUT is returned as
+before.  A late real notification racing with the poll is harmless:
+whichever runs first clears the pending bit, and the next command
+reinitializes the completion before it is sent.
+
+->poll_cci() is mandatory (ucsi_create() rejects ops without it) and is
+meant for reading CCI when notifications cannot be relied on; update
+its kernel-doc to cover this use as well.
+
+Fixes: 584e8df58942 ("usb: typec: ucsi: extract common code for command handling")
+Cc: <stable@vger.kernel.org> # 6.14+
+Signed-off-by: Chia-Lin Kao (AceLan) <acelan.kao@canonical.com>
+Link: https://lore.kernel.org/all/20261215005115.1796127-1-acelan@gmail.com/
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/usb/typec/ucsi/ucsi.c | 11 +++++++++--
+ drivers/usb/typec/ucsi/ucsi.h |  4 +++-
+ 2 files changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/usb/typec/ucsi/ucsi.c b/drivers/usb/typec/ucsi/ucsi.c
+index 119b123a50a06..11fae720c5a05 100644
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -92,8 +92,15 @@ int ucsi_sync_control_common(struct ucsi *ucsi, u64 command, u32 *cci,
+ 		goto out_clear_bit;
+ 
+ 	if (!wait_for_completion_timeout(&ucsi->complete,
+-					 msecs_to_jiffies(UCSI_TIMEOUT_MS)))
+-		ret = -ETIMEDOUT;
++					 msecs_to_jiffies(UCSI_TIMEOUT_MS))) {
++		u32 polled_cci;
++
++		if (!ucsi->ops->poll_cci(ucsi, &polled_cci))
++			ucsi_notify_common(ucsi, polled_cci);
++
++		if (test_bit(ack ? ACK_PENDING : COMMAND_PENDING, &ucsi->flags))
++			ret = -ETIMEDOUT;
++	}
+ 
+ out_clear_bit:
+ 	if (ack)
+diff --git a/drivers/usb/typec/ucsi/ucsi.h b/drivers/usb/typec/ucsi/ucsi.h
+index c62e2439bc19c..d085ca435b360 100644
+--- a/drivers/usb/typec/ucsi/ucsi.h
++++ b/drivers/usb/typec/ucsi/ucsi.h
+@@ -63,7 +63,9 @@ struct dentry;
+  * struct ucsi_operations - UCSI I/O operations
+  * @read_version: Read implemented UCSI version
+  * @read_cci: Read CCI register
+- * @poll_cci: Read CCI register while polling with notifications disabled
++ * @poll_cci: Read CCI register, forcing a sync with the PPM. Used while
++ *	      polling with notifications disabled, and to check for a command
++ *	      completion whose notification was not delivered
+  * @read_message_in: Read message data from UCSI
+  * @write_message_out: Write message data to UCSI
+  * @sync_control: Blocking control operation
+-- 
+2.43.0
+

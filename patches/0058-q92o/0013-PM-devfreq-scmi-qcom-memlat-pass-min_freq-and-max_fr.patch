@@ -1,0 +1,230 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sun, 13 Dec 2026 04:29:26 +0200
+Subject: [PATCH 13/13] PM / devfreq: scmi-qcom-memlat: pass min_freq and
+ max_freq on to CPUCP at run time
+
+CPUCP picks and votes the DDR and LLCC frequency itself; the devfreq
+device (governor "remote") only reads the vote back. The memory range
+is sent to the firmware once, at probe, from the table, so writing the
+min_freq or max_freq attribute only changed the clamp of the kernel's
+own view and never moved the vote: no run-time floor or ceiling for the
+memory buses.
+
+Watch the PM QoS limits of each DDR / LLCC devfreq device (what the
+min_freq and max_freq attributes and cooling write) and, when the
+effective range changes, send it to every monitor of the bus as
+MEMLAT_SET_MIN_FREQ / MEMLAT_SET_MAX_FREQ, within the range of the
+table and with min <= max at every step. Writing the lowest frequency
+of the table to min_freq (and 0 to max_freq) restores the probe state.
+The DDR_QOS level bus is not a frequency range and is left alone.
+
+The firmware calls sleep, so the update runs from a work item.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/devfreq/scmi-qcom-memlat-devfreq.c | 157 +++++++++++++++++++++
+ 1 file changed, 157 insertions(+)
+
+diff --git a/drivers/devfreq/scmi-qcom-memlat-devfreq.c b/drivers/devfreq/scmi-qcom-memlat-devfreq.c
+index 6d19fc36528ed..5e2e9bc8c5ad9 100644
+--- a/drivers/devfreq/scmi-qcom-memlat-devfreq.c
++++ b/drivers/devfreq/scmi-qcom-memlat-devfreq.c
+@@ -13,9 +13,11 @@
+ #include <linux/module.h>
+ #include <linux/of.h>
+ #include <linux/pm_opp.h>
++#include <linux/pm_qos.h>
+ #include <linux/scmi_protocol.h>
+ #include <linux/scmi_qcom_protocol.h>
+ #include <linux/units.h>
++#include <linux/workqueue.h>
+ 
+ /* CPUCP AMU event indices programmed into the common/group event maps. */
+ #define MEMLAT_EV_CPU_CYCLES		0
+@@ -234,6 +236,13 @@ struct scmi_qcom_memory_info {
+ 	struct faux_device *fdev;
+ 	struct scmi_protocol_handle *ph;
+ 	const struct qcom_generic_ext_ops *ops;
++	/* run-time min_freq / max_freq of the devfreq device, passed on to CPUCP */
++	struct notifier_block nb_min;
++	struct notifier_block nb_max;
++	struct work_struct qos_work;
++	bool qos_registered;
++	u32 applied_min_khz;
++	u32 applied_max_khz;
+ };
+ 
+ struct scmi_qcom_memlat_info {
+@@ -1114,6 +1123,146 @@ static int scmi_qcom_devfreq_get_cur_freq(struct device *dev, unsigned long *fre
+ 	return 0;
+ }
+ 
++/*
++ * Pass the memory range on to CPUCP.
++ *
++ * The devfreq core only clamps its own view of the frequency to the
++ * min_freq / max_freq attributes (the governor just reads the remote vote
++ * back), so a write there never reached the firmware, which got the range
++ * from the table once at probe. Send the effective range, the PM QoS
++ * limits of the devfreq device within the range of the table, to every
++ * monitor of the bus when it changes. Writing the lowest frequency of the
++ * table to min_freq (and 0 to max_freq) restores the probe state.
++ */
++static int scmi_qcom_memlat_send_range(struct scmi_qcom_memory_info *memory,
++				       u32 min_khz, u32 max_khz)
++{
++	const struct scmi_qcom_memory_cfg *cfg = memory->cfg;
++	struct scalar_param_msg scalar = {};
++	int i, ret;
++
++	scalar.hw_type = cpu_to_le32(cfg->memory_type);
++
++	for (i = 0; i < cfg->monitor_cnt; i++) {
++		scalar.mon_idx = cpu_to_le32(i);
++
++		/* keep min <= max at every step */
++		if (max_khz >= memory->applied_max_khz) {
++			scalar.val = cpu_to_le32(max_khz);
++			ret = memory->ops->set_param(memory->ph, &scalar, sizeof(scalar),
++						     MEMLAT_ALGO_STR, MEMLAT_SET_MAX_FREQ);
++			if (ret < 0)
++				return ret;
++			scalar.val = cpu_to_le32(min_khz);
++			ret = memory->ops->set_param(memory->ph, &scalar, sizeof(scalar),
++						     MEMLAT_ALGO_STR, MEMLAT_SET_MIN_FREQ);
++		} else {
++			scalar.val = cpu_to_le32(min_khz);
++			ret = memory->ops->set_param(memory->ph, &scalar, sizeof(scalar),
++						     MEMLAT_ALGO_STR, MEMLAT_SET_MIN_FREQ);
++			if (ret < 0)
++				return ret;
++			scalar.val = cpu_to_le32(max_khz);
++			ret = memory->ops->set_param(memory->ph, &scalar, sizeof(scalar),
++						     MEMLAT_ALGO_STR, MEMLAT_SET_MAX_FREQ);
++		}
++		if (ret < 0)
++			return ret;
++	}
++
++	memory->applied_min_khz = min_khz;
++	memory->applied_max_khz = max_khz;
++
++	return 0;
++}
++
++static void scmi_qcom_memlat_qos_work(struct work_struct *work)
++{
++	struct scmi_qcom_memory_info *memory =
++		container_of(work, struct scmi_qcom_memory_info, qos_work);
++	const struct scmi_qcom_memory_range *range = &memory->cfg->memory_range;
++	struct device *dev = &memory->fdev->dev;
++	u32 min_khz, max_khz;
++	int ret;
++
++	/* the QoS values are in kHz; the default maximum is "no limit" */
++	max_khz = clamp_t(u32, max_t(s32, dev_pm_qos_read_value(dev, DEV_PM_QOS_MAX_FREQUENCY), 0),
++			  range->min_freq_khz, range->max_freq_khz);
++	min_khz = clamp_t(u32, max_t(s32, dev_pm_qos_read_value(dev, DEV_PM_QOS_MIN_FREQUENCY), 0),
++			  range->min_freq_khz, range->max_freq_khz);
++	min_khz = min(min_khz, max_khz);
++
++	if (min_khz == memory->applied_min_khz && max_khz == memory->applied_max_khz)
++		return;
++
++	ret = scmi_qcom_memlat_send_range(memory, min_khz, max_khz);
++	if (ret < 0)
++		dev_warn(dev, "failed to set the range %u .. %u kHz: %d\n", min_khz, max_khz, ret);
++}
++
++static int scmi_qcom_memlat_qos_notify_min(struct notifier_block *nb, unsigned long val, void *ptr)
++{
++	struct scmi_qcom_memory_info *memory =
++		container_of(nb, struct scmi_qcom_memory_info, nb_min);
++
++	schedule_work(&memory->qos_work);
++
++	return NOTIFY_OK;
++}
++
++static int scmi_qcom_memlat_qos_notify_max(struct notifier_block *nb, unsigned long val, void *ptr)
++{
++	struct scmi_qcom_memory_info *memory =
++		container_of(nb, struct scmi_qcom_memory_info, nb_max);
++
++	schedule_work(&memory->qos_work);
++
++	return NOTIFY_OK;
++}
++
++static void scmi_qcom_memlat_qos_unregister(struct scmi_qcom_memory_info *memory)
++{
++	if (!memory->qos_registered)
++		return;
++
++	dev_pm_qos_remove_notifier(&memory->fdev->dev, &memory->nb_max, DEV_PM_QOS_MAX_FREQUENCY);
++	dev_pm_qos_remove_notifier(&memory->fdev->dev, &memory->nb_min, DEV_PM_QOS_MIN_FREQUENCY);
++	cancel_work_sync(&memory->qos_work);
++	memory->qos_registered = false;
++}
++
++/* DDR_QOS is a 0 / 1 level, not a frequency range: nothing to pass on */
++static int scmi_qcom_memlat_qos_register(struct scmi_qcom_memory_info *memory)
++{
++	const struct scmi_qcom_memory_range *range = &memory->cfg->memory_range;
++	int ret;
++
++	if (range->max_freq_khz <= 1)
++		return 0;
++
++	memory->applied_min_khz = range->min_freq_khz;
++	memory->applied_max_khz = range->max_freq_khz;
++	INIT_WORK(&memory->qos_work, scmi_qcom_memlat_qos_work);
++	memory->nb_min.notifier_call = scmi_qcom_memlat_qos_notify_min;
++	memory->nb_max.notifier_call = scmi_qcom_memlat_qos_notify_max;
++
++	ret = dev_pm_qos_add_notifier(&memory->fdev->dev, &memory->nb_min,
++				      DEV_PM_QOS_MIN_FREQUENCY);
++	if (ret)
++		return ret;
++
++	ret = dev_pm_qos_add_notifier(&memory->fdev->dev, &memory->nb_max,
++				      DEV_PM_QOS_MAX_FREQUENCY);
++	if (ret) {
++		dev_pm_qos_remove_notifier(&memory->fdev->dev, &memory->nb_min,
++					   DEV_PM_QOS_MIN_FREQUENCY);
++		return ret;
++	}
++	memory->qos_registered = true;
++
++	return 0;
++}
++
+ static void scmi_qcom_memlat_teardown(struct scmi_qcom_memlat_info *info)
+ {
+ 	for (int i = 0; i < info->memory_cnt; i++) {
+@@ -1122,6 +1271,7 @@ static void scmi_qcom_memlat_teardown(struct scmi_qcom_memlat_info *info)
+ 		if (!memory || !memory->fdev)
+ 			continue;
+ 
++		scmi_qcom_memlat_qos_unregister(memory);
+ 		if (memory->devfreq)
+ 			devfreq_remove_device(memory->devfreq);
+ 		dev_pm_opp_remove_all_dynamic(&memory->fdev->dev);
+@@ -1202,6 +1352,13 @@ static int scmi_qcom_memlat_configure_events(struct scmi_device *sdev,
+ 			ops->stop_activity(ph, NULL, 0, MEMLAT_ALGO_STR, MEMLAT_STOP_TIMER);
+ 			return dev_err_probe(&sdev->dev, ret, "failed to add devfreq device\n");
+ 		}
++
++		ret = scmi_qcom_memlat_qos_register(memory);
++		if (ret) {
++			ops->stop_activity(ph, NULL, 0, MEMLAT_ALGO_STR, MEMLAT_STOP_TIMER);
++			return dev_err_probe(&sdev->dev, ret,
++					     "failed to watch the devfreq limits\n");
++		}
+ 	}
+ 
+ 	return 0;
+-- 
+2.43.0
+

@@ -1,0 +1,124 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 15:56:30 +0200
+Subject: [PATCH 3/6] arm64: dts: qcom: kaanapali: vote a DDR floor with each
+ CPU bwmon step
+
+The two CPU bandwidth monitors scale only the CPU -> LLCC vote. DDR
+follows only from the LLCC bwmon (pmu@31091000), which raises it after
+it has measured the misses: a burst that scales the cache up runs on a
+low DDR clock until the next LLCC bwmon window. The stock firmware of
+the OnePlus Pad 4 pairs every LLCC vote of these monitors with a DDR
+floor (qcom,bwmon-llcc-gold / -prime with qcom,second-vote pointing at
+qcom,llcc-ddr-vote, whose qcom,secondary-map maps the LLCC frequency to
+a DDR frequency).
+
+Give both CPU bwmons a second interconnect path, LLCC -> EBI1, and two
+values per OPP. The OPP core sets every path of the chosen OPP, and the
+bwmon driver looks the OPP up on path 0 only, so nothing else changes.
+The DDR values come from our own dump of the stock device tree
+(LLCC kHz -> DDR kHz: 350000 -> 547000, 533000 -> 1555000,
+605600 -> 2092000, 806000 -> 3187000, 933000 -> 3686000,
+1066000 -> 4224000, 1211000 -> 4780000, 1350000 -> 5333000; the 282 MHz
+step takes the first entry, as the vendor map lookup does), converted
+like the existing tables: LLCC kBps = kHz * 16, DDR kBps = kHz * 4.
+
+The votes are active-only, like the other bwmon votes, so they drop when
+the CPU subsystem sleeps.
+
+Based on the approach in Reixo0/nx809j-mainline patch 0345 (no
+Signed-off-by upstream; re-implemented, values from the Pad 4's own
+stock device tree).
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ arch/arm64/boot/dts/qcom/kaanapali.dtsi | 35 +++++++++++++++++--------
+ 1 file changed, 24 insertions(+), 11 deletions(-)
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali.dtsi b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+index fc3d63cf9ce0f..d6b41f441f84e 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali.dtsi
++++ b/arch/arm64/boot/dts/qcom/kaanapali.dtsi
+@@ -7916,47 +7916,58 @@ pmu@310b3400 {
+ 			interrupts = <GIC_SPI 581 IRQ_TYPE_LEVEL_HIGH>;
+ 
+ 			interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+-					 &gem_noc SLAVE_LLCC QCOM_ICC_TAG_ACTIVE_ONLY>;
++					 &gem_noc SLAVE_LLCC QCOM_ICC_TAG_ACTIVE_ONLY>,
++					<&mc_virt MASTER_LLCC QCOM_ICC_TAG_ACTIVE_ONLY
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ACTIVE_ONLY>;
+ 
+ 			operating-points-v2 = <&cpu_bwmon_opp_table>;
+ 
++			/*
++			 * Each step votes the CPU -> LLCC bandwidth and a DDR floor on the
++			 * LLCC -> EBI1 path, from the stock qcom,llcc-ddr-vote secondary map
++			 * (LLCC kHz -> DDR kHz: 350000 -> 547000, 533000 -> 1555000,
++			 * 605600 -> 2092000, 806000 -> 3187000, 933000 -> 3686000,
++			 * 1066000 -> 4224000, 1211000 -> 4780000, 1350000 -> 5333000; a step
++			 * below 350 MHz takes the first entry). LLCC kBps = kHz * 16, DDR kBps
++			 * = kHz * 4, as in the tables above.
++			 */
+ 			cpu_bwmon_opp_table: opp-table {
+ 				compatible = "operating-points-v2";
+ 
+ 				opp-0 {
+-					opp-peak-kBps = <4512000>;
++					opp-peak-kBps = <4512000 2188000>;
+ 				};
+ 
+ 				opp-1 {
+-					opp-peak-kBps = <5600000>;
++					opp-peak-kBps = <5600000 2188000>;
+ 				};
+ 
+ 				opp-2 {
+-					opp-peak-kBps = <8528000>;
++					opp-peak-kBps = <8528000 6220000>;
+ 				};
+ 
+ 				opp-3 {
+-					opp-peak-kBps = <9689600>;
++					opp-peak-kBps = <9689600 8368000>;
+ 				};
+ 
+ 				opp-4 {
+-					opp-peak-kBps = <12896000>;
++					opp-peak-kBps = <12896000 12748000>;
+ 				};
+ 
+ 				opp-5 {
+-					opp-peak-kBps = <14928000>;
++					opp-peak-kBps = <14928000 14744000>;
+ 				};
+ 
+ 				opp-6 {
+-					opp-peak-kBps = <17056000>;
++					opp-peak-kBps = <17056000 16896000>;
+ 				};
+ 
+ 				opp-7 {
+-					opp-peak-kBps = <19376000>;
++					opp-peak-kBps = <19376000 19120000>;
+ 				};
+ 
+ 				opp-8 {
+-					opp-peak-kBps = <21600000>;
++					opp-peak-kBps = <21600000 21332000>;
+ 				};
+ 			};
+ 		};
+@@ -7969,7 +7980,9 @@ pmu@310b7400 {
+ 			interrupts = <GIC_SPI 581 IRQ_TYPE_LEVEL_HIGH>;
+ 
+ 			interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ACTIVE_ONLY
+-					 &gem_noc SLAVE_LLCC QCOM_ICC_TAG_ACTIVE_ONLY>;
++					 &gem_noc SLAVE_LLCC QCOM_ICC_TAG_ACTIVE_ONLY>,
++					<&mc_virt MASTER_LLCC QCOM_ICC_TAG_ACTIVE_ONLY
++					 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ACTIVE_ONLY>;
+ 
+ 			operating-points-v2 = <&cpu_bwmon_opp_table>;
+ 		};
+-- 
+2.43.0
+

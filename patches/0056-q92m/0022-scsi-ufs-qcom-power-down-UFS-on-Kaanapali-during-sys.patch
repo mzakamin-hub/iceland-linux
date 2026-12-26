@@ -1,0 +1,49 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Fri, 4 Dec 2026 17:03:09 +0100
+Subject: [PATCH 22/48] scsi: ufs: qcom: power down UFS on Kaanapali during
+ system suspend
+
+Bind qcom,kaanapali-ufshc to ufs_qcom_eliza_drvdata (spm_lvl=5) so UFS
+powers down with the link off during system suspend, matching SM8750.
+(ported from denialwm/linux-perpetua 2989615dd7521e00d31d22e31762c848987206bf)
+[ported to q92m: q92m's ufs-qcom has no ufs_qcom_eliza_drvdata (no SM8750 entry); its only effect there is no_phy_retention -> spm_lvl 5, so the port sets spm_lvl 5 for "qcom,kaanapali-ufshc" in ufs_qcom_init() instead of a match-table entry, and only behind the new switch ufs_qcom.kaanapali_suspend_poweroff (bool, 0444, default off): powering the root disk down in every suspend is a storage-risk change to be proven on the tablet first; the original carries no Signed-off-by]
+---
+ drivers/ufs/host/ufs-qcom.c | 14 ++++++++++++++
+ 1 file changed, 14 insertions(+)
+
+diff --git a/drivers/ufs/host/ufs-qcom.c b/drivers/ufs/host/ufs-qcom.c
+index d34a7ab04a8c6..2a18d7713ce79 100644
+--- a/drivers/ufs/host/ufs-qcom.c
++++ b/drivers/ufs/host/ufs-qcom.c
+@@ -40,6 +40,15 @@
+ #define DEEMPHASIS_3_5_dB	0x04
+ #define NO_DEEMPHASIS		0x0
+ 
++/*
++ * iceland switch (default off): on Kaanapali power UFS down with the link off
++ * during system suspend (spm_lvl 5) as SM8750 does. Off = the default level.
++ */
++static bool kaanapali_suspend_poweroff;
++module_param(kaanapali_suspend_poweroff, bool, 0444);
++MODULE_PARM_DESC(kaanapali_suspend_poweroff,
++		 "iceland: Kaanapali UFS link off + device power-down in system suspend (spm_lvl 5) (0=off (default), 1=on)");
++
+ #define UFS_ICE_SYNC_RST_SEL	BIT(3)
+ #define UFS_ICE_SYNC_RST_SW	BIT(4)
+ 
+@@ -1726,6 +1735,11 @@ static int ufs_qcom_init(struct ufs_hba *hba)
+ 	if (drvdata && drvdata->no_phy_retention)
+ 		hba->spm_lvl = UFS_PM_LVL_5;
+ 
++	/* SM8750's setting (perpetua 2989615dd): link off, device powered down */
++	if (kaanapali_suspend_poweroff &&
++	    of_device_is_compatible(dev->of_node, "qcom,kaanapali-ufshc"))
++		hba->spm_lvl = UFS_PM_LVL_5;
++
+ 	hba->host->rpm_autosuspend_delay = 500;
+ 
+ 	return 0;
+-- 
+2.43.0
+

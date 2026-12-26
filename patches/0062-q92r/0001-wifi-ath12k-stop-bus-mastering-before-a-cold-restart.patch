@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 11:27:26 +0200
+Subject: [PATCH 1/4] wifi: ath12k: stop bus mastering before a cold restart
+ frees MHI memory
+
+A simulated firmware crash with ath12k.cold_restart=1 recovered Wi-Fi in
+5 s, but logged 10 arm-smmu context faults (fsr 0x402, write, SID of the
+WCN, IOVAs 0xffca5000 - 0xffcc9980 rising) about 260 ms after the assert
+and 50 ms before the PCI function reset started. The faults come before
+the reset, in the power down that both the warm and the cold path run.
+
+After an assert the firmware writes its RAM dump into the RDDM buffers
+(rddm_size 6 MiB, 512 KiB coherent segments) that MHI gave it at power
+up. Without CONFIG_ATH12K_COREDUMP nothing waits for that dump: the reset
+work powers down at once, and mhi_unprepare_after_power_down() frees the
+RDDM table while the chip is still writing into it. The rising IOVAs at
+about 175 MB/s are that write stream; the 10 lines are the rate limit of
+the SMMU driver, not the number of writes.
+
+Before a cold restart, clear Bus Master Enable after the MSIs are
+disabled and before MHI is stopped, so that the chip cannot write to host
+memory any more when MHI frees it. The chip is power-cycled at the next
+power up, which sets bus mastering again (also when the function reset
+is skipped). The warm path, the default, is unchanged.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/pci.c | 19 +++++++++++++++++++
+ drivers/net/wireless/ath/ath12k/pci.h |  1 +
+ 2 files changed, 20 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/pci.c b/drivers/net/wireless/ath/ath12k/pci.c
+index 843f8ae6e68e5..17f2b0b32c5f2 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.c
++++ b/drivers/net/wireless/ath/ath12k/pci.c
+@@ -1556,6 +1556,10 @@ int ath12k_pci_power_up(struct ath12k_base *ab)
+ 			return ret;
+ 	}
+ 
++	/* the power down before a cold restart stopped bus mastering */
++	if (test_and_clear_bit(ATH12K_PCI_FLAG_DMA_STOPPED, &ab_pci->flags))
++		pci_set_master(ab_pci->pdev);
++
+ 	if (READ_ONCE(ath12k_pcie_ltr_off))
+ 		ath12k_pci_ltr_apply(ab_pci->pdev, true);
+ 
+@@ -1604,6 +1608,21 @@ void ath12k_pci_power_down(struct ath12k_base *ab, bool is_suspend)
+ 
+ 	ath12k_pci_force_wake(ab_pci->ab);
+ 	ath12k_pci_msi_disable(ab_pci);
++
++	/*
++	 * Before a cold restart, stop the chip mastering the bus before MHI
++	 * frees the host memory it was given. A crashed firmware writes its
++	 * RAM dump into the RDDM buffers on its own, and without coredump
++	 * support nothing waits for that: MHI frees them while the dump is
++	 * still being written, and every late write is an SMMU context fault.
++	 * The chip is power-cycled at the next power up anyway, which enables
++	 * bus mastering again. The warm path (cold_restart off) is unchanged.
++	 */
++	if (test_bit(ATH12K_PCI_FLAG_COLD_RESTART, &ab_pci->flags)) {
++		pci_clear_master(ab_pci->pdev);
++		set_bit(ATH12K_PCI_FLAG_DMA_STOPPED, &ab_pci->flags);
++	}
++
+ 	ath12k_mhi_stop(ab_pci, is_suspend);
+ 	clear_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
+ 	ath12k_pci_sw_reset(ab_pci->ab, false);
+diff --git a/drivers/net/wireless/ath/ath12k/pci.h b/drivers/net/wireless/ath/ath12k/pci.h
+index 837dc217f279f..7a393b8925f78 100644
+--- a/drivers/net/wireless/ath/ath12k/pci.h
++++ b/drivers/net/wireless/ath/ath12k/pci.h
+@@ -94,6 +94,7 @@ enum ath12k_pci_flags {
+ 	ATH12K_PCI_ASPM_RESTORE,
+ 	ATH12K_PCI_FLAG_MULTI_MSI_VECTORS,
+ 	ATH12K_PCI_FLAG_COLD_RESTART,
++	ATH12K_PCI_FLAG_DMA_STOPPED,
+ };
+ 
+ struct ath12k_pci_ops {
+-- 
+2.43.0
+

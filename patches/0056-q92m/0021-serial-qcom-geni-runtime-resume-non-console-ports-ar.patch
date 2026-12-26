@@ -1,0 +1,92 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Fri, 4 Dec 2026 17:03:09 +0100
+Subject: [PATCH 21/48] serial: qcom-geni: runtime-resume non-console ports
+ around system suspend/resume
+
+Wakeup-capable GENI UARTs such as the Bluetooth HCI port can already be
+runtime-suspended with ignore_children set when system suspend runs, and
+pm_runtime_force_resume() leaves them suspended on resume. Call
+pm_runtime_resume_and_get() before uart_suspend_port() and
+uart_resume_port() on non-console ports so clocks and interconnect paths
+are active before touching GENI registers, avoiding an unclocked register
+abort and SoC reset during s2idle.
+(ported from denialwm/linux-perpetua a4b5d42659d3f295b234a754ee19d7b82837362c)
+[ported to q92m: applied after B11 (perpetua's order: it fixes what B11 makes possible) and only with qcom_geni_serial.rpm_while_open=1 (default on since the owner's 8 Dec order that owner-tested items be active); placed after q92m's sleep_irq_masked IRQ mask in suspend (a failed resume_and_get unmasks it again before returning) and in resume's existing console / non-console branches; the original carries no Signed-off-by]
+---
+ drivers/tty/serial/qcom_geni_serial.c | 34 +++++++++++++++++++++++++++
+ 1 file changed, 34 insertions(+)
+
+diff --git a/drivers/tty/serial/qcom_geni_serial.c b/drivers/tty/serial/qcom_geni_serial.c
+index f0d655303916f..6b53654888c18 100644
+--- a/drivers/tty/serial/qcom_geni_serial.c
++++ b/drivers/tty/serial/qcom_geni_serial.c
+@@ -2143,6 +2143,7 @@ static int qcom_geni_serial_suspend(struct device *dev)
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
++	bool rpm_held = false;
+ 	int ret;
+ 
+ 	/*
+@@ -2175,7 +2176,24 @@ static int qcom_geni_serial_suspend(struct device *dev)
+ 		port->sleep_irq_masked = true;
+ 	}
+ 
++	/*
++	 * With rpm_while_open a wakeup-capable port may already be
++	 * runtime-suspended while open (e.g. Bluetooth IBS sleep). Ensure
++	 * clocks and ICC are active before uart_suspend_port() touches GENI
++	 * registers.
++	 */
++	if (rpm_while_open && !uart_console(uport)) {
++		ret = pm_runtime_resume_and_get(dev);
++		if (ret < 0) {
++			qcom_geni_serial_unmask_sleep_irq(port);
++			return ret;
++		}
++		rpm_held = true;
++	}
++
+ 	ret = uart_suspend_port(private_data->drv, uport);
++	if (rpm_held)
++		pm_runtime_put_noidle(dev);
+ 	if (!ret) {
+ 		ret = pm_runtime_force_suspend(dev);
+ 		if (!ret)
+@@ -2194,6 +2212,7 @@ static int qcom_geni_serial_resume(struct device *dev)
+ 	struct qcom_geni_serial_port *port = dev_get_drvdata(dev);
+ 	struct uart_port *uport = &port->uport;
+ 	struct qcom_geni_private_data *private_data = uport->private_data;
++	bool rpm_held = false;
+ 
+ 	if (console_suspend_enabled || !uart_console(uport)) {
+ 		ret = pm_runtime_force_resume(dev);
+@@ -2205,9 +2224,24 @@ static int qcom_geni_serial_resume(struct device *dev)
+ 		ret = pm_runtime_resume(dev);
+ 		if (ret < 0)
+ 			return ret;
++	} else if (rpm_while_open && !uart_console(uport)) {
++		/*
++		 * pm_runtime_force_resume() leaves devices with usage_count<=1
++		 * and ignore_children runtime-suspended. Resume clocks before
++		 * uart_resume_port() accesses GENI registers, then release via
++		 * autosuspend so idle wakeup-capable ports suspend again.
++		 */
++		ret = pm_runtime_resume_and_get(dev);
++		if (ret < 0)
++			return ret;
++		rpm_held = true;
+ 	}
+ 
+ 	ret = uart_resume_port(private_data->drv, uport);
++	if (rpm_held) {
++		pm_runtime_mark_last_busy(dev);
++		pm_runtime_put_autosuspend(dev);
++	}
+ 	qcom_geni_serial_unmask_sleep_irq(port);
+ 	if (uart_console(uport)) {
+ 		geni_icc_set_tag(&port->se, QCOM_ICC_TAG_ALWAYS);
+-- 
+2.43.0
+

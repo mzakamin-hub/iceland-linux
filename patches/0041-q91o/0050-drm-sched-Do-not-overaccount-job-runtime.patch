@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tvrtko Ursulin <tvrtko.ursulin@igalia.com>
+Date: Tue, 17 Nov 2026 09:43:24 +0000
+Subject: [PATCH] drm/sched: Do not overaccount job runtime
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8
+Content-Transfer-Encoding: 8bit
+
+Currently the starting timestamp of the next job on the timeline is
+adjusted to the end of a preceding job. This works if the next job has
+been submitted while the preceding job was still executing, but not if it
+was submitted in the window between it finishing and free job work running
+the timestamp adjustment.
+
+This can happen because the run job and free job work items share the same
+ordered workqueue and run job can easily submit the next job before the
+free job gets a chance to run. This over accounting window is present
+especially with single credit schedulers, but not limited too.
+
+Fix it by only adjusting the starting timestamp if it is not already after
+the finish time of the preceding job.
+
+While at it move the logic to a helper to keep indendation at bay.
+
+Signed-off-by: Tvrtko Ursulin <tvrtko.ursulin@igalia.com>
+Fixes: 1774baa64f93 ("drm/scheduler: Change scheduled fence track v2")
+Cc: Christian König <christian.koenig@amd.com>
+Cc: Danilo Krummrich <dakr@kernel.org>
+Cc: Matthew Brost <matthew.brost@intel.com>
+Cc: Philipp Stanner <phasta@kernel.org>
+Acked-by: Philipp Stanner <phasta@kernel.org>
+
+[mzak: picked for q91o (21 Nov gains plan) from patchwork series 1213682; mark C; ported onto the dma-fence timestamp ordering series (pw 1216171): comparison done under the scheduled fence lock in drm_sched_overwrite_scheduled_timestamp()]
+
+[ q92s rebase onto v7.4-rc7: ported onto the rc7 form of the timestamp overwrite (a18ae57cfd01, test_bit_acquire guard): the start is moved only forward, no helper ]
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/scheduler/sched_main.c | 15 ++++++++++++---
+ 1 file changed, 12 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/scheduler/sched_main.c b/drivers/gpu/drm/scheduler/sched_main.c
+index 5e677ea44585c..f8c3817b8f34d 100644
+--- a/drivers/gpu/drm/scheduler/sched_main.c
++++ b/drivers/gpu/drm/scheduler/sched_main.c
+@@ -941,9 +941,18 @@ drm_sched_get_finished_job(struct drm_gpu_scheduler *sched)
+ 			 * dma_fence_signal_timestamp_locked().
+ 			 */
+ 			if (test_bit_acquire(DMA_FENCE_FLAG_TIMESTAMP_BIT,
+-				     &next->s_fence->scheduled.flags))
+-				next->s_fence->scheduled.timestamp =
+-					dma_fence_timestamp(&job->s_fence->finished);
++				     &next->s_fence->scheduled.flags)) {
++				ktime_t ts = dma_fence_timestamp(&job->s_fence->finished);
++
++				/*
++				 * Adjust the start of a job that was submitted
++				 * while the previous one still ran; never move it
++				 * back: a job submitted after the previous one
++				 * finished keeps its own start.
++				 */
++				if (ktime_after(ts, next->s_fence->scheduled.timestamp))
++					next->s_fence->scheduled.timestamp = ts;
++			}
+ 
+ 			/* start TO timer for next job */
+ 			drm_sched_start_timeout(sched);
+-- 
+2.43.0
+

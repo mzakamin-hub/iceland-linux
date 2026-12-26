@@ -1,0 +1,160 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Mon, 14 Dec 2026 11:27:56 +0200
+Subject: [PATCH 3/4] misc: fastrpc: debugfs per-user map totals
+
+A client that maps many large buffers into its DSP process (an LLM engine
+maps 36 x 256 MiB dma-bufs with FASTRPC_MAP_FD_DELAYED_EXTENDED) has no
+way to check, and a test has no way to gate on, how much is mapped and
+whether it landed at DSP addresses above 4 GiB, short of dynamic debug on
+every map.
+
+Add <debugfs>/fastrpc/<domain> (0400): one line per open fastrpc_user
+with the count and bytes of its fd maps (and how many of those sit at or
+above 4 GiB, and the top DSP address) and of its driver mmaps, plus a
+channel total. Read-only, taken under the existing locks in the existing
+order (cctx->lock, then the user's lock, as fastrpc_notify_users() does).
+The file is created last in probe and removed first in remove, so it
+never outlives the channel context.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/misc/fastrpc.c | 66 ++++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 66 insertions(+)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 9eedc23900545..969ecfac28328 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -27,6 +27,9 @@
+ #include <linux/bitops.h>
+ #include <linux/compiler.h>
+ #include <linux/iopoll.h>
++#include <linux/debugfs.h>
++#include <linux/seq_file.h>
++#include <linux/sizes.h>
+ 
+ #define ADSP_DOMAIN_ID (0)
+ #define MDSP_DOMAIN_ID (1)
+@@ -405,6 +408,8 @@ struct fastrpc_channel_ctx {
+ 	int invoke_cnt;
+ 	/* Woken whenever @invoke_cnt drops to zero */
+ 	wait_queue_head_t ssr_wait_queue;
++	/* debugfs: <debugfs>/fastrpc/<domain>, per-user map totals (read-only) */
++	struct dentry *dbg;
+ };
+ 
+ struct fastrpc_device {
+@@ -3104,6 +3109,9 @@ static void fastrpc_notify_users(struct fastrpc_user *user)
+ 	spin_unlock(&user->lock);
+ }
+ 
++static const struct file_operations fastrpc_maps_fops;
++static struct dentry *fastrpc_debugfs_root;
++
+ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+ {
+ 	struct device *rdev = &rpdev->dev;
+@@ -3215,6 +3223,8 @@ static int fastrpc_rpmsg_probe(struct rpmsg_device *rpdev)
+ 		goto err_depopulate;
+ 	}
+ 
++	data->dbg = debugfs_create_file(domain, 0400, fastrpc_debugfs_root, data, &fastrpc_maps_fops);
++
+ 	return 0;
+ 
+ err_deregister_fdev:
+@@ -3253,6 +3263,9 @@ static void fastrpc_rpmsg_remove(struct rpmsg_device *rpdev)
+ 	struct fastrpc_user *user;
+ 	unsigned long flags;
+ 
++	/* waits for running readers; cctx stays valid until the put below */
++	debugfs_remove(cctx->dbg);
++
+ 	if (cctx->fdevice)
+ 		misc_deregister(&cctx->fdevice->miscdev);
+ 
+@@ -3387,13 +3400,64 @@ static struct rpmsg_driver fastrpc_driver = {
+ 	},
+ };
+ 
++/*
++ * One line per open fastrpc_user of the channel: how much memory it has mapped
++ * into its DSP process (fd maps and driver mmaps), how much of that sits at a
++ * DSP virtual address at or above 4 GiB, and the highest DSP address. Lets a
++ * test or a long-running client check its mapping budget without dyndbg.
++ * Lock order cctx->lock -> fl->lock, as in fastrpc_notify_users().
++ */
++static int fastrpc_maps_show(struct seq_file *s, void *unused)
++{
++	struct fastrpc_channel_ctx *cctx = s->private;
++	struct fastrpc_user *fl;
++	struct fastrpc_map *map;
++	struct fastrpc_buf *buf;
++	unsigned long flags;
++	u64 tot = 0;
++
++	spin_lock_irqsave(&cctx->lock, flags);
++	list_for_each_entry(fl, &cctx->users, user) {
++		u64 mb = 0, hb = 0, top = 0, bb = 0;
++		unsigned int mn = 0, hn = 0, bn = 0;
++
++		spin_lock(&fl->lock);
++		list_for_each_entry(map, &fl->maps, node) {
++			mn++;
++			mb += map->len;
++			if (map->raddr >= SZ_4G) {
++				hn++;
++				hb += map->len;
++			}
++			if (map->raddr + map->len > top)
++				top = map->raddr + map->len;
++		}
++		list_for_each_entry(buf, &fl->mmaps, node) {
++			bn++;
++			bb += buf->size;
++		}
++		spin_unlock(&fl->lock);
++		tot += mb + bb;
++		seq_printf(s, "client %d pd %d sid %d maps %u bytes %llu above4g %u bytes %llu top 0x%llx mmaps %u bytes %llu\n",
++			   fl->client_id, fl->pd, fl->sctx ? fl->sctx->sid : -1,
++			   mn, mb, hn, hb, top, bn, bb);
++	}
++	spin_unlock_irqrestore(&cctx->lock, flags);
++	seq_printf(s, "total bytes %llu\n", tot);
++	return 0;
++}
++DEFINE_SHOW_ATTRIBUTE(fastrpc_maps);
++
+ static int fastrpc_init(void)
+ {
+ 	int ret;
+ 
++	fastrpc_debugfs_root = debugfs_create_dir("fastrpc", NULL);
++
+ 	ret = platform_driver_register(&fastrpc_cb_driver);
+ 	if (ret < 0) {
+ 		pr_err("fastrpc: failed to register cb driver\n");
++		debugfs_remove_recursive(fastrpc_debugfs_root);
+ 		return ret;
+ 	}
+ 
+@@ -3401,6 +3465,7 @@ static int fastrpc_init(void)
+ 	if (ret < 0) {
+ 		pr_err("fastrpc: failed to register rpmsg driver\n");
+ 		platform_driver_unregister(&fastrpc_cb_driver);
++		debugfs_remove_recursive(fastrpc_debugfs_root);
+ 		return ret;
+ 	}
+ 
+@@ -3412,6 +3477,7 @@ static void fastrpc_exit(void)
+ {
+ 	platform_driver_unregister(&fastrpc_cb_driver);
+ 	unregister_rpmsg_driver(&fastrpc_driver);
++	debugfs_remove_recursive(fastrpc_debugfs_root);
+ }
+ module_exit(fastrpc_exit);
+ 
+-- 
+2.43.0
+

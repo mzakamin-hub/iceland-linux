@@ -1,0 +1,69 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Thu, 10 Dec 2026 12:04:07 -0600
+Subject: [PATCH 03/23] wifi: ath12k: do not request a channel survey while the
+ hardware restarts
+
+ath12k_mac_op_get_survey() sends WMI_PDEV_BSS_CHAN_INFO_REQUEST_CMDID
+and waits up to three seconds for the answer. hostapd reads the
+survey every few seconds when it reports the channel load
+(bss_load_update_period), so on an AP a request falls into the
+recovery from a firmware crash sooner or later.
+
+While the firmware is not ready, the request is refused since the
+first patch of this series. One window is left. When
+ath12k_core_reconfigure_on_crash() is done, the firmware takes
+commands again and the driver calls ieee80211_restart_hw(). Until
+mac80211 has started the hardware again the pdev is not active, and
+the answer to a request sent then is dropped:
+
+ invalid pdev id 1 in bss_chan_info event
+ bss channel survey timed out
+
+The request waits its three seconds with the wiphy lock held, and the
+restart needs that lock: "pdev 1 successfully recovered" came 0.2 s
+after the timeout in each recovery tested with a check of
+ATH12K_FLAG_RECOVERY in this place. That flag is cleared before
+ieee80211_restart_hw() is called.
+
+Skip the request unless the hardware state is ATH12K_HW_STATE_ON, as
+ath12k_mac_get_fw_stats() does. The state leaves ON in
+ath12k_core_post_reconfigure_recovery(), before the firmware is loaded
+again, and returns to it in ath12k_mac_op_reconfig_complete(), so the
+check covers the whole recovery. It is written with the wiphy lock
+held, which this function holds too. While the request is skipped the
+survey reports the values of the last answer.
+
+The change and this message were written with Claude, an AI coding
+assistant.
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+
+[ from patchwork linux-wireless 20261210-b4-ath12k-recovery-ce-rings-v1-3 (ath-next, not applied upstream yet); picked for the iceland kernel q92s ]
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/mac.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index 0861dba12fae4..0a68e9922dcfd 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -13928,6 +13928,12 @@ ath12k_mac_update_bss_chan_survey(struct ath12k *ar,
+ 		return;
+ 	}
+ 
++	/* The firmware cannot answer while the hardware is restarted after a
++	 * firmware crash. Keep the last survey data until it is on again.
++	 */
++	if (ath12k_ar_to_ah(ar)->state != ATH12K_HW_STATE_ON)
++		return;
++
+ 	reinit_completion(&ar->bss_survey_done);
+ 
+ 	ret = ath12k_wmi_pdev_bss_chan_info_request(ar, type);
+-- 
+2.43.0
+

@@ -1,0 +1,268 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 09:06:33 +0200
+Subject: [PATCH 03/50] power: supply: iceland-supervooc: start window 16.0 ..
+ 44.0 C
+
+With stock's caps in place, widen stage 4's default start window from
+21.0 .. 35.0 C toward stock's own (above 0.0 C and below 50.0 C:
+oplus_chg_vooc.c 1413, vooc_low_temp 0 / vooc_high_temp 500 in
+oplus-chg-iceland-common.dtsi), as the owner decided (8 Dec 2026):
+
+- temp_min 160: from 16.0 C; the range below waits for a real
+  cool-battery test;
+- temp_max 440: the battery's own end of a session, 44.0 C
+  (V3_LIM_BAT_T_MAX), stays, so a start above it would end at once.
+
+In the new parts of the window stock's battery curve caps the ask
+(16.0 .. 21.0 C: 7.3 A to 35 %, 4.0 A to 55 %, 3.0 A to 75 %, 2.5 A to
+80 %; 35.0 .. 44.0 C: the normal-high curve), with the case caps as
+everywhere; a cap below 2.0 A refuses the start.
+
+The charging-mode profile keeps 21.0 .. 35.0 C (is_chg_window()). Stage
+3's defaults are unchanged.
+---
+ .../power/supply/iceland-supervooc/README.md  |  8 +++----
+ .../supply/iceland-supervooc/iceland_safety.h | 17 ++++++++++++--
+ .../iceland-supervooc/iceland_supervooc.c     |  7 +++---
+ .../tests/check-construct.py                  |  3 +++
+ .../iceland-supervooc/tests/mutation-check.py | 22 +++++++++++++------
+ .../iceland-supervooc/tests/test_safety.c     | 16 ++++++++++++++
+ .../iceland-supervooc/tests/test_stage4.c     |  9 +++++++-
+ .../supply/iceland-supervooc/vooc_logic.h     |  8 ++++++-
+ 8 files changed, 72 insertions(+), 18 deletions(-)
+
+diff --git a/drivers/power/supply/iceland-supervooc/README.md b/drivers/power/supply/iceland-supervooc/README.md
+index 0f42a892ca4b3..ff8fc0a392854 100644
+--- a/drivers/power/supply/iceland-supervooc/README.md
++++ b/drivers/power/supply/iceland-supervooc/README.md
+@@ -56,7 +56,7 @@ A bare `modprobe` charges nothing: the default `stage=2` runs the handshake and
+ | `cap_100ma` | 73 | highest bus current the driver asks for, in 100 mA |
+ | `hold_s` | 4500 | longest session, in seconds |
+ | `soc_min`, `soc_max` | 0, 80 | start window, % |
+-| `temp_min`, `temp_max` | 210, 350 | start window, battery temperature in 0.1 °C |
++| `temp_min`, `temp_max` | 160, 440 | start window, battery temperature in 0.1 °C; the charging mode keeps 210, 350 |
+ | `conn_max_c` | 60 | connector temperature limit, °C |
+ | `auth_gate` | 0 | 1 = refuse a battery that fails the firmware's authentication |
+ 
+@@ -74,11 +74,11 @@ The kernel log gets the start, each change of the current and the end reason. Lo
+ 
+ ## A session
+ 
+-1. **Gate.** The driver starts with a DCP charger, a battery between 21 and 35 °C, at most 80 %, 3.45 to 4.45 V, and a connector below 60 °C. It reads a failed gate again each minute while the brick stays plugged in, so a battery at 0 % starts once normal charging has lifted it to 3.45 V.
++1. **Gate.** The driver starts with a DCP charger, a battery from 16 to 44 °C (stock starts from above 0 to below 50 °C; the range below 16 °C waits for a cold-battery test), at most 80 %, 3.45 to 4.45 V, a connector below 60 °C, and the stock temperature caps of step 4 at 2.0 A or more. It reads a failed gate again each minute while the brick stays plugged in, so a battery at 0 % starts once normal charging has lifted it to 3.45 V.
+ 2. **Handshake.** D+/D- go to the VOOC PHY in the primary pump. The adapter identifies itself and raises VBUS to twice the battery voltage, and the primary pump starts. The secondary pump joins above 1.4 A.
+ 3. **Current.** The driver asks for 7.3 A below 40 %, 5.0 A below 55 % and 3.8 A from there. The stock firmware runs these currents at those states of charge.
+ 4. **Heat.** The driver caps the ask at 6.0 A once a pump reaches 66 °C. It also applies the stock firmware's temperature rules, as caps that only lower the ask (`iceland_vooctemp.h` cites the source of each number):
+-   - **Battery temperature.** Stock picks a current curve by the state of charge at the start and the battery's temperature range (below 5, 12, 16, 21, 35, 44 and 51 °C), and steps down the curve as the voltage rises. The ask stays at or below that curve's current, and never rises again in the session.
++   - **Battery temperature.** Stock picks a current curve by the state of charge at the start and the battery's temperature range (below 5, 12, 16, 21, 35, 44 and 51 °C), and steps down the curve as the voltage rises. The ask stays at or below that curve's current, and never rises again in the session. This applies only to a session that starts outside 21 to 35 °C; a start inside that range keeps the driver's own asks.
+    - **Case temperature.** The case temperature is the higher of the `horae-shell` and `shell-thermal` thermal zones. From 31 °C the ask steps down as stock's thermal configuration does, from 5.0 A at 31 °C to 1.2 A at 51 °C, and each step clears 2 °C lower. Above 40 to 43 °C stock's shell-temperature rule caps it at 3.5, 2.5, 2.0 and 1.5 A. When the case cools, the ask goes back up to the other caps' level, only up to 75 %.
+    - A cap below 2.0 A, the lowest step of the taper, ends the session, and the firmware's charger takes over. With no case temperature at the start the session does not start; with none on 3 reads in a row it ends.
+ 5. **Taper.** After three gauge reads at 4.45 V the driver lowers the ask one step: 6.0, 5.0, 3.8, 3.0, 2.5, 2.0 A.
+@@ -115,7 +115,7 @@ make -C tests test        # cc and python3, no kernel tree
+ make -C tests mutations   # about 10 minutes
+ ```
+ 
+-`vooc_logic.h` holds the protocol, the write tables and the limits, and the module and the tests compile the same file. `make test` replays an i2c trace of the stock firmware against it and crosses each limit from both sides: 22 million checks. `make mutations` breaks the logic and the driver in 398 ways, one at a time, and fails if the tests pass on a broken copy.
++`vooc_logic.h` holds the protocol, the write tables and the limits, and the module and the tests compile the same file. `make test` replays an i2c trace of the stock firmware against it and crosses each limit from both sides: 22 million checks. `iceland_vooctemp.h` holds stock's temperature tables; `check-vooctable.py` reads stock's rows from a verbatim excerpt of its device tree and checks the ask against stock's cap and against the ask before the caps, at a million starts (battery -5 to 55 °C, case 25 to 55 °C) and through sessions whose case temperature rises and falls. `make mutations` breaks the logic and the driver in 516 ways, one at a time, and fails if the tests pass on a broken copy.
+ 
+ ## Not tested
+ 
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_safety.h b/drivers/power/supply/iceland-supervooc/iceland_safety.h
+index 2396be8a3bab2..f02d3977838c9 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_safety.h
++++ b/drivers/power/supply/iceland-supervooc/iceland_safety.h
+@@ -12,8 +12,8 @@
+  *   driver's 0x09 = 0x13, has stopped them by then: nothing reads them).
+  * - charging mode (iceland_supervooc.chgmode=1, set only by the charging-mode boot): sessions OFF unless chgmode_allow=1;
+  *   allowed, the limits go down to IS_CHG_*: bus ask <= 5.0 A (about 9.5 A into the battery, pumps about 51 C in
+- *   dappermint's table), start at <= 75 %, end at 80 %, connector 50 C. The start window is already the battery
+- *   temperature (21-35 C), as stock's off-mode gating.
++ *   dappermint's table), start at <= 75 %, end at 80 %, connector 50 C. The start window is the battery temperature, kept
++ *   at 21-35 C (is_chg_window) when stage 4's default is wider, as stock's off-mode gating.
+  */
+ #ifndef ICELAND_SAFETY_H
+ #define ICELAND_SAFETY_H
+@@ -27,6 +27,8 @@
+ #define IS_CHG_SOC_MAX	75	/* start window */
+ #define IS_CHG_END_SOC	80
+ #define IS_CHG_CONN_C	50
++#define IS_CHG_T_MIN	210	/* 0.1 C: the charging mode keeps the 21.0 .. 35.0 C start window */
++#define IS_CHG_T_MAX	350
+ #define IS_FI_CAP_MAX	30	/* the fault-inject knob only with cap_100ma <= 30 (3.0 A ask, about 5.5 A into the battery) */
+ 
+ enum { IS_CHG_NONE, IS_CHG_OFF, IS_CHG_LIMITED };
+@@ -54,6 +56,17 @@ static inline int is_chg_apply(int chgmode, int allow, unsigned int *cap, unsign
+ 	return IS_CHG_LIMITED;
+ }
+ 
++/* the charging mode's start window: stage 4's default is wider (vl4_default); narrowed, never widened */
++static inline void is_chg_window(int limited, int *t_min, int *t_max)
++{
++	if (!limited)
++		return;
++	if (*t_min < IS_CHG_T_MIN)
++		*t_min = IS_CHG_T_MIN;
++	if (*t_max > IS_CHG_T_MAX)
++		*t_max = IS_CHG_T_MAX;
++}
++
+ static inline int is_chg_end(int limited, int soc)
+ {
+ 	return limited && soc >= IS_CHG_END_SOC;
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+index b94dd3c2bd268..162c957d79bac 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
++++ b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+@@ -133,8 +133,8 @@ MODULE_PARM_DESC(hold_s, "longest time the pumps run, s: stage 3 1..300 with pum
+ MODULE_PARM_DESC(conn_max_c, "connector temperature limit, whole C, 1..80 (default 60, stock 80)");
+ MODULE_PARM_DESC(soc_min, "start window: lowest state of charge, % (stage 3: 30, stage 4: 0)");
+ MODULE_PARM_DESC(soc_max, "start window: highest state of charge, % (stage 3: 60, stage 4: 80)");
+-MODULE_PARM_DESC(temp_min, "start window: lowest battery temperature, 0.1 C (stage 3: 200, stage 4: 210)");
+-MODULE_PARM_DESC(temp_max, "start window: highest battery temperature, 0.1 C (default 350)");
++MODULE_PARM_DESC(temp_min, "start window: lowest battery temperature, 0.1 C (stage 3: 200, stage 4: 160, stock's curve below 210; charging mode: 210)");
++MODULE_PARM_DESC(temp_max, "start window: highest battery temperature, 0.1 C (stage 3: 350, stage 4: 440, stock's curve above 350; charging mode: 350)");
+ MODULE_PARM_DESC(stock_start, "stage 3: stock's start pattern (UCP and soft-start timeout off until IBUS > 600 mA); 0 = UCP stays on, those two writes are refused");
+ module_param(start_delay_ms, uint, 0644);
+ module_param(stop_wait_ms, uint, 0644);
+@@ -1688,6 +1688,7 @@ static int __init vooc_init(void)
+ 		temp_max = vl4_default(stage, V4D_T_MAX);
+ 	/* iceland: the charging-mode profile lowers the limits before the driver's own parameter checks (never raises one) */
+ 	chg_prof = is_chg_apply(chgmode, chgmode_allow, &cap_100ma, &soc_max, &conn_max_c);
++	is_chg_window(chg_prof == IS_CHG_LIMITED, &temp_min, &temp_max);	/* iceland: the charging mode keeps 21.0 .. 35.0 C */
+ 	if (!is_hwd_ok(hostwdt_s)) {
+ 		pr_err("refused to load: hostwdt_s %u outside %u..%u\n", hostwdt_s, IS_HWD_MIN_S, IS_HWD_MAX_S);
+ 		return -EINVAL;
+@@ -1769,7 +1770,7 @@ static int __init vooc_init(void)
+ 	pr_info("stage %u, pumps %u, autostart %d\n", stage, pumps, auto_start);
+ 	pr_info("host watchdog %u s; charging mode %s\n", hostwdt_s,	/* iceland */
+ 		chg_prof == IS_CHG_NONE ? "no" : chg_prof == IS_CHG_OFF ? "yes: sessions off (chgmode_allow=0)" :
+-		"yes: ask <= 5.0 A, start <= 75 %, end 80 %, connector 50 C");
++		"yes: ask <= 5.0 A, start <= 75 % and at 21.0 .. 35.0 C, end 80 %, connector 50 C");
+ 	return 0;
+ rm:
+ 	debugfs_remove_recursive(M.dir);
+diff --git a/drivers/power/supply/iceland-supervooc/tests/check-construct.py b/drivers/power/supply/iceland-supervooc/tests/check-construct.py
+index 6ed01a40f84e5..729be2160a678 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/check-construct.py
++++ b/drivers/power/supply/iceland-supervooc/tests/check-construct.py
+@@ -134,6 +134,9 @@ def check(src):
+     need(all(x in vi for x in ("alloc_workqueue(", "wakeup_source_register(", "arm |= auto_start;", "pumps = 2;", "vl4_params(", "vl4_auto_params(", "destroy_workqueue(M.q);", "wakeup_source_unregister(M.ws);")) and
+          re.search(r"if \(auto_start && !atomic_cmpxchg\(&M\.busy, 0, 1\)\) \{\s+M\.from_arm = true;\s+queue_work\(M\.q, &M\.work\);", vi) and
+          all(("%s = vl4_default(" % n) in vi for n in ("cap_100ma", "hold_s", "soc_min", "soc_max", "temp_min", "temp_max")), "vooc_init: queue, wakeup source, defaults, auto")
++    # iceland: the charging mode keeps its 21.0 .. 35.0 C window, applied once, after the defaults and the profile
++    cw = "\tis_chg_window(chg_prof == IS_CHG_LIMITED, &temp_min, &temp_max);"
++    need(src.count("is_chg_window(") == 1 and 0 <= vi.find("temp_max = vl4_default(") < vi.find("chg_prof = is_chg_apply(") < vi.find(cw), "vooc_init: the charging-mode window")
+     ve = f.get("vooc_exit", "")
+     need(0 <= ve.find("debugfs_remove_recursive") < ve.find("power_supply_unreg_notifier") < ve.find("cancel_work_sync(&M.work)") < ve.find("destroy_workqueue(M.q)") < ve.find("wakeup_source_unregister(M.ws)") and
+          ve.count("cancel_delayed_work_sync(&M.rearm)") == 2, "vooc_exit: order of the teardown")
+diff --git a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+index 5a7758766a6c8..f7601c44ca3fd 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
++++ b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+@@ -376,13 +376,18 @@ MUTS = [
+     one("stage 4 connector limit above stock's", "if (conn_max_c < 1 || V3_CONN_STOCK_C < conn_max_c)", "if (conn_max_c < 1 || 120 < conn_max_c)"),
+     one("auto accepted with stage 3", "return auto_start && stage != 4 ?", "return auto_start && stage < 3 ?"),
+     one("auto refused without auto", "return auto_start && stage != 4 ?", "return stage != 4 ?"),
+-    one("stage 4 default cap 72", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 72, V4_HOLD_MAX_S, 0, 80, 210, 350 }"),
+-    one("stage 4 default hold 120", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 73, 120, 0, 80, 210, 350 }"),
+-    one("stage 4 default SoC minimum 15", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 73, V4_HOLD_MAX_S, 15, 80, 210, 350 }"),
+-    one("stage 4 default SoC minimum 1", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 73, V4_HOLD_MAX_S, 1, 80, 210, 350 }"),
+-    one("stage 4 default SoC maximum 81", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 73, V4_HOLD_MAX_S, 0, 81, 210, 350 }"),
+-    one("stage 4 default temperature minimum 20.0", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 200, 350 }"),
+-    one("stage 4 default temperature maximum 36.0", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 350 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 360 }"),
++    one("stage 4 default cap 72", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 72, V4_HOLD_MAX_S, 0, 80, 160, 440 }"),
++    one("stage 4 default hold 120", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, 120, 0, 80, 160, 440 }"),
++    one("stage 4 default SoC minimum 15", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 15, 80, 160, 440 }"),
++    one("stage 4 default SoC minimum 1", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 1, 80, 160, 440 }"),
++    one("stage 4 default SoC maximum 81", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 81, 160, 440 }"),
++    one("stage 4 default temperature minimum 15.9", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 159, 440 }"),
++    one("stage 4 default temperature minimum 16.1", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 161, 440 }"),
++    one("stage 4 default temperature minimum 0.1 (stock's)", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 1, 440 }"),
++    one("stage 4 default temperature minimum 21.0 (dappermint's)", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 210, 440 }"),
++    one("stage 4 default temperature maximum 44.1", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 441 }"),
++    one("stage 4 default temperature maximum 50.0 (stock's)", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 500 }"),
++    one("stage 4 default temperature maximum 43.9", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 440 }", "{ 73, V4_HOLD_MAX_S, 0, 80, 160, 439 }"),
+     one("stage 3 default cap changed", "{ V3_CAP_MAX, 120, 30, 60, 200, 350 }", "{ 20, 120, 30, 60, 200, 350 }"),
+     one("stage 3 default hold changed", "{ V3_CAP_MAX, 120, 30, 60, 200, 350 }", "{ V3_CAP_MAX, 60, 30, 60, 200, 350 }"),
+     one("stage 3 default SoC window changed", "{ V3_CAP_MAX, 120, 30, 60, 200, 350 }", "{ V3_CAP_MAX, 120, 15, 60, 200, 350 }"),
+@@ -620,6 +625,9 @@ CMUTS = [
+     ("stage 4: soc_min default not resolved", "\tif (soc_min == UNSET_U)\n\t\tsoc_min = vl4_default(stage, V4D_SOC_MIN);\n", ""),
+     ("stage 4: auto without stage 4 is not refused", "\tif (!bad)\n\t\tbad = vl4_auto_params(stage, auto_start);\n", ""),
+     # iceland: stock's temperature caps
++    ("stage 4: the charging mode takes the wide window", "\tis_chg_window(chg_prof == IS_CHG_LIMITED, &temp_min, &temp_max);", ""),
++    ("stage 4: the charging-mode window before the defaults", "\tif (temp_max == UNSET_I)\n\t\ttemp_max = vl4_default(stage, V4D_T_MAX);\n",
++     "\tis_chg_window(1, &temp_min, &temp_max);\n\tif (temp_max == UNSET_I)\n\t\ttemp_max = vl4_default(stage, V4D_T_MAX);\n"),
+     ("stage 4: the caps are not passed", "vl4_read_t(&S.v4, S.bat_soc, S.bat_mv, tdie, S.vt.bcap, S.vt.ccap)", "vl4_read_t(&S.v4, S.bat_soc, S.bat_mv, tdie, V4_NO_CAP, V4_NO_CAP)"),
+     ("stage 4: the session starts without the caps", "vl4_init_t(&S.v4, cap_100ma, S.bat_soc, S.vt.bcap, S.vt.ccap)", "vl4_init_t(&S.v4, cap_100ma, S.bat_soc, V4_NO_CAP, V4_NO_CAP)"),
+     ("stage 4: a missing case temperature does not end", "\t\tset_end(\"no case temperature reading (horae-shell / shell-thermal) on 3 reads\");\n\t\treturn -ENODATA;",
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_safety.c b/drivers/power/supply/iceland-supervooc/tests/test_safety.c
+index 83fb1be1d7cd7..eb44de1916021 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/test_safety.c
++++ b/drivers/power/supply/iceland-supervooc/tests/test_safety.c
+@@ -30,6 +30,22 @@ int main(void)
+ 	CHECK(is_chg_apply(1, 1, &cap, &soc, &conn) == IS_CHG_LIMITED && cap == 50 && soc == 75 && conn == 50, "charging mode limits");
+ 	cap = 30; soc = 60; conn = 45;
+ 	CHECK(is_chg_apply(1, 1, &cap, &soc, &conn) == IS_CHG_LIMITED && cap == 30 && soc == 60 && conn == 45, "lower values kept");
++	/* iceland: the charging mode's start window stays 21.0 .. 35.0 C; narrower values kept, nothing outside the profile */
++	{
++		int lo = 1, hi = 440;
++
++		is_chg_window(1, &lo, &hi);
++		CHECK(lo == 210 && hi == 350, "charging mode window %d..%d", lo, hi);
++		lo = 250; hi = 300;
++		is_chg_window(1, &lo, &hi);
++		CHECK(lo == 250 && hi == 300, "narrower window kept %d..%d", lo, hi);
++		lo = 209; hi = 351;
++		is_chg_window(1, &lo, &hi);
++		CHECK(lo == 210 && hi == 350, "one step outside %d..%d", lo, hi);
++		lo = 1; hi = 440;
++		is_chg_window(0, &lo, &hi);
++		CHECK(lo == 1 && hi == 440, "normal boot untouched %d..%d", lo, hi);
++	}
+ 	/* the end: 80 % only with the limited profile */
+ 	for (soc_i = 0; soc_i <= 100; soc_i++) {
+ 		CHECK(is_chg_end(1, soc_i) == (soc_i >= 80), "limited end at %d %%", soc_i);
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_stage4.c b/drivers/power/supply/iceland-supervooc/tests/test_stage4.c
+index 49bfdfee2c23a..54a66c2d1a8e1 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/test_stage4.c
++++ b/drivers/power/supply/iceland-supervooc/tests/test_stage4.c
+@@ -627,8 +627,15 @@ static void params(void)
+ 
+ static void defaults(void)
+ {
+-	CHECK(vl4_default(4, 0) == 73 && vl4_default(4, 1) == 4500 && vl4_default(4, 2) == 0 && vl4_default(4, 3) == 80 && vl4_default(4, 4) == 210 && vl4_default(4, 5) == 350,
++	/* iceland: the start window toward stock's, 16.0 .. 44.0 C (stock's curve in the new parts); dappermint: 21.0 .. 35.0 C */
++	CHECK(vl4_default(4, 0) == 73 && vl4_default(4, 1) == 4500 && vl4_default(4, 2) == 0 && vl4_default(4, 3) == 80 && vl4_default(4, 4) == 160 && vl4_default(4, 5) == 440,
+ 	      "stage 4 defaults");
++	{
++		struct vl3_g g = { 40, 0, 3900, 30, 0, 80, vl4_default(4, 4), vl4_default(4, 5), 60, 73, 1 };
++
++		for (g.t = -20; g.t <= 460; g.t++)
++			CHECK((vl3_gate(&g) == 0) == (g.t >= 160 && g.t <= 440), "stage 4 default window at %d", g.t);
++	}
+ 	CHECK(vl4_default(3, 0) == 13 && vl4_default(3, 1) == 120 && vl4_default(3, 2) == 30 && vl4_default(3, 3) == 60 && vl4_default(3, 4) == 200 && vl4_default(3, 5) == 350,
+ 	      "stage 3 defaults are the old ones");
+ 	CHECK(vl4_default(2, 0) == 13 && vl4_default(2, 1) == 120 && vl4_default(2, 2) == 30 && vl4_default(2, 3) == 60 && vl4_default(2, 4) == 200 && vl4_default(2, 5) == 350,
+diff --git a/drivers/power/supply/iceland-supervooc/vooc_logic.h b/drivers/power/supply/iceland-supervooc/vooc_logic.h
+index 3550f2a217177..eaa23f149bc2b 100644
+--- a/drivers/power/supply/iceland-supervooc/vooc_logic.h
++++ b/drivers/power/supply/iceland-supervooc/vooc_logic.h
+@@ -1375,7 +1375,13 @@ enum { V4D_CAP, V4D_HOLD, V4D_SOC_MIN, V4D_SOC_MAX, V4D_T_MIN, V4D_T_MAX };
+ static inline int vl4_default(unsigned int stage, int which)
+ {
+ 	static const int s3[] = { V3_CAP_MAX, 120, 30, 60, 200, 350 };
+-	static const int s4[] = { 73, V4_HOLD_MAX_S, 0, 80, 210, 350 };
++	/*
++	 * iceland: stage 4's start window toward stock's (oplus_chg_vooc.c 1413: above vooc_low_temp 0, below vooc_high_temp 500;
++	 * oplus-chg-iceland-common.dtsi 789-790), with stock's battery curve as the cap in the new parts (iceland_vooctemp.h): from
++	 * 16.0 C (owner, 8 Dec 2026: stock's 0.0 only after a real cool-battery test), up to the battery's own end of a session,
++	 * V3_LIM_BAT_T_MAX 44.0 C (stock: 50.0). dappermint: 21.0 .. 35.0 C.
++	 */
++	static const int s4[] = { 73, V4_HOLD_MAX_S, 0, 80, 160, 440 };
+ 
+ 	return stage == 4 ? s4[which] : s3[which];
+ }
+-- 
+2.43.0
+

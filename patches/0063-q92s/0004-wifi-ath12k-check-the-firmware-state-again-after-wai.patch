@@ -1,0 +1,84 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Christopher Griffin <christophergriffin05@gmail.com>
+Date: Thu, 10 Dec 2026 12:04:08 -0600
+Subject: [PATCH 04/23] wifi: ath12k: check the firmware state again after
+ waiting for a reset
+
+ath12k_core_reset() does nothing unless
+ATH12K_FLAG_QMI_FW_READY_COMPLETE is set. If another reset is still in
+progress, it then waits up to 20 seconds for that one to complete and
+goes on with its own reset when it does not.
+
+The recovery it waits for can fail in that time. When
+ath12k_core_qmi_firmware_ready() returns an error to
+ath12k_core_reconfigure_on_crash(), ath12k_qmi_firmware_stop() has
+cleared the flag and ath12k_hal_srng_deinit() frees the HAL memory.
+The waiting worker runs into its timeout, resets the device and powers
+it up. The FW_READY event that follows finds the flag clear and takes
+the path of a first start, which calls
+ath12k_core_qmi_firmware_ready() without ath12k_hal_srng_init(), and
+ath12k_hal_srng_setup() reads hal->srng_config, which is NULL (fault
+address 0x104):
+
+ pc : ath12k_wifi7_hal_srng_get_ring_id+0x10/0x80 [ath12k_wifi7]
+ lr : ath12k_hal_srng_setup+0x5c/0x28c [ath12k]
+ Call trace:
+  ath12k_wifi7_hal_srng_get_ring_id+0x10/0x80 [ath12k_wifi7] (P)
+  ath12k_ce_init_pipes+0x5c/0x1b8 [ath12k]
+  ath12k_core_qmi_firmware_ready+0x50/0x784 [ath12k]
+  ath12k_qmi_driver_event_work+0x26c/0x2b8 [ath12k]
+  process_one_work+0x170/0x300
+ Kernel panic - not syncing: Oops: Fatal exception
+
+Seen on QCN9274 each time the firmware crashed again while
+ath12k_core_start() was bringing it up after a crash: the second crash
+queues the second reset worker while the flag is still set, and the
+recovery fails a few seconds into its wait. Once the same sequence
+ended in ath12k_ce_send() instead, on the stale ring pointer of the
+first patch: a beacon update came between the FW_READY event and
+ath12k_ce_init_pipes().
+
+Test the flag again after the wait and leave the device alone when it
+is clear, as the function does for a reset that is queued later. The
+radio stays down, like after any other failed recovery.
+
+The change and this message were written with Claude, an AI coding
+assistant.
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Christopher Griffin <christophergriffin05@gmail.com>
+
+[ from patchwork linux-wireless 20261210-b4-ath12k-recovery-ce-rings-v1-4 (ath-next, not applied upstream yet); picked for the iceland kernel q92s ]
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/core.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index 2aa8fcabdc86a..7fdb668da5a37 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1829,6 +1829,17 @@ static void ath12k_core_reset(struct work_struct *work)
+ 			return;
+ 		}
+ 
++		/* The recovery this worker waited for may have failed in the
++		 * meantime. Then it has shut the firmware down and freed the
++		 * HAL memory, and the device cannot be reset from that state.
++		 */
++		if (!test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags)) {
++			ath12k_warn(ab, "ignore reset dev flags 0x%lx\n",
++				    ab->dev_flags);
++			atomic_dec(&ab->reset_count);
++			return;
++		}
++
+ 		ab->reset_fail_timeout = jiffies + ATH12K_RESET_FAIL_TIMEOUT_HZ;
+ 		/* Record the continuous recovery fail count when recovery failed*/
+ 		fail_cont_count = atomic_inc_return(&ab->fail_cont_count);
+-- 
+2.43.0
+

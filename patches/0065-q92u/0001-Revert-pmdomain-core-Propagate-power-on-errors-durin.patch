@@ -1,0 +1,142 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 15 Dec 2026 07:48:55 +0200
+Subject: [PATCH 1/2] Revert "pmdomain: core: Propagate power-on errors during
+ system resume"
+
+This reverts commit d3f0769e603495c170873cd426d0f9e88b35fba7.
+
+On the OnePlus Pad 4 every s2idle resume on q92t logged 11 x "genpd
+genpd:N:<dev>: PM: failed to resume noirq: error -13" for the camcc /
+videocc GDSC consumers (csiphy4/5 952b000/952d000, camss 9253000,
+iris 2000000) and left suspend_stats last_failed_dev at
+genpd:2:9253000.isp (kit run-1215-072348, P1: 55 lines over 5 cycles;
+q92r 0 over 5 cycles).
+
+The -EACCES comes from our gdsc_enable() hold of the clock controller
+("clk: qcom: gdsc: keep the clock controller active while a GDSC is on"):
+in the noirq phase runtime PM of a runtime-suspended camcc / videocc is
+disabled, so pm_runtime_resume_and_get() fails before the GDSC is
+switched. q92r ignored that error (the genpd status read ON, the next
+genpd power-off work corrects it); this commit made genpd report it.
+
+Revert for the default kernel until the GDSC hold is reworked to work
+in the noirq phase; then this commit can come back.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/pmdomain/core.c | 56 ++++++++---------------------------------
+ 1 file changed, 10 insertions(+), 46 deletions(-)
+
+diff --git a/drivers/pmdomain/core.c b/drivers/pmdomain/core.c
+index 00211ed76d4aa..4e0a76f1f08fc 100644
+--- a/drivers/pmdomain/core.c
++++ b/drivers/pmdomain/core.c
+@@ -1586,19 +1586,17 @@ static void genpd_sync_power_off(struct generic_pm_domain *genpd, bool use_lock,
+  * @use_lock: use the lock.
+  * @depth: nesting count for lockdep.
+  *
+- * Noirq callers must hold the domain lock as callbacks may run asynchronously.
+- * Also used in syscore, cpuidle and CPU hotplug paths.
+- *
+- * Return: 0 on success or the power-on error.
++ * This function is only called in "noirq" and "syscore" stages of system power
++ * transitions. The "noirq" callbacks may be executed asynchronously, thus in
++ * these cases the lock must be held.
+  */
+-static int genpd_sync_power_on(struct generic_pm_domain *genpd,
+-			       bool use_lock, unsigned int depth)
++static void genpd_sync_power_on(struct generic_pm_domain *genpd, bool use_lock,
++				unsigned int depth)
+ {
+ 	struct gpd_link *link;
+-	int ret;
+ 
+ 	if (genpd_status_on_unlocked(genpd))
+-		return 0;
++		return;
+ 
+ 	list_for_each_entry(link, &genpd->child_links, child_node) {
+ 		genpd_sd_counter_inc(link->parent);
+@@ -1606,40 +1604,14 @@ static int genpd_sync_power_on(struct generic_pm_domain *genpd,
+ 		if (use_lock)
+ 			genpd_lock_nested(link->parent, depth + 1);
+ 
+-		ret = genpd_sync_power_on(link->parent, use_lock, depth + 1);
++		genpd_sync_power_on(link->parent, use_lock, depth + 1);
+ 
+ 		if (use_lock)
+ 			genpd_unlock(link->parent);
+-
+-		if (ret) {
+-			genpd_sd_counter_dec(link->parent);
+-			goto err;
+-		}
+ 	}
+ 
+-	ret = _genpd_power_on(genpd, false);
+-	if (ret)
+-		goto err;
+-
++	_genpd_power_on(genpd, false);
+ 	genpd->status = GENPD_STATE_ON;
+-
+-	return 0;
+-
+- err:
+-	list_for_each_entry_continue_reverse(link,
+-					     &genpd->child_links,
+-					     child_node) {
+-		genpd_sd_counter_dec(link->parent);
+-
+-		if (use_lock)
+-			genpd_lock_nested(link->parent, depth + 1);
+-
+-		genpd_sync_power_off(link->parent, use_lock, depth + 1);
+-		if (use_lock)
+-			genpd_unlock(link->parent);
+-	}
+-
+-	return ret;
+ }
+ 
+ /**
+@@ -1765,13 +1737,10 @@ static int genpd_finish_resume(struct device *dev,
+ 		return resume_noirq(dev);
+ 
+ 	genpd_lock(genpd);
+-	ret = genpd_sync_power_on(genpd, true, 0);
++	genpd_sync_power_on(genpd, true, 0);
+ 	genpd->suspended_count--;
+ 	genpd_unlock(genpd);
+ 
+-	if (ret)
+-		return ret;
+-
+ 	if (genpd->dev_ops.stop && genpd->dev_ops.start &&
+ 	    !pm_runtime_status_suspended(dev)) {
+ 		ret = genpd_start_dev(genpd, dev);
+@@ -1892,7 +1861,6 @@ static void genpd_switch_state(struct device *dev, bool suspend)
+ {
+ 	struct generic_pm_domain *genpd;
+ 	bool use_lock;
+-	int ret;
+ 
+ 	genpd = dev_to_genpd_safe(dev);
+ 	if (!genpd)
+@@ -1907,11 +1875,7 @@ static void genpd_switch_state(struct device *dev, bool suspend)
+ 		genpd->suspended_count++;
+ 		genpd_sync_power_off(genpd, use_lock, 0);
+ 	} else {
+-		ret = genpd_sync_power_on(genpd, use_lock, 0);
+-		if (ret)
+-			pr_err("Failed to resume PM domain %s: %d\n",
+-			       genpd->name, ret);
+-
++		genpd_sync_power_on(genpd, use_lock, 0);
+ 		genpd->suspended_count--;
+ 	}
+ 
+-- 
+2.43.0
+

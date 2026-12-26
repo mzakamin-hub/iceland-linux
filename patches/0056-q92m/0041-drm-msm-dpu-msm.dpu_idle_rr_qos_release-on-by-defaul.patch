@@ -1,0 +1,48 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: iceland-builder <mzak@iceland-builder>
+Date: Tue, 8 Dec 2026 04:24:48 +0200
+Subject: [PATCH 41/48] drm/msm/dpu: msm.dpu_idle_rr_qos_release on by default
+
+While every enabled CRTC sits at its idle refresh rate (30 Hz after 1 s
+without a commit, the iceland default), no frame is paced by the MDSS
+interrupt, but msm.dpu_irq_cpu_latency_us (500 us) still keeps that CPU,
+its cluster and the system power domain out of the deep idle states.
+The switch drops the request at the idle rate and restores it before
+the return to the mode rate is written (prepare_for_kickoff, input raise,
+encoder disable, another CRTC enabled).
+
+Measured on the tablet, screen on and idle: q91c 1698 -> 1653 mW (-45
+mW, -2.7 %); q91e under the small USB vote 2193 -> 2104 mW (-4.1 %);
+q91e full vote -26 mW (-1.2 %, capped by the DDR floor). Wake-cycle
+counters (underruns, stalls, frame-done timeouts) were unchanged in those
+runs. It was reverted on 7 Nov only together with the USB small vote
+whose glitch the owner saw; it was never tested alone for the glitch,
+and it changes a CPU latency request, not a bus vote.
+
+Default on; it acts only with msm.dpu_idle_refresh_ms set (iceland
+default), and msm.dpu_idle_rr_qos_release=0 (runtime) restores the
+constant request.
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index f13a7057c9334..3261669efc8a4 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -384,10 +384,10 @@ MODULE_PARM_DESC(dpu_idle_refresh_hz,
+  * dpu_kms_irq_cpu_latency_idle()); the next commit or input event restores
+  * it before the return to the mode rate is written. Read at every drop.
+  */
+-static bool dpu_idle_rr_qos_release;
++static bool dpu_idle_rr_qos_release = true;
+ module_param(dpu_idle_rr_qos_release, bool, 0644);
+ MODULE_PARM_DESC(dpu_idle_rr_qos_release,
+-		 "Release the msm.dpu_irq_cpu_latency_us limit while every enabled CRTC runs at its idle refresh rate (default: off)");
++		 "Release the msm.dpu_irq_cpu_latency_us limit while every enabled CRTC runs at its idle refresh rate (default: on; acts only with msm.dpu_idle_refresh_ms)");
+ 
+ /*
+  * An idle video mode encoder (no frame for IDLE_TIMEOUT) used to drop its
+-- 
+2.43.0
+
