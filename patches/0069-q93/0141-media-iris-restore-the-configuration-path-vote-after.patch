@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0200
+Subject: [PATCH 141/200] media: iris: restore the configuration path vote
+ after power off
+
+Problem and idea: SunUEFI 0565 (Signed-off-by) and EvilBorsch b99baed3f45f (none). Written small for our icc_ib_multiplier code: iris_unset_icc_bw() clears all paths, iris_set_icc_bw() only restored video-mem.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_resources.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_resources.c b/drivers/media/platform/qcom/iris/iris_resources.c
+index 752b1e81b1106..56b83ff198b64 100644
+--- a/drivers/media/platform/qcom/iris/iris_resources.c
++++ b/drivers/media/platform/qcom/iris/iris_resources.c
+@@ -21,7 +21,7 @@ int iris_set_icc_bw(struct iris_core *core, unsigned long icc_bw)
+ 	u32 icc_ib_multiplier = core->iris_platform_data->icc_ib_multiplier;
+ 	unsigned long bw_kbps = 0, bw_prev = 0;
+ 	const struct icc_info *icc_tbl;
+-	int ret = 0, i;
++	int i;
+ 
+ 	icc_tbl = core->iris_platform_data->icc_tbl;
+ 
+@@ -33,14 +33,18 @@ int iris_set_icc_bw(struct iris_core *core, unsigned long icc_bw)
+ 			bw_kbps = clamp_t(typeof(bw_kbps), bw_kbps,
+ 					  icc_tbl[i].bw_min_kbps, icc_tbl[i].bw_max_kbps);
+ 
++			/* bw_prev is 0 after iris_unset_icc_bw(): set all paths then */
+ 			if (abs(bw_kbps - bw_prev) < BW_THRESHOLD && bw_prev)
+-				return ret;
++				return 0;
+ 
+ 			core->icc_tbl[i].avg_bw = bw_kbps;
+ 			core->icc_tbl[i].peak_bw = bw_kbps * icc_ib_multiplier;
+ 
+ 			core->power.icc_bw = bw_kbps;
+-			break;
++		} else {
++			/* iris_unset_icc_bw() cleared it */
++			core->icc_tbl[i].avg_bw = icc_tbl[i].bw_min_kbps;
++			core->icc_tbl[i].peak_bw = 0;
+ 		}
+ 	}
+ 
+-- 
+2.43.0
+

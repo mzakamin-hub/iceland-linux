@@ -1,0 +1,94 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:57:10 +0200
+Subject: [PATCH 104/200] dt-bindings: phy: qcom,snps-eusb2-repeater: add
+ tuning for host mode
+
+The right transmit and receive settings of the repeater depend on the
+role of the port: as a device it has a PC with a cable in front of it, as
+a host a stick, a hub or a dock. Qualcomm's own driver has a second list of
+register values for host mode (qcom,host-param-override-seq), and OnePlus
+uses it on the Pad 4.
+
+Add a property for host mode next to each of the existing ones. A value
+for host mode needs the one for device mode as well, because the driver
+has to go back to it when the role changes.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../phy/qcom,snps-eusb2-repeater.yaml         | 52 +++++++++++++++++++
+ 1 file changed, 52 insertions(+)
+
+diff --git a/Documentation/devicetree/bindings/phy/qcom,snps-eusb2-repeater.yaml b/Documentation/devicetree/bindings/phy/qcom,snps-eusb2-repeater.yaml
+index 7d6c9546b6490..5d99e741ffe43 100644
+--- a/Documentation/devicetree/bindings/phy/qcom,snps-eusb2-repeater.yaml
++++ b/Documentation/devicetree/bindings/phy/qcom,snps-eusb2-repeater.yaml
+@@ -74,6 +74,55 @@ properties:
+     maximum: 1000
+     multipleOf: 1000
+ 
++  qcom,host-tune-usb2-disc-thres:
++    $ref: /schemas/types.yaml#/definitions/uint8
++    description:
++      High-Speed disconnect threshold while the port is a USB host. The
++      property without "host-" applies otherwise. The same goes for the other
++      properties of this kind.
++    minimum: 0
++    maximum: 7
++
++  qcom,host-tune-usb2-amplitude:
++    $ref: /schemas/types.yaml#/definitions/uint8
++    description: High-Speed transmit amplitude in host mode
++    minimum: 0
++    maximum: 15
++
++  qcom,host-tune-usb2-preem:
++    $ref: /schemas/types.yaml#/definitions/uint8
++    description: High-Speed TX pre-emphasis tuning in host mode
++    minimum: 0
++    maximum: 7
++
++  qcom,host-tune-res-fsdif:
++    $ref: /schemas/types.yaml#/definitions/uint8
++    description: FS Differential TX Output Resistance Tuning in host mode
++    minimum: 0
++    maximum: 7
++
++  qcom,host-tune-usb2-slew:
++    $ref: /schemas/types.yaml#/definitions/uint8
++    description: High-Speed TX slew rate tuning in host mode
++    minimum: 0
++    maximum: 7
++
++  qcom,host-squelch-detector-bp:
++    description:
++      Threshold used to detect valid high-speed data in host mode.
++    minimum: -6000
++    maximum: 1000
++    multipleOf: 1000
++
++# A value for host mode has to be taken back when the port becomes a device
++dependencies:
++  qcom,host-tune-usb2-disc-thres: [ "qcom,tune-usb2-disc-thres" ]
++  qcom,host-tune-usb2-amplitude: [ "qcom,tune-usb2-amplitude" ]
++  qcom,host-tune-usb2-preem: [ "qcom,tune-usb2-preem" ]
++  qcom,host-tune-res-fsdif: [ "qcom,tune-res-fsdif" ]
++  qcom,host-tune-usb2-slew: [ "qcom,tune-usb2-slew" ]
++  qcom,host-squelch-detector-bp: [ "qcom,squelch-detector-bp" ]
++
+ required:
+   - compatible
+   - reg
+@@ -94,6 +143,9 @@ examples:
+         compatible = "qcom,pm8550b-eusb2-repeater";
+         reg = <0xfd00>;
+         #phy-cells = <0>;
++
++        qcom,tune-usb2-preem = /bits/ 8 <3>;
++        qcom,host-tune-usb2-preem = /bits/ 8 <5>;
+       };
+     };
+ ...
+-- 
+2.43.0
+

@@ -1,0 +1,166 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Date: Fri, 18 Dec 2026 02:49:14 +0800
+Subject: [PATCH 176/200] FROMLIST: misc: fastrpc: prevent 64-bit overflow in
+ fastrpc_get_payload_size()
+
+fastrpc_get_buff_overlaps() computes end = ptr + length without
+checking for u64 wraparound, and fastrpc_get_payload_size() accumulates
+inline invoke argument lengths and FASTRPC_ALIGN padding in a u64
+without overflow checks. Crafted inline arguments in
+FASTRPC_IOCTL_INVOKE can wrap pkt_size to a small value (smaller than
+metalen), causing fastrpc_get_args() to allocate an undersized payload
+buffer and underflow rlen = pkt_size - metalen. The subsequent
+rlen < mlen check is bypassed, leading to an out-of-bounds kernel write
+in copy_from_user() on the input path or an out-of-bounds kernel read
+in copy_to_user() on the output path.
+
+In addition, fastrpc_get_args() stored mlen in a signed int, subtracted
+alignment padding from rlen without checking rlen first, and jumped to
+bail with err == 0 when rlen < mlen.
+
+Reject ptr + length overflow in fastrpc_get_buff_overlaps(), free the
+context allocations (including ctx->args) on failure in
+fastrpc_context_alloc(), use overflow-checked arithmetic in
+fastrpc_get_payload_size() returning 0 on overflow, reject
+pkt_size < metalen in fastrpc_get_args(), widen mlen to u64, and return
+-EINVAL if remaining payload space is insufficient.
+
+Fixes: c68cfb718c8f ("misc: fastrpc: Add support for context Invoke method")
+Cc: stable@vger.kernel.org
+Signed-off-by: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Link: https://lore.kernel.org/r/20261217184916.26987-3-hujt25@mail2.sysu.edu.cn
+[iceland: posted 18 Dec 2026 (v3 2/4), not merged yet on 22 Dec 2026;
+ ported: rrpc argument of fastrpc_create_maps()]
+---
+ drivers/misc/fastrpc.c | 49 ++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 40 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 549be1354d7c3..d8ca08e355742 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -23,6 +23,7 @@
+ #include <linux/firmware/qcom/qcom_scm.h>
+ #include <uapi/misc/fastrpc.h>
+ #include <linux/of_reserved_mem.h>
++#include <linux/overflow.h>
+ #include <linux/bitfield.h>
+ #include <linux/bits.h>
+ #include <linux/bitops.h>
+@@ -830,14 +831,17 @@ static int olaps_cmp(const void *a, const void *b)
+ 	return st == 0 ? ed : st;
+ }
+ 
+-static void fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
++static int fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
+ {
+ 	u64 max_end = 0;
+ 	int i;
+ 
+ 	for (i = 0; i < ctx->nbufs; ++i) {
+ 		ctx->olaps[i].start = ctx->args[i].ptr;
+-		ctx->olaps[i].end = ctx->olaps[i].start + ctx->args[i].length;
++		if (check_add_overflow(ctx->olaps[i].start,
++				       ctx->args[i].length,
++				       &ctx->olaps[i].end))
++			return -EINVAL;
+ 		ctx->olaps[i].raix = i;
+ 	}
+ 
+@@ -864,6 +868,8 @@ static void fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
+ 			max_end = ctx->olaps[i].end;
+ 		}
+ 	}
++
++	return 0;
+ }
+ 
+ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
+@@ -906,7 +912,14 @@ static struct fastrpc_invoke_ctx *fastrpc_context_alloc(
+ 			return ERR_PTR(-ENOMEM);
+ 		}
+ 		memcpy(ctx->args, args, ctx->nscalars * sizeof(*args));
+-		fastrpc_get_buff_overlaps(ctx);
++		ret = fastrpc_get_buff_overlaps(ctx);
++		if (ret) {
++			kfree(ctx->args);
++			kfree(ctx->olaps);
++			kfree(ctx->maps);
++			kfree(ctx);
++			return ERR_PTR(ret);
++		}
+ 	}
+ 
+ 	/* Released in fastrpc_context_put() */
+@@ -1292,13 +1305,21 @@ static u64 fastrpc_get_payload_size(struct fastrpc_invoke_ctx *ctx, int metalen)
+ 	size = ALIGN(metalen, FASTRPC_ALIGN);
+ 	for (oix = 0; oix < ctx->nbufs; oix++) {
+ 		int i = ctx->olaps[oix].raix;
++		u64 mlen;
+ 
+ 		if (ctx->args[i].fd == 0 || ctx->args[i].fd == -1) {
+-
+-			if (ctx->olaps[oix].offset == 0)
++			if (ctx->olaps[oix].offset == 0) {
++				if (size > U64_MAX - (FASTRPC_ALIGN - 1))
++					return 0;
+ 				size = ALIGN(size, FASTRPC_ALIGN);
++			}
+ 
+-			size += (ctx->olaps[oix].mend - ctx->olaps[oix].mstart);
++			if (check_sub_overflow(ctx->olaps[oix].mend,
++					       ctx->olaps[oix].mstart, &mlen))
++				return 0;
++
++			if (check_add_overflow(size, mlen, &size))
++				return 0;
+ 		}
+ 	}
+ 
+@@ -1400,6 +1421,8 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
+ 	inbufs = REMOTE_SCALARS_INBUFS(ctx->sc);
+ 	metalen = fastrpc_get_meta_size(ctx);
+ 	pkt_size = fastrpc_get_payload_size(ctx, metalen);
++	if (pkt_size < metalen)
++		return -EINVAL;
+ 	rrpc = fastrpc_dma_handle_rrpc(ctx->cctx);
+ 
+ 	err = fastrpc_create_maps(ctx, rrpc);
+@@ -1428,7 +1451,7 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
+ 	ctx->rpra = rpra;
+ 
+ 	for (oix = 0; oix < ctx->nbufs; ++oix) {
+-		int mlen;
++		u64 mlen;
+ 
+ 		i = ctx->olaps[oix].raix;
+ 		len = ctx->args[i].length;
+@@ -1462,14 +1485,22 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
+ 		} else {
+ 
+ 			if (ctx->olaps[oix].offset == 0) {
+-				rlen -= ALIGN(args, FASTRPC_ALIGN) - args;
++				u64 pad = ALIGN(args, FASTRPC_ALIGN) - args;
++
++				if (rlen < pad) {
++					err = -EINVAL;
++					goto bail;
++				}
++				rlen -= pad;
+ 				args = ALIGN(args, FASTRPC_ALIGN);
+ 			}
+ 
+ 			mlen = ctx->olaps[oix].mend - ctx->olaps[oix].mstart;
+ 
+-			if (rlen < mlen)
++			if (rlen < mlen) {
++				err = -EINVAL;
+ 				goto bail;
++			}
+ 
+ 			rpra[i].buf.pv = args - ctx->olaps[oix].offset;
+ 			pages[i].addr = ctx->buf->dma_addr -
+-- 
+2.43.0
+

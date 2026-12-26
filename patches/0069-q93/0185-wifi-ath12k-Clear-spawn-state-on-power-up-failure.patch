@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aaradhana Sahu <aaradhana.sahu@oss.qualcomm.com>
+Date: Wed, 16 Dec 2026 15:36:34 +0530
+Subject: [PATCH 185/200] wifi: ath12k: Clear spawn state on power-up failure
+
+The AHB power up sets spawn_state before waiting for the UserPD spawn and
+ready completions. If either wait times out, the firmware is released but
+spawn_state remains asserted.
+
+This may prevent a new low to high transition when spawning the UserPD
+again.
+
+Clear spawn_state on both timeout paths before releasing the
+firmware.
+
+Tested-on: IPQ5332 hw1.0 AHB WLAN.WBE.1.6-01342-QCAHKSWPL_SILICONZ-1
+Tested-on: QCN6432 hw1.0 AHB WLAN.WBE.1.6-01342-QCAHKSWPL_SILICONZ-1
+
+Fixes: c01d5cc9b9fe ("wifi: ath12k: Power up userPD")
+Signed-off-by: Aaradhana Sahu <aaradhana.sahu@oss.qualcomm.com>
+Reviewed-by: Vasanthakumar Thiagarajan <vasanthakumar.thiagarajan@oss.qualcomm.com>
+Reviewed-by: Baochen Qiang <baochen.qiang@oss.qualcomm.com>
+---
+ drivers/net/wireless/ath/ath12k/ahb.c | 8 ++++----
+ 1 file changed, 4 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/ahb.c b/drivers/net/wireless/ath/ath12k/ahb.c
+index e5bbfca2b2ac0..3a69dead2b31f 100644
+--- a/drivers/net/wireless/ath/ath12k/ahb.c
++++ b/drivers/net/wireless/ath/ath12k/ahb.c
+@@ -505,7 +505,7 @@ static int ath12k_ahb_power_up(struct ath12k_base *ab)
+ 	if (!time_left) {
+ 		ath12k_err(ab, "UserPD spawn wait timed out\n");
+ 		ret = -ETIMEDOUT;
+-		goto err_fw2;
++		goto err_spawn_clear;
+ 	}
+ 
+ 	time_left = wait_for_completion_timeout(&ab_ahb->userpd_ready,
+@@ -513,13 +513,13 @@ static int ath12k_ahb_power_up(struct ath12k_base *ab)
+ 	if (!time_left) {
+ 		ath12k_err(ab, "UserPD ready wait timed out\n");
+ 		ret = -ETIMEDOUT;
+-		goto err_fw2;
++		goto err_spawn_clear;
+ 	}
+ 
+-	qcom_smem_state_update_bits(ab_ahb->spawn_state, BIT(ab_ahb->spawn_bit), 0);
+-
+ 	ath12k_dbg(ab, ATH12K_DBG_AHB, "UserPD%d is now UP\n", ab_ahb->userpd_id);
+ 
++err_spawn_clear:
++	qcom_smem_state_update_bits(ab_ahb->spawn_state, BIT(ab_ahb->spawn_bit), 0);
+ err_fw2:
+ 	release_firmware(fw2);
+ err_fw:
+-- 
+2.43.0
+

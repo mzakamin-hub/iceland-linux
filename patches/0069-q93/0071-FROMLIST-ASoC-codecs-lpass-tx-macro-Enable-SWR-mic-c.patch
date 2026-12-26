@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Demeter Barna <me@fromdisposition.org>
+Date: Sat, 19 Dec 2026 18:17:21 +0000
+Subject: [PATCH 071/200] FROMLIST: ASoC: codecs: lpass-tx-macro: Enable SWR
+ mic clocks on decimator power up
+
+TX_TOP_CSR_SWR_AMIC0/1_CTL are written once, in component probe. The
+macro and dcodec clocks are released in runtime suspend, which resets
+both registers. They are volatile, so regcache_sync() does not restore
+them, and capture from a SoundWire microphone is all zeros after the
+first runtime suspend of the macro.
+
+Write them when a decimator with a SoundWire input powers up, as is
+already done for SWR_DMICn_CTL.
+
+Fixes: b9b23e72abef ("ASoC: codecs: lpass-tx-macro: switch to PM clock framework for runtime PM")
+Cc: stable@vger.kernel.org
+Signed-off-by: Demeter Barna <me@fromdisposition.org>
+Link: https://lore.kernel.org/all/20261219-lpass-tx-swr-mic-clk-v1-1-ecbab5e9a783@fromdisposition.org/
+[iceland: posted 19 Dec 2026; applies unchanged. Both microphones and the headset microphone of this tablet
+ come over SoundWire (SWR_MIC in our mixer set-up). Gain and mute are not touched. Two remarks of a review bot do
+ not concern us: a switch from DMIC to SWR_MIC in a running recording, and a system suspend in one, which
+ loses the two registers today, too]
+---
+ sound/soc/codecs/lpass-tx-macro.c | 9 ++++-----
+ 1 file changed, 4 insertions(+), 5 deletions(-)
+
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index 9f85a3d9d8054..4b0cd8f16f86e 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -1005,6 +1005,10 @@ static int tx_macro_enable_dec(struct snd_soc_dapm_widget *w,
+ 							CDC_TX_SWR_DMIC_CLK_SEL_MASK,
+ 							CDC_TX_SWR_MIC_CLK_DEFAULT);
+ 			}
++			snd_soc_component_write(component, CDC_TX_TOP_CSR_SWR_AMIC0_CTL,
++						CDC_TX_SWR_MIC_CLK_DEFAULT);
++			snd_soc_component_write(component, CDC_TX_TOP_CSR_SWR_AMIC1_CTL,
++						CDC_TX_SWR_MIC_CLK_DEFAULT);
+ 		}
+ 		snd_soc_component_write_field(component, dec_cfg_reg,
+ 					      CDC_TXn_ADC_MODE_MASK,
+@@ -2208,11 +2212,6 @@ static int tx_macro_component_probe(struct snd_soc_component *comp)
+ 
+ 	snd_soc_component_update_bits(comp, CDC_TX0_TX_PATH_SEC7, 0x3F,
+ 				      0x0A);
+-	/* Enable swr mic0 and mic1 clock */
+-	snd_soc_component_write(comp, CDC_TX_TOP_CSR_SWR_AMIC0_CTL,
+-				CDC_TX_SWR_MIC_CLK_DEFAULT);
+-	snd_soc_component_write(comp, CDC_TX_TOP_CSR_SWR_AMIC1_CTL,
+-				CDC_TX_SWR_MIC_CLK_DEFAULT);
+ 
+ 	return 0;
+ }
+-- 
+2.43.0
+

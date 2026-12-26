@@ -1,0 +1,103 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:48:00 +0200
+Subject: [PATCH 090/200] iio: adc: qcom-spmi-adc5-gen3: leave out only the
+ channel that is wrong
+
+One channel node that the driver cannot use, for example a channel number
+that is not in its table, made the whole probe fail. On the OnePlus Pad 4
+this converter reads every thermistor: with it go the temperature limits
+of the case and the board, and the check of the USB-C connector without
+which neither the battery guard nor the fast charging driver works
+properly. A typo in one node should not cost all of that.
+
+A channel number that is there twice is such a node, too: the IIO core would
+refuse the whole device.
+
+Report such a node, leave it out and register the rest. A consumer that
+asks for the missing channel gets an error from the lookup, and its
+thermal zone is not registered. The limit for the number of monitored
+channels counts only the channels that are kept. With a correct device
+tree nothing changes.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/iio/adc/qcom-spmi-adc5-gen3.c | 31 ++++++++++++++++++++++-----
+ 1 file changed, 26 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/iio/adc/qcom-spmi-adc5-gen3.c b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+index ddd06e8116b82..b2f1701f05db4 100644
+--- a/drivers/iio/adc/qcom-spmi-adc5-gen3.c
++++ b/drivers/iio/adc/qcom-spmi-adc5-gen3.c
+@@ -517,6 +517,7 @@ static int adc5_gen3_get_fw_channel_data(struct adc5_chip *adc,
+ 					 struct fwnode_handle *fwnode)
+ {
+ 	const char *name = fwnode_get_name(fwnode);
++	const struct adc5_channel_prop *other;
+ 	const struct adc5_data *data;
+ 	u32 chan, value, sid, bus_index;
+ 	struct device *dev = adc->dev;
+@@ -547,6 +548,14 @@ static int adc5_gen3_get_fw_channel_data(struct adc5_chip *adc,
+ 	prop->common_props.channel = chan;
+ 	prop->common_props.sid = sid;
+ 
++	/* The IIO core refuses the whole device when a channel is there twice */
++	for (other = adc->chan_props; other < prop; other++)
++		if (ADC5_GEN4_V_CHAN(other->common_props) ==
++		    ADC5_GEN4_V_CHAN(prop->common_props))
++			return dev_err_probe(dev, -EEXIST,
++					     "%s has the channel number of %s\n",
++					     name, other->common_props.label);
++
+ 	if (fwnode_property_read_bool(fwnode, "qcom,adc5-gen4")) {
+ 		prop->common_props.generation = ADC5_GEN4;
+ 		data = &adc5_gen4_data_pmic;
+@@ -613,12 +622,12 @@ static int adc5_gen3_get_fw_channel_data(struct adc5_chip *adc,
+ 
+ 	prop->adc_tm = fwnode_property_read_bool(fwnode, "qcom,adc-tm");
+ 	if (prop->adc_tm) {
+-		adc->n_tm_channels++;
+-		if (adc->n_tm_channels > (adc->dev_data.num_sdams * 8 - 1))
++		if (adc->n_tm_channels >= (adc->dev_data.num_sdams * 8 - 1))
+ 			return dev_err_probe(dev, -EINVAL,
+ 					     "Number of TM nodes %u greater than channels supported:%u\n",
+-					     adc->n_tm_channels,
++					     adc->n_tm_channels + 1,
+ 					     adc->dev_data.num_sdams * 8 - 1);
++		adc->n_tm_channels++;
+ 	}
+ 
+ 	return 0;
+@@ -654,8 +663,16 @@ static int adc5_get_fw_data(struct adc5_chip *adc)
+ 
+ 	device_for_each_child_node_scoped(dev, child) {
+ 		ret = adc5_gen3_get_fw_channel_data(adc, chan_props, child);
+-		if (ret)
+-			return ret;
++		if (ret) {
++			/*
++			 * Leave out this channel only. The others may be the
++			 * thermistors that protect the device from overheating,
++			 * and whoever asks for this one gets an error.
++			 */
++			dev_err(dev, "channel %pfwP left out: %d\n", child, ret);
++			memset(chan_props, 0, sizeof(*chan_props));
++			continue;
++		}
+ 
+ 		chan_props->chip = adc;
+ 		data = chan_props->common_props.data;
+@@ -672,6 +689,10 @@ static int adc5_get_fw_data(struct adc5_chip *adc)
+ 		index++;
+ 	}
+ 
++	adc->nchannels = index;
++	if (!adc->nchannels)
++		return dev_err_probe(dev, -EINVAL, "No usable ADC channel\n");
++
+ 	return 0;
+ }
+ 
+-- 
+2.43.0
+

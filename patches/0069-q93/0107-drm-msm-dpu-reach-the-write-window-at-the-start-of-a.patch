@@ -1,0 +1,90 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:45:24 +0200
+Subject: [PATCH 107/200] drm/msm/dpu: reach the write window at the start of a
+ frame
+
+A new vertical total of a running timing (the idle refresh rate, an
+in-place front porch change) is written inside a line window. With
+msm.dpu_vfp_window=2, or when the front porch is too short for window 1,
+that window is the vertical sync and back porch at the start of a frame.
+
+It was never used. The kickoff sleeps until 300 us before the window opens,
+so it wakes up in the last lines of the frame before it. The poll that
+follows gave up at once when the line count was past the end of the window,
+which it always is there. All four tries were used up within a few
+microseconds, and then the write was made anyway: in the last active lines
+of the old frame, the place the window is meant to avoid.
+
+Go by the distance instead. Keep polling while the window opens within the
+poll time (600 us), also across the end of the frame, and give up at once
+when it is further away than that.
+
+The default (window 1, the end of the front porch) writes at the same place
+as before. Only one case differs: a wake-up that came too late for the
+window no longer polls for 600 us with interrupts off before it waits for
+the next frame.
+
+Found by reading the code. The next commit writes in this window.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c | 25 +++++++++++++++------
+ 1 file changed, 18 insertions(+), 7 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+index d22dd25be6fc9..4fb73b47f8108 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_encoder.c
+@@ -756,22 +756,33 @@ static void dpu_idle_rr_sleep_to_window(struct dpu_encoder_virt *dpu_enc)
+ }
+ 
+ /*
+- * Poll the INTF line count into [@lo, @hi] for at most DPU_VFP_WIN_POLL_US.
+- * Return false at once when it is past @hi (the window of this frame is
+- * gone). Called with the encoder spinlock held.
++ * Poll the INTF line count into [@lo, @hi] of a timing of @run lines for at
++ * most DPU_VFP_WIN_POLL_US. A window at the start of a frame is reached from
++ * the last lines of the frame before it. Return false at once when the window
++ * is further away than the poll lasts: the one of this frame is gone. Called
++ * with the encoder spinlock held.
+  */
+ static bool dpu_idle_rr_poll_window(struct dpu_encoder_virt *dpu_enc,
+-				    u32 lo, u32 hi, int *line)
++				    u32 run, u32 lo, u32 hi, int *line)
+ {
++	const struct drm_display_mode *m = &dpu_enc->idle_rr.mode;
+ 	struct dpu_encoder_phys *master = dpu_enc->cur_master;
+ 	ktime_t end = ktime_add_us(ktime_get(), DPU_VFP_WIN_POLL_US);
++	int ahead;
+ 
+ 	do {
+ 		*line = master->ops.get_line_count(master);
+-		if (*line < 0 || *line > hi)
++		if (*line < 0)
+ 			return false;
+-		if (*line >= lo)
++		if (*line >= lo && *line <= hi)
+ 			return true;
++
++		ahead = (int)lo - *line;
++		if (ahead < 0)
++			ahead += run;
++		if (ahead < 0 || (u64)ahead * m->htotal * 1000 >
++				 (u64)DPU_VFP_WIN_POLL_US * m->clock)
++			return false;
+ 		udelay(1);
+ 	} while (ktime_before(ktime_get(), end));
+ 
+@@ -801,7 +812,7 @@ static int dpu_idle_rr_write_in_window(struct dpu_encoder_virt *dpu_enc,
+ 		dpu_idle_rr_avoid_frame_start(dpu_enc, idle->mode.vtotal,
+ 					      idle->idle_vtotal);
+ 		line = master->ops.get_line_count(master);
+-	} else if (!dpu_idle_rr_poll_window(dpu_enc, lo, hi, &line)) {
++	} else if (!dpu_idle_rr_poll_window(dpu_enc, run, lo, hi, &line)) {
+ 		if (tries < DPU_VFP_WIN_TRIES)
+ 			return -EAGAIN;
+ 		idle->late++;
+-- 
+2.43.0
+

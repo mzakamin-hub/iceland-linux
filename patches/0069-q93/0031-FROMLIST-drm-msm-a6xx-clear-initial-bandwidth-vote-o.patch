@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Nicola Nicodemo <nicola084@gmail.com>
+Date: Mon, 21 Dec 2026 12:15:26 +0100
+Subject: [PATCH 031/200] FROMLIST: drm/msm/a6xx: clear initial bandwidth vote
+ on GMU resume failure
+
+a6xx_gmu_resume() calls a6xx_gmu_set_initial_bw() to place an APSS
+interconnect vote via dev_pm_opp_set_opp() before booting the GMU
+firmware. If a6xx_gmu_fw_start() or a6xx_hfi_start() subsequently
+fails and jumps to disable_irq, a6xx_gmu_pm_resume() returns the error
+directly without calling a6xx_gmu_stop(), leaving the boot bandwidth
+vote pinned.
+
+Clear the vote with dev_pm_opp_set_opp(&gpu->pdev->dev, NULL) in the
+disable_irq error path of a6xx_gmu_resume(), matching a6xx_gmu_stop().
+
+Fixes: fcf9d0b7d2f5 ("drm/msm/a6xx: Add support for an interconnect path")
+Signed-off-by: Nicola Nicodemo <nicola084@gmail.com>
+Link: https://patchwork.freedesktop.org/patch/783198/
+[iceland: posted 21 Dec 2026, Reviewed-by Konrad Dybcio on the list the same day; applies unchanged. Our GMU
+ votes the bandwidth itself, so the boot vote has to go in every case]
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index 20f62c6e9938a..b439cba037c96 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -1561,6 +1561,7 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
+ disable_irq:
+ 	disable_irq(gmu->gmu_irq);
+ 	a6xx_rpmh_stop(gmu);
++	dev_pm_opp_set_opp(&gpu->pdev->dev, NULL);
+ disable_clk:
+ 	clk_bulk_disable_unprepare(gmu->nr_clocks, gmu->clocks);
+ rpm_put:
+-- 
+2.43.0
+

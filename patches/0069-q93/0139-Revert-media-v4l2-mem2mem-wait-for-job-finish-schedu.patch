@@ -1,0 +1,130 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0200
+Subject: [PATCH 139/200] Revert "media: v4l2-mem2mem: wait for job-finish
+ scheduling before freeing a context"
+
+Our own change, replaced by the next patch.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/media/v4l2-core/v4l2-mem2mem.c | 44 ++------------------------
+ include/media/v4l2-mem2mem.h           |  5 ---
+ 2 files changed, 2 insertions(+), 47 deletions(-)
+
+diff --git a/drivers/media/v4l2-core/v4l2-mem2mem.c b/drivers/media/v4l2-core/v4l2-mem2mem.c
+index bcc49e5df9231..03d9f492fbe97 100644
+--- a/drivers/media/v4l2-core/v4l2-mem2mem.c
++++ b/drivers/media/v4l2-core/v4l2-mem2mem.c
+@@ -404,21 +404,6 @@ static void v4l2_m2m_device_run_work(struct work_struct *work)
+ 	v4l2_m2m_try_run(m2m_dev);
+ }
+ 
+-/* A context is idle only when its job and scheduling tails are done. */
+-static bool v4l2_m2m_ctx_idle(struct v4l2_m2m_ctx *m2m_ctx)
+-{
+-	struct v4l2_m2m_dev *m2m_dev = m2m_ctx->m2m_dev;
+-	unsigned long flags;
+-	bool idle;
+-
+-	spin_lock_irqsave(&m2m_dev->job_spinlock, flags);
+-	idle = !(m2m_ctx->job_flags & TRANS_RUNNING) &&
+-	       !m2m_ctx->sched_tail_active;
+-	spin_unlock_irqrestore(&m2m_dev->job_spinlock, flags);
+-
+-	return idle;
+-}
+-
+ /**
+  * v4l2_m2m_cancel_job() - cancel pending jobs for the context
+  * @m2m_ctx: m2m context with jobs to be canceled
+@@ -442,6 +427,8 @@ static void v4l2_m2m_cancel_job(struct v4l2_m2m_ctx *m2m_ctx)
+ 		if (m2m_dev->m2m_ops->job_abort)
+ 			m2m_dev->m2m_ops->job_abort(m2m_ctx->priv);
+ 		dprintk("m2m_ctx %p running, will wait to complete\n", m2m_ctx);
++		wait_event(m2m_ctx->finished,
++				!(m2m_ctx->job_flags & TRANS_RUNNING));
+ 	} else if (m2m_ctx->job_flags & TRANS_QUEUED) {
+ 		list_del(&m2m_ctx->queue);
+ 		m2m_ctx->job_flags &= ~(TRANS_QUEUED | TRANS_RUNNING);
+@@ -452,17 +439,6 @@ static void v4l2_m2m_cancel_job(struct v4l2_m2m_ctx *m2m_ctx)
+ 		/* Do nothing, was not on queue/running */
+ 		spin_unlock_irqrestore(&m2m_dev->job_spinlock, flags);
+ 	}
+-
+-	/*
+-	 * Wait for the running job, if any, and its scheduling tail.
+-	 * TRANS_ABORT prevents new jobs from being queued.  A job that
+-	 * was already running may still finish and register its tail;
+-	 * the idle check covers both states.
+-	 *
+-	 * As with the original cancellation path, progress depends on
+-	 * the active job eventually completing or being aborted.
+-	 */
+-	wait_event(m2m_ctx->finished, v4l2_m2m_ctx_idle(m2m_ctx));
+ }
+ 
+ /*
+@@ -477,8 +453,6 @@ static void v4l2_m2m_schedule_next_job(struct v4l2_m2m_dev *m2m_dev,
+ 	 * allow more than one job on the job_queue per instance, each has
+ 	 * to be scheduled separately after the previous one finishes.
+ 	 */
+-	unsigned long flags;
+-
+ 	__v4l2_m2m_try_queue(m2m_dev, m2m_ctx);
+ 
+ 	/*
+@@ -486,15 +460,6 @@ static void v4l2_m2m_schedule_next_job(struct v4l2_m2m_dev *m2m_dev,
+ 	 * but the job must be run in non-atomic context.
+ 	 */
+ 	schedule_work(&m2m_dev->job_work);
+-
+-	/*
+-	 * The scheduling tail is done with this context.
+-	 * Wake any thread waiting to close it.
+-	 */
+-	spin_lock_irqsave(&m2m_dev->job_spinlock, flags);
+-	m2m_ctx->sched_tail_active--;
+-	wake_up_all(&m2m_ctx->finished);
+-	spin_unlock_irqrestore(&m2m_dev->job_spinlock, flags);
+ }
+ 
+ /*
+@@ -510,11 +475,6 @@ static bool _v4l2_m2m_job_finish(struct v4l2_m2m_dev *m2m_dev,
+ 	}
+ 
+ 	list_del(&m2m_dev->curr_ctx->queue);
+-	/*
+-	 * The scheduling code still uses this context after TRANS_RUNNING
+-	 * is cleared. Keep it alive until that code has finished.
+-	 */
+-	m2m_dev->curr_ctx->sched_tail_active++;
+ 	m2m_dev->curr_ctx->job_flags &= ~(TRANS_QUEUED | TRANS_RUNNING);
+ 	wake_up(&m2m_dev->curr_ctx->finished);
+ 	m2m_dev->curr_ctx = NULL;
+diff --git a/include/media/v4l2-mem2mem.h b/include/media/v4l2-mem2mem.h
+index e9f390aff3664..31de25d792b98 100644
+--- a/include/media/v4l2-mem2mem.h
++++ b/include/media/v4l2-mem2mem.h
+@@ -97,10 +97,6 @@ struct v4l2_m2m_queue_ctx {
+  * @job_flags: Job queue flags, used internally by v4l2-mem2mem.c:
+  *		%TRANS_QUEUED, %TRANS_RUNNING and %TRANS_ABORT.
+  * @finished: Wait queue used to signalize when a job queue finished.
+- * @sched_tail_active: Number of in-flight job-finish scheduling tails for
+- *		this context, protected by the device job spinlock.
+- *		v4l2_m2m_cancel_job() waits for it to drop to zero before the
+- *		context can be released.
+  * @priv: Instance private data
+  *
+  * The memory to memory context is specific to a file handle, NOT to e.g.
+@@ -129,7 +125,6 @@ struct v4l2_m2m_ctx {
+ 	struct list_head		queue;
+ 	unsigned long			job_flags;
+ 	wait_queue_head_t		finished;
+-	unsigned int			sched_tail_active;
+ 
+ 	void				*priv;
+ };
+-- 
+2.43.0
+

@@ -1,0 +1,206 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Julius Bairaktaris <julius@bairaktaris.de>
+Date: Sat, 19 Dec 2026 06:59:55 +0100
+Subject: [PATCH 197/200] BACKPORT: wifi: ath12k: end a reset when the radios
+ it restarted are back (v2)
+
+ath12k_mac_op_reconfig_complete() ends a reset started by
+ath12k_core_reset() once recovery_count reaches ab->num_radios. But
+ath12k_core_post_reconfigure_recovery() halts only the hw that are
+started, and mac80211 does not call ->reconfig_complete() for a hw
+that is not open: the radios of a hw that is down never report a
+restart, so the reset never ends. That is the case for every reset of a
+device whose radios are each in a hw of their own, without MLO, while
+one of those hw is down, and for any device whose hw are all down.
+is_reset then stays set and ATH12K_FLAG_RESET_FW_READY stays set.
+Every later crash is taken for a crash during that reset's restart and
+counts as a failed recovery, and after ATH12K_RESET_MAX_FAIL_COUNT_FINAL
+of them no reset runs at all until the driver is reloaded.
+
+Count the radios of the device in the hw whose mac80211 restart reports
+back, those that ath12k_core_post_reconfigure_recovery() halts or finds
+restarting, and end the reset when that many have completed. When there
+are none, end the reset from the restart work once the firmware is
+back, as for a device that is not registered.
+
+With several devices in a group, the restart work of each device marked
+its reset before it checked that the group had started, and each one
+that found the group started restarted the hw. A device whose firmware
+crashed again before the group started then took the path for a crash
+during a restart instead of waiting for the reset in progress, and its
+reset cleared the MLO memory and powered up every device of the group
+while a partner was still booting; a restart requested by a partner
+before the device marked its reset left that reset without an end. Mark
+the reset of a device, and request the restart of the hw, only under
+ag->mutex in the restart work of the last device of the group in a reset
+to get its firmware back, once for all of them. A reset that starts
+takes the device out of that under the same mutex, and so does a
+restart work that cannot set up its firmware again for each device of
+the group, whose reset then ends as failed.
+
+Fixes: d889913205cf ("wifi: ath12k: driver for Qualcomm Wi-Fi 7 devices")
+Signed-off-by: Julius Bairaktaris <julius@bairaktaris.de>
+Link: https://lore.kernel.org/linux-wireless/20261219055956.3803827-15-julius@bairaktaris.de/
+[iceland: v2 of 19 Dec 2026, no review yet. We carry v1 ("wifi: ath12k: end a reset when the radios it restarted are
+ back"); this is the difference to it. It matters for groups of several devices, this tablet has one. Our check
+ whether the firmware is still set up is under ag->mutex now, before the new reset sets is_reset]
+---
+ drivers/net/wireless/ath/ath12k/core.c | 79 +++++++++++++++++++++-----
+ drivers/net/wireless/ath/ath12k/core.h |  2 +
+ 2 files changed, 67 insertions(+), 14 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index aaf5f8ba9c152..a41d7816dc0e8 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -1915,12 +1915,55 @@ static void ath12k_core_hw_group_reset_fail(struct ath12k_hw_group *ag)
+ 		if (!ab)
+ 			continue;
+ 
++		ab->reset_fw_back = false;
+ 		spin_lock_bh(&ab->base_lock);
+ 		ath12k_core_reset_fail(ab);
+ 		spin_unlock_bh(&ab->base_lock);
+ 	}
+ }
+ 
++/*
++ * Whether each device of @ag in a reset has its firmware back, and none
++ * waits to have its hw restarted.
++ */
++static bool ath12k_core_hw_group_reset_fw_back(struct ath12k_hw_group *ag)
++{
++	struct ath12k_base *ab;
++	int i;
++
++	lockdep_assert_held(&ag->mutex);
++
++	for (i = 0; i < ag->num_devices; i++) {
++		ab = ag->ab[i];
++		if (ab && READ_ONCE(ab->is_reset) && !ab->reset_fw_back)
++			return false;
++	}
++
++	return true;
++}
++
++/* Marks the reset of @ab, if its firmware is back, before the hw restart */
++static void ath12k_core_reset_restart_hw(struct ath12k_base *ab)
++{
++	lockdep_assert_held(&ab->ag->mutex);
++
++	if (!ab->reset_fw_back)
++		return;
++
++	ab->reset_fw_back = false;
++
++	/* No radio reports back to end a reset that restarted none */
++	spin_lock_bh(&ab->base_lock);
++	if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ||
++	    !ab->reset_radios) {
++		ath12k_core_reset_done(ab, true);
++	} else {
++		/* the reset ends once mac80211 has restarted the radios */
++		set_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags);
++	}
++	spin_unlock_bh(&ab->base_lock);
++}
++
+ static void ath12k_core_restart(struct work_struct *work)
+ {
+ 	struct ath12k_base *ab = container_of(work, struct ath12k_base, restart_work);
+@@ -1952,24 +1995,24 @@ static void ath12k_core_restart(struct work_struct *work)
+ 	}
+ 
+ 	if (ab->is_reset) {
+-		/* No radio reports back to end a reset that restarted none */
+-		spin_lock_bh(&ab->base_lock);
+-		if (!test_bit(ATH12K_FLAG_REGISTERED, &ab->dev_flags) ||
+-		    !ab->reset_radios) {
+-			ath12k_core_reset_done(ab, true);
+-		} else {
+-			/* the reset ends once mac80211 has restarted the radios */
+-			set_bit(ATH12K_FLAG_RESET_FW_READY, &ab->dev_flags);
+-		}
+-		spin_unlock_bh(&ab->base_lock);
+-
+ 		mutex_lock(&ag->mutex);
+ 
+-		if (!ath12k_core_hw_group_start_ready(ag)) {
++		ab->reset_fw_back = true;
++		if (!ath12k_core_hw_group_start_ready(ag) ||
++		    !ath12k_core_hw_group_reset_fw_back(ag)) {
+ 			mutex_unlock(&ag->mutex);
+ 			goto exit_restart;
+ 		}
+ 
++		/*
++		 * The last device of the group to come back restarts the hw
++		 * of all, once, and marks the reset of each before that.
++		 */
++		for (i = 0; i < ag->num_devices; i++) {
++			if (ag->ab[i])
++				ath12k_core_reset_restart_hw(ag->ab[i]);
++		}
++
+ 		for (i = 0; i < ag->num_hw; i++) {
+ 			ah = ath12k_ag_to_ah(ag, i);
+ 			/*
+@@ -2096,6 +2139,11 @@ static void ath12k_core_reset(struct work_struct *work)
+ 	 */
+ 	flush_work(&ab->restart_work);
+ 
++	/*
++	 * Under ag->mutex: the restart work of another device of the group
++	 * may mark the reset of this one, or restart the hw.
++	 */
++	mutex_lock(&ag->mutex);
+ 	/*
+ 	 * A previous reset that has not ended by now failed. It is ended here,
+ 	 * which counts the failure and drops its reset_count.
+@@ -2103,6 +2151,7 @@ static void ath12k_core_reset(struct work_struct *work)
+ 	spin_lock_bh(&ab->base_lock);
+ 	ath12k_core_reset_fail(ab);
+ 	spin_unlock_bh(&ab->base_lock);
++	ab->reset_fw_back = false;
+ 
+ 	/* The restart work flushed above, or the recovery this worker waited
+ 	 * for, may have failed in the meantime. Then it has shut the firmware
+@@ -2110,17 +2159,19 @@ static void ath12k_core_reset(struct work_struct *work)
+ 	 * that state.
+ 	 */
+ 	if (!test_bit(ATH12K_FLAG_QMI_FW_READY_COMPLETE, &ab->dev_flags)) {
++		mutex_unlock(&ag->mutex);
+ 		ath12k_warn(ab, "ignore reset dev flags 0x%lx\n",
+ 			    ab->dev_flags);
+ 		atomic_dec(&ab->reset_count);
+ 		return;
+ 	}
+ 
+-	ath12k_core_wait_restart_started(ag);
+-
+ 	ath12k_dbg(ab, ATH12K_DBG_BOOT, "reset starting\n");
+ 
+ 	ab->is_reset = true;
++	mutex_unlock(&ag->mutex);
++
++	ath12k_core_wait_restart_started(ag);
+ 
+ 	ath12k_coredump_collect(ab);
+ 	ath12k_core_pre_reconfigure_recovery(ab);
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index 37d091fbba267..77f6c97a1b7dc 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -1071,6 +1071,8 @@ struct ath12k_base {
+ 	atomic_t recovery_count;
+ 	/* radios of this device restarted by the current ath12k_core_reset() */
+ 	int reset_radios;
++	/* firmware back from a reset, hw not restarted yet; under ag->mutex */
++	bool reset_fw_back;
+ 	bool is_reset;
+ 	bool resuming;
+ 	/* why the early resume could not power the chip up, 0 if it did */
+-- 
+2.43.0
+

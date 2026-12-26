@@ -1,0 +1,28 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0200
+Subject: [PATCH 132/200] media: iris: reinit core_init_done before each core
+ init
+
+Idea: Y700-Next 1064 (no Signed-off-by), the part that "Tear the core down when the firmware does not become ready" lacks.
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/media/platform/qcom/iris/iris_core.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_core.c b/drivers/media/platform/qcom/iris/iris_core.c
+index 263353d7fd955..7a9ae05ee3650 100644
+--- a/drivers/media/platform/qcom/iris/iris_core.c
++++ b/drivers/media/platform/qcom/iris/iris_core.c
+@@ -95,6 +95,8 @@ int iris_core_init(struct iris_core *core)
+ 	core->iris_firmware_data->init_hfi_ops(core);
+ 	iris_session_init_caps(core);
+ 
++	/* a late answer to an earlier, timed out init must not count */
++	reinit_completion(&core->core_init_done);
+ 	ret = iris_hfi_core_init(core);
+ 	if (ret)
+ 		goto error_unload_fw;
+-- 
+2.43.0
+

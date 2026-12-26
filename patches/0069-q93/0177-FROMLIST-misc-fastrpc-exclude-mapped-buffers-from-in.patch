@@ -1,0 +1,149 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Date: Fri, 18 Dec 2026 02:49:15 +0800
+Subject: [PATCH 177/200] FROMLIST: misc: fastrpc: exclude mapped buffers from
+ inline overlap calculation
+
+fastrpc_get_buff_overlaps() merges user address ranges across all
+invoke arguments without distinguishing dma-buf-backed ("mapped",
+fd != 0 && fd != -1) arguments from inline arguments. However,
+fastrpc_get_payload_size() only reserves payload space for inline
+arguments because mapped arguments are not copied into the invoke
+payload buffer.
+
+When an inline argument overlaps a mapped argument's user virtual
+address range, the mapped argument inflates olaps[oix].offset without
+contributing any bytes to the payload buffer. fastrpc_get_args() then
+computes rpra[i].buf.pv = args - olaps[oix].offset before
+ctx->buf->virt and performs an out-of-bounds kernel write via
+copy_from_user() (or out-of-bounds read in fastrpc_put_args()).
+
+Skip mapped and zero-length arguments when computing inline overlap
+offsets in fastrpc_get_buff_overlaps() and payload size in
+fastrpc_get_payload_size(), while retaining all raix entries for
+iteration. Also verify inline copy spans remain within the inline
+payload region [ctx->buf->virt + metalen, ctx->buf->virt + pkt_size)
+in fastrpc_get_args(), and in fastrpc_put_args() read rpra[i].buf.pv
+and rpra[i].buf.len with READ_ONCE() and validate both against the
+inline payload region (excluding the metadata header) and
+ctx->args[i].length.
+
+Fixes: 25e8dfb83cda ("misc: fastrpc: take into account of overlapping buffers")
+Cc: stable@vger.kernel.org
+Signed-off-by: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Link: https://lore.kernel.org/r/20261217184916.26987-4-hujt25@mail2.sysu.edu.cn
+[iceland: posted 18 Dec 2026 (v3 3/4), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ drivers/misc/fastrpc.c | 49 ++++++++++++++++++++++++++++++++++++------
+ 1 file changed, 43 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index d8ca08e355742..edb5501157a3f 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -837,17 +837,27 @@ static int fastrpc_get_buff_overlaps(struct fastrpc_invoke_ctx *ctx)
+ 	int i;
+ 
+ 	for (i = 0; i < ctx->nbufs; ++i) {
++		ctx->olaps[i].raix = i;
++		if ((ctx->args[i].fd != 0 && ctx->args[i].fd != -1) ||
++		    !ctx->args[i].length)
++			continue;
++
+ 		ctx->olaps[i].start = ctx->args[i].ptr;
+ 		if (check_add_overflow(ctx->olaps[i].start,
+ 				       ctx->args[i].length,
+ 				       &ctx->olaps[i].end))
+ 			return -EINVAL;
+-		ctx->olaps[i].raix = i;
+ 	}
+ 
+ 	sort(ctx->olaps, ctx->nbufs, sizeof(*ctx->olaps), olaps_cmp, NULL);
+ 
+ 	for (i = 0; i < ctx->nbufs; ++i) {
++		int raix = ctx->olaps[i].raix;
++
++		if ((ctx->args[raix].fd != 0 && ctx->args[raix].fd != -1) ||
++		    !ctx->args[raix].length)
++			continue;
++
+ 		/* Falling inside previous range */
+ 		if (ctx->olaps[i].start < max_end) {
+ 			ctx->olaps[i].mstart = max_end;
+@@ -1307,7 +1317,8 @@ static u64 fastrpc_get_payload_size(struct fastrpc_invoke_ctx *ctx, int metalen)
+ 		int i = ctx->olaps[oix].raix;
+ 		u64 mlen;
+ 
+-		if (ctx->args[i].fd == 0 || ctx->args[i].fd == -1) {
++		if ((ctx->args[i].fd == 0 || ctx->args[i].fd == -1) &&
++		    ctx->args[i].length) {
+ 			if (ctx->olaps[oix].offset == 0) {
+ 				if (size > U64_MAX - (FASTRPC_ALIGN - 1))
+ 					return 0;
+@@ -1502,7 +1513,18 @@ static int fastrpc_get_args(u32 kernel, struct fastrpc_invoke_ctx *ctx)
+ 				goto bail;
+ 			}
+ 
++			if (ctx->olaps[oix].offset >
++			    args - ((uintptr_t)ctx->buf->virt + metalen)) {
++				err = -EINVAL;
++				goto bail;
++			}
++
+ 			rpra[i].buf.pv = args - ctx->olaps[oix].offset;
++			if (len > (uintptr_t)ctx->buf->virt + pkt_size -
++				  rpra[i].buf.pv) {
++				err = -EINVAL;
++				goto bail;
++			}
+ 			pages[i].addr = ctx->buf->dma_addr -
+ 					ctx->olaps[oix].offset +
+ 					(pkt_size - rlen);
+@@ -1571,6 +1593,9 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
+ 	struct fastrpc_user *fl = ctx->fl;
+ 	struct fastrpc_map *mmap = NULL;
+ 	u64 *fdlist = ctx->fdlist;
++	u64 buf_virt = (uintptr_t)ctx->buf->virt;
++	u64 buf_start = buf_virt + fastrpc_get_meta_size(ctx);
++	u64 buf_end = buf_virt + ctx->buf->size;
+ 	int i, inbufs;
+ 	int ret = 0;
+ 
+@@ -1578,17 +1603,29 @@ static int fastrpc_put_args(struct fastrpc_invoke_ctx *ctx,
+ 
+ 	for (i = inbufs; i < ctx->nbufs; ++i) {
+ 		if (!ctx->maps[i]) {
+-			void *src = (void *)(uintptr_t)rpra[i].buf.pv;
++			u64 src = READ_ONCE(rpra[i].buf.pv);
+ 			void *dst = (void *)(uintptr_t)ctx->args[i].ptr;
+-			u64 len = rpra[i].buf.len;
++			u64 len = READ_ONCE(rpra[i].buf.len);
++
++			if (!len)
++				continue;
++
++			if (len > ctx->args[i].length ||
++			    src < buf_start || src > buf_end ||
++			    len > buf_end - src) {
++				ret = -EINVAL;
++				goto cleanup_fdlist;
++			}
+ 
+ 			if (!kernel) {
+-				if (copy_to_user((void __user *)dst, src, len)) {
++				if (copy_to_user((void __user *)dst,
++						 (void *)(uintptr_t)src,
++						 len)) {
+ 					ret = -EFAULT;
+ 					goto cleanup_fdlist;
+ 				}
+ 			} else {
+-				memcpy(dst, src, len);
++				memcpy(dst, (void *)(uintptr_t)src, len);
+ 			}
+ 		}
+ 	}
+-- 
+2.43.0
+

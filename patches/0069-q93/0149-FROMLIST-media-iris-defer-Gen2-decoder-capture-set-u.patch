@@ -1,0 +1,139 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 13:55:25 +0200
+Subject: [PATCH 149/200] FROMLIST: media: iris: defer Gen2 decoder capture
+ set-up until the first sequence change
+
+FFmpeg starts streaming on the capture queue right after queueing the
+first bitstream buffer, before the firmware has parsed the stream. The
+driver then configures the raw port and queues the DPBs from the
+defaults, racing the firmware's own parsing of the first sequence.
+Depending on which side wins, the firmware either fails the session
+with a fatal error straight away, or pauses both ports on the sequence
+it parsed, which the driver turns into a resolution change: a source
+change event plus an empty capture buffer marked LAST. FFmpeg sees the
+same format it already set, takes that buffer as the end of the stream
+and stops after a frame or two. On SC7280 this breaks most of the H.264
+conformance vectors with FFmpeg and a varying set of HEVC ones.
+
+Gen1 already waits for the first sequence change before setting up the
+capture port. Do the same for Gen2. When the sequence change arrives
+and the format, crop, colorimetry and buffer count the client set up
+still fit, set capture up from the parsed parameters and keep decoding.
+Otherwise report a resolution change as before. The coded size is
+compared after the S_FMT alignment, as the firmware reports it
+unaligned.
+
+Fixes: 84e17adae3e3 ("media: iris: add support for dynamic resolution change")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261218-iris-gen1-fixes-v2-2-5eaaf1d8b652@oss.qualcomm.com
+[iceland: posted 18 Dec 2026 (v2 02/26), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ .../qcom/iris/iris_hfi_gen2_command.c         |  1 +
+ .../qcom/iris/iris_hfi_gen2_response.c        | 36 +++++++++++++++++++
+ drivers/media/platform/qcom/iris/iris_vdec.c  |  2 +-
+ drivers/media/platform/qcom/iris/iris_vdec.h  |  1 +
+ 4 files changed, 39 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+index fb7d4dbbba063..6d3cb57732840 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+@@ -1429,6 +1429,7 @@ static struct iris_inst *iris_hfi_gen2_get_instance(void)
+ 		return NULL;
+ 
+ 	out->inst.hfi_session_ops = &iris_hfi_gen2_session_ops;
++	out->inst.defer_capture_setup = true;
+ 
+ 	return &out->inst;
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index 12fca6201ff44..a73821c85ece7 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -749,19 +749,55 @@ static void iris_hfi_gen2_read_input_subcr_params(struct iris_inst *inst)
+ 	dst_q->min_reqbufs_allocation = inst->buffers[BUF_OUTPUT].min_count;
+ }
+ 
++static bool iris_hfi_gen2_capture_fits(struct iris_inst *inst,
++				       const struct v4l2_pix_format_mplane *old_ip,
++				       const struct v4l2_pix_format_mplane *old_op,
++				       const struct iris_hfi_rect_desc *old_crop)
++{
++	const struct v4l2_pix_format_mplane *ip = &inst->fmt_src->fmt.pix_mp;
++	const struct v4l2_pix_format_mplane *op = &inst->fmt_dst->fmt.pix_mp;
++	struct vb2_queue *dst_q = v4l2_m2m_get_dst_vq(inst->m2m_ctx);
++	u32 align = inst->codec == V4L2_PIX_FMT_HEVC ? 32 : 16;
++
++	return inst->state != IRIS_INST_ERROR &&
++		ALIGN(ip->width, align) == ALIGN(old_ip->width, align) &&
++		ALIGN(ip->height, align) == ALIGN(old_ip->height, align) &&
++		op->pixelformat == old_op->pixelformat &&
++		op->width == old_op->width && op->height == old_op->height &&
++		op->plane_fmt[0].bytesperline == old_op->plane_fmt[0].bytesperline &&
++		op->plane_fmt[0].sizeimage <= old_op->plane_fmt[0].sizeimage &&
++		op->colorspace == old_op->colorspace &&
++		op->xfer_func == old_op->xfer_func &&
++		op->ycbcr_enc == old_op->ycbcr_enc &&
++		op->quantization == old_op->quantization &&
++		inst->crop.left == old_crop->left && inst->crop.top == old_crop->top &&
++		inst->crop.width == old_crop->width && inst->crop.height == old_crop->height &&
++		vb2_get_num_buffers(dst_q) >= inst->buffers[BUF_OUTPUT].min_count;
++}
++
+ static int iris_hfi_gen2_handle_src_change(struct iris_inst *inst,
+ 					   struct iris_hfi_packet *pkt)
+ {
++	struct v4l2_pix_format_mplane old_ip = inst->fmt_src->fmt.pix_mp;
++	struct v4l2_pix_format_mplane old_op = inst->fmt_dst->fmt.pix_mp;
++	struct iris_hfi_rect_desc old_crop = inst->crop;
+ 	int ret;
+ 
+ 	if (pkt->port != HFI_PORT_BITSTREAM)
+ 		return 0;
+ 
++	inst->first_ipsc_received = true;
++
+ 	ret = iris_inst_sub_state_change_drc(inst);
+ 	if (ret)
+ 		return ret;
+ 
+ 	iris_hfi_gen2_read_input_subcr_params(inst);
++
++	if (inst->capture_setup_pending &&
++	    iris_hfi_gen2_capture_fits(inst, &old_ip, &old_op, &old_crop))
++		return iris_vdec_setup_pending_capture(inst);
++
+ 	iris_vdec_src_change(inst);
+ 
+ 	return 0;
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.c b/drivers/media/platform/qcom/iris/iris_vdec.c
+index 77e9f6517ca80..bf94753446489 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.c
++++ b/drivers/media/platform/qcom/iris/iris_vdec.c
+@@ -499,7 +499,7 @@ static bool iris_vdec_held_buffers_fit(struct iris_inst *inst)
+ 	return true;
+ }
+ 
+-static int iris_vdec_setup_pending_capture(struct iris_inst *inst)
++int iris_vdec_setup_pending_capture(struct iris_inst *inst)
+ {
+ 	int ret;
+ 
+diff --git a/drivers/media/platform/qcom/iris/iris_vdec.h b/drivers/media/platform/qcom/iris/iris_vdec.h
+index 5123d2a340e15..ceb0d9133a5c3 100644
+--- a/drivers/media/platform/qcom/iris/iris_vdec.h
++++ b/drivers/media/platform/qcom/iris/iris_vdec.h
+@@ -18,6 +18,7 @@ void iris_vdec_src_change(struct iris_inst *inst);
+ int iris_vdec_streamon_input(struct iris_inst *inst);
+ int iris_vdec_streamon_output(struct iris_inst *inst);
+ int iris_vdec_qbuf(struct iris_inst *inst, struct vb2_v4l2_buffer *vbuf);
++int iris_vdec_setup_pending_capture(struct iris_inst *inst);
+ int iris_vdec_start_cmd(struct iris_inst *inst);
+ int iris_vdec_stop_cmd(struct iris_inst *inst);
+ 
+-- 
+2.43.0
+

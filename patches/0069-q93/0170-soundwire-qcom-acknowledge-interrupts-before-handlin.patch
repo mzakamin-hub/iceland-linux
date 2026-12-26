@@ -1,0 +1,62 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0200
+Subject: [PATCH 170/200] soundwire: qcom: acknowledge interrupts before
+ handling them
+
+Idea: burk3/glymur-flake 0001 (no Signed-off-by). The broadcast-finished bit is left to qcom_swrm_complete_broadcast(), which reads it from the hardware: clearing it here would make every broadcast command time out.
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soundwire/qcom.c | 15 +++++++--------
+ 1 file changed, 7 insertions(+), 8 deletions(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 6dc536458323c..f9a1d0f8ae35f 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -877,6 +877,13 @@ static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
+ 	mutex_unlock(&ctrl->intr_lock);
+ 
+ 	do {
++		/*
++		 * Acknowledge before handling, so that an event raised again by
++		 * the handlers is seen by the re-read at the end. The broadcast
++		 * bit is read and cleared by qcom_swrm_complete_broadcast().
++		 */
++		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
++				intr_sts & ~SWRM_INTERRUPT_STATUS_SPECIAL_CMD_ID_FINISHED);
+ 		for (i = 0; i < SWRM_INTERRUPT_MAX; i++) {
+ 			value = intr_sts_masked & BIT(i);
+ 			if (!value)
+@@ -976,7 +983,6 @@ static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
+ 				break;
+ 			case SWRM_INTERRUPT_STATUS_SPECIAL_CMD_ID_FINISHED:
+ 				qcom_swrm_complete_broadcast(ctrl);
+-				intr_sts &= ~SWRM_INTERRUPT_STATUS_SPECIAL_CMD_ID_FINISHED;
+ 				break;
+ 			case SWRM_INTERRUPT_STATUS_BUS_RESET_FINISHED_V2:
+ 				break;
+@@ -998,11 +1004,6 @@ static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
+ 			case SWRM_INTERRUPT_STATUS_AUTO_ENUM_FAILED:
+ 				/* this bit means something else before v2.0 */
+ 				if (ctrl->version >= SWRM_VERSION_2_0_0) {
+-					/* clear first: the restart can raise it again */
+-					ctrl->reg_write(ctrl,
+-							ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
+-							SWRM_INTERRUPT_STATUS_AUTO_ENUM_FAILED);
+-					intr_sts &= ~SWRM_INTERRUPT_STATUS_AUTO_ENUM_FAILED;
+ 					qcom_swrm_enum_failed(ctrl);
+ 					break;
+ 				}
+@@ -1015,8 +1016,6 @@ static irqreturn_t qcom_swrm_irq_handler(int irq, void *dev_id)
+ 				break;
+ 			}
+ 		}
+-		ctrl->reg_write(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_CLEAR],
+-				intr_sts);
+ 		ctrl->reg_read(ctrl, ctrl->reg_layout[SWRM_REG_INTERRUPT_STATUS],
+ 			       &intr_sts);
+ 		mutex_lock(&ctrl->intr_lock);
+-- 
+2.43.0
+

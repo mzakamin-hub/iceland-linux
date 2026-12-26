@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Anna Maniscalco <anna.maniscalco2000@gmail.com>
+Date: Sat, 5 Dec 2026 17:01:46 +0100
+Subject: [PATCH 029/200] BACKPORT: drm/msm: Add an helper to trigger recovery
+ (A8xx part)
+
+Move the code to reset the timer and queue recovery to an helper to make
+a subsequent change cleaner.
+
+Signed-off-by: Anna Maniscalco <anna.maniscalco2000@gmail.com>
+Patchwork: https://patchwork.freedesktop.org/patch/776603/
+Message-ID: <20261205-preemption_aware_hangcheck-v4-1-1df0153b07c2@gmail.com>
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+(cherry picked from commit bbc0e4ae52323c5dd2ee02816a3c64962c6df5e1 https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git next-20261221)
+[iceland: only the two A8xx handlers. The helper itself and its other users came with our backport of
+ "drm/msm: preemption aware hangcheck"; since then each ring has its own hangcheck timer and nobody sets up
+ gpu->hangcheck_timer any more. The two A8xx handlers still deleted that dead timer, so the timers of the
+ rings kept running into the recovery. The hunk of a8xx_sw_fuse_violation_irq() has other lines below it]
+---
+ drivers/gpu/drm/msm/adreno/a8xx_gpu.c | 12 +++---------
+ 1 file changed, 3 insertions(+), 9 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+index 75e0eb95ed67c..9bf29232715e7 100644
+--- a/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a8xx_gpu.c
+@@ -1319,10 +1319,7 @@ static void a8xx_fault_detect_irq(struct msm_gpu *gpu)
+ 	a8xx_aperture_release(gpu, flags);
+ 	a8xx_aperture_clear(gpu);
+ 
+-	/* Turn off the hangcheck timer to keep it from bothering us */
+-	timer_delete(&gpu->hangcheck_timer);
+-
+-	kthread_queue_work(gpu->worker, &gpu->recover_work);
++	msm_trigger_recovery(gpu);
+ }
+ 
+ static void a8xx_sw_fuse_violation_irq(struct msm_gpu *gpu)
+@@ -1339,11 +1336,8 @@ static void a8xx_sw_fuse_violation_irq(struct msm_gpu *gpu)
+ 	 * to legacy blending.
+ 	 */
+ 	if (status & (A7XX_CX_MISC_SW_FUSE_VALUE_RAYTRACING |
+-		      A7XX_CX_MISC_SW_FUSE_VALUE_LPAC)) {
+-		timer_delete(&gpu->hangcheck_timer);
+-
+-		kthread_queue_work(gpu->worker, &gpu->recover_work);
+-	}
++		      A7XX_CX_MISC_SW_FUSE_VALUE_LPAC))
++		msm_trigger_recovery(gpu);
+ }
+ 
+ /*
+-- 
+2.43.0
+

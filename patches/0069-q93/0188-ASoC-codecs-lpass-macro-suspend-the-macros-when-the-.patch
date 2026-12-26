@@ -1,0 +1,128 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:13:26 +0200
+Subject: [PATCH 188/200] ASoC: codecs: lpass-macro: suspend the macros when
+ the card goes away
+
+Runtime suspend of the RX, TX and WSA macros releases the frame sync clock
+of the VA macro, whose unprepare writes to VA macro registers. With
+autosuspend this happens 100 ms after the SoundWire controller released the
+macro. If the card goes away because the DSP stops, the LPASS can have lost
+its power by then.
+
+Suspend these macros synchronously, last of all components, when the card
+is unbound. A macro that is still in use stays active as before. The
+suspend of the VA macro itself writes no registers and is left to
+autosuspend.
+
+This prepares for suspending the SoundWire controllers at the same point.
+
+Own change for this tree. Compile tested only, not tested on hardware.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/codecs/lpass-macro-common.c | 22 ++++++++++++++++++++++
+ sound/soc/codecs/lpass-macro-common.h |  3 +++
+ sound/soc/codecs/lpass-rx-macro.c     |  2 ++
+ sound/soc/codecs/lpass-tx-macro.c     |  2 ++
+ sound/soc/codecs/lpass-wsa-macro.c    |  2 ++
+ 5 files changed, 31 insertions(+)
+
+diff --git a/sound/soc/codecs/lpass-macro-common.c b/sound/soc/codecs/lpass-macro-common.c
+index 7f3c43763c97f..0f84f05d1df78 100644
+--- a/sound/soc/codecs/lpass-macro-common.c
++++ b/sound/soc/codecs/lpass-macro-common.c
+@@ -9,6 +9,7 @@
+ #include <linux/platform_device.h>
+ #include <linux/pm_domain.h>
+ #include <linux/pm_runtime.h>
++#include <sound/soc.h>
+ 
+ #include "lpass-macro-common.h"
+ 
+@@ -70,6 +71,27 @@ void lpass_macro_pds_exit(struct lpass_macro *pds)
+ }
+ EXPORT_SYMBOL_GPL(lpass_macro_pds_exit);
+ 
++/**
++ * lpass_macro_component_remove() - Suspend a macro when its card goes away
++ * @component: component of the macro
++ *
++ * Runtime suspend of a macro releases the frame sync clock of the VA macro,
++ * which writes to the VA macro's registers. When the card goes away because
++ * the DSP stops, the LPASS loses power shortly afterwards, so don't leave
++ * that to the autosuspend timer. Use it with SND_SOC_COMP_ORDER_LAST: the
++ * SoundWire controller that uses the macro's clock has to be suspended first.
++ * If the macro is still in use, it stays active as before.
++ */
++void lpass_macro_component_remove(struct snd_soc_component *component)
++{
++	int ret;
++
++	ret = pm_runtime_suspend(component->dev);
++	if (ret < 0)
++		dev_dbg(component->dev, "not suspended with the card: %d\n", ret);
++}
++EXPORT_SYMBOL_GPL(lpass_macro_component_remove);
++
+ void lpass_macro_set_codec_version(enum lpass_codec_version version)
+ {
+ 	guard(mutex)(&lpass_codec_mutex);
+diff --git a/sound/soc/codecs/lpass-macro-common.h b/sound/soc/codecs/lpass-macro-common.h
+index 10ad682019fa7..9f7380a5a2ec8 100644
+--- a/sound/soc/codecs/lpass-macro-common.h
++++ b/sound/soc/codecs/lpass-macro-common.h
+@@ -37,8 +37,11 @@ struct lpass_macro {
+ 	struct device *dcodec_pd;
+ };
+ 
++struct snd_soc_component;
++
+ struct lpass_macro *lpass_macro_pds_init(struct device *dev);
+ void lpass_macro_pds_exit(struct lpass_macro *pds);
++void lpass_macro_component_remove(struct snd_soc_component *component);
+ void lpass_macro_set_codec_version(enum lpass_codec_version version);
+ enum lpass_codec_version lpass_macro_get_codec_version(void);
+ 
+diff --git a/sound/soc/codecs/lpass-rx-macro.c b/sound/soc/codecs/lpass-rx-macro.c
+index a8ab545147054..112c4c3facf8c 100644
+--- a/sound/soc/codecs/lpass-rx-macro.c
++++ b/sound/soc/codecs/lpass-rx-macro.c
+@@ -3806,6 +3806,8 @@ static int rx_macro_register_mclk_output(struct rx_macro *rx)
+ static const struct snd_soc_component_driver rx_macro_component_drv = {
+ 	.name = "RX-MACRO",
+ 	.probe = rx_macro_component_probe,
++	.remove = lpass_macro_component_remove,
++	.remove_order = SND_SOC_COMP_ORDER_LAST,
+ 	.controls = rx_macro_snd_controls,
+ 	.num_controls = ARRAY_SIZE(rx_macro_snd_controls),
+ 	.dapm_widgets = rx_macro_dapm_widgets,
+diff --git a/sound/soc/codecs/lpass-tx-macro.c b/sound/soc/codecs/lpass-tx-macro.c
+index 37c985069f5af..8c3b2d7a3dcc6 100644
+--- a/sound/soc/codecs/lpass-tx-macro.c
++++ b/sound/soc/codecs/lpass-tx-macro.c
+@@ -2308,6 +2308,8 @@ static int tx_macro_register_mclk_output(struct tx_macro *tx)
+ static const struct snd_soc_component_driver tx_macro_component_drv = {
+ 	.name = "TX-MACRO",
+ 	.probe = tx_macro_component_probe,
++	.remove = lpass_macro_component_remove,
++	.remove_order = SND_SOC_COMP_ORDER_LAST,
+ 	.controls = tx_macro_snd_controls,
+ 	.num_controls = ARRAY_SIZE(tx_macro_snd_controls),
+ 	.dapm_widgets = tx_macro_dapm_widgets,
+diff --git a/sound/soc/codecs/lpass-wsa-macro.c b/sound/soc/codecs/lpass-wsa-macro.c
+index 362e17343a1d7..1767536406279 100644
+--- a/sound/soc/codecs/lpass-wsa-macro.c
++++ b/sound/soc/codecs/lpass-wsa-macro.c
+@@ -2725,6 +2725,8 @@ static int wsa_macro_register_mclk_output(struct wsa_macro *wsa)
+ static const struct snd_soc_component_driver wsa_macro_component_drv = {
+ 	.name = "WSA MACRO",
+ 	.probe = wsa_macro_component_probe,
++	.remove = lpass_macro_component_remove,
++	.remove_order = SND_SOC_COMP_ORDER_LAST,
+ 	.controls = wsa_macro_snd_controls,
+ 	.num_controls = ARRAY_SIZE(wsa_macro_snd_controls),
+ 	.dapm_widgets = wsa_macro_dapm_widgets,
+-- 
+2.43.0
+

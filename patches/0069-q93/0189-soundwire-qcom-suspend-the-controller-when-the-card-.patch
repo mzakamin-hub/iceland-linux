@@ -1,0 +1,143 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:13:26 +0200
+Subject: [PATCH 189/200] soundwire: qcom: suspend the controller when the card
+ goes away
+
+A restart of the audio DSP resets the LPASS registers. The pin controller,
+the LPASS macros, the SoundWire controller and its peripherals all restore
+their state on runtime resume. A controller that is still runtime active
+when the DSP is back is never resumed, and keeps its suppliers active too.
+That is the likely cause of a failure seen on a Kaanapali tablet, where one
+of several DSP restarts printed none of the restore messages, but:
+
+  qcom-soundwire 7630000.soundwire: swrm_wait_for_wr_fifo_avail err write overflow
+  snd-sc8280xp sound: ASoC: failed to instantiate card -61
+
+and left no card until reboot. Restarts with the controller suspended
+recovered.
+
+The card is unbound while the DSP is being stopped, before the LPASS loses
+its power. Suspend the controller at that point, after the peripheral
+drivers have suspended their devices, instead of waiting for autosuspend.
+All of the existing restore code then runs, in the order given by the
+device links, when the card is bound again.
+
+After a DSP crash the clock stop may fail. Nobody uses the bus any more, so
+suspend regardless and enumerate from scratch on the next resume; other
+runtime suspends still fail as before.
+
+Own change for this tree. Compile tested only, not tested on hardware.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soundwire/qcom.c | 58 +++++++++++++++++++++++++++++++++++++---
+ 1 file changed, 55 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index f9a1d0f8ae35f..a7d7eea1a5ef9 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -235,6 +235,10 @@ struct qcom_swrm_ctrl {
+ 	u32 wr_fifo_depth;
+ 	bool clock_stop_not_supported;
+ 	bool sleep_forced;
++	/* The card went away: suspend even if the peripherals don't answer */
++	bool card_gone;
++	/* Suspended without a clean clock stop: start from scratch on resume */
++	bool force_reinit;
+ 	/* Per-Slave SCP_ADDRPAGE1/2 shadow; -1 = unknown. */
+ 	s16 page1_cache[SDW_MAX_DEVICES + 1];
+ 	s16 page2_cache[SDW_MAX_DEVICES + 1];
+@@ -1595,8 +1599,37 @@ static const struct snd_soc_dai_ops qcom_swrm_pdm_dai_ops = {
+ 	.get_stream = qcom_swrm_get_sdw_stream,
+ };
+ 
++/*
++ * The LPASS registers are reset when the DSP restarts, and everything that
++ * brings them back (pins, macros, this controller, peripherals) is done on
++ * runtime resume. The card goes away while the DSP is being stopped, before
++ * the LPASS loses power, so suspend the controller now instead of waiting for
++ * autosuspend: otherwise it may still be active when the DSP is back, and then
++ * nothing programs it again. This runs after the peripheral drivers, which
++ * suspend the peripherals; if one of them is still in use, so is the bus.
++ */
++static void qcom_swrm_component_remove(struct snd_soc_component *component)
++{
++	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(component->dev);
++	int ret;
++
++	/* Not set up yet, or the bus is already gone */
++	if (!pm_runtime_enabled(ctrl->dev))
++		return;
++
++	pm_runtime_suspend(ctrl->bus.dev);
++
++	WRITE_ONCE(ctrl->card_gone, true);
++	ret = pm_runtime_suspend(ctrl->dev);
++	WRITE_ONCE(ctrl->card_gone, false);
++	if (ret < 0)
++		dev_dbg(ctrl->dev, "not suspended with the card: %d\n", ret);
++}
++
+ static const struct snd_soc_component_driver qcom_swrm_dai_component = {
+ 	.name = "soundwire",
++	.remove = qcom_swrm_component_remove,
++	.remove_order = SND_SOC_COMP_ORDER_LATE,
+ };
+ 
+ static int qcom_swrm_register_dais(struct qcom_swrm_ctrl *ctrl)
+@@ -2057,7 +2090,8 @@ static int swrm_runtime_resume(struct device *dev)
+ 	if (!reinit) {
+ 		reset_control_reset(ctrl->audio_cgcr);
+ 
+-		if (qcom_swrm_lost_context(ctrl)) {
++		if (ctrl->force_reinit || qcom_swrm_lost_context(ctrl)) {
++			ctrl->force_reinit = false;
+ 			dev_info(ctrl->dev, "lost context while suspended, reinitializing\n");
+ 			/* The peripherals lost sync with the reset bus as well */
+ 			sdw_clear_slave_status(&ctrl->bus,
+@@ -2137,6 +2171,22 @@ static bool qcom_swrm_clock_stop_not_supported(struct qcom_swrm_ctrl *ctrl)
+ 	return false;
+ }
+ 
++/*
++ * A failed clock stop normally keeps the controller active. When the card is
++ * gone, possibly because the DSP crashed, the bus has no user left and must not
++ * stay active across the DSP restart: suspend anyway and enumerate it again on
++ * resume.
++ */
++static bool swrm_ignore_clk_stop_error(struct qcom_swrm_ctrl *ctrl)
++{
++	if (!READ_ONCE(ctrl->card_gone))
++		return false;
++
++	ctrl->force_reinit = true;
++
++	return true;
++}
++
+ static int swrm_runtime_suspend(struct device *dev)
+ {
+ 	struct qcom_swrm_ctrl *ctrl = dev_get_drvdata(dev);
+@@ -2165,13 +2215,15 @@ static int swrm_runtime_suspend(struct device *dev)
+ 		ret = sdw_bus_prep_clk_stop(&ctrl->bus);
+ 		if (ret < 0 && ret != -ENODATA) {
+ 			dev_err(dev, "prepare clock stop failed %d", ret);
+-			return ret;
++			if (!swrm_ignore_clk_stop_error(ctrl))
++				return ret;
+ 		}
+ 
+ 		ret = sdw_bus_clk_stop(&ctrl->bus);
+ 		if (ret < 0 && ret != -ENODATA) {
+ 			dev_err(dev, "bus clock stop failed %d", ret);
+-			return ret;
++			if (!swrm_ignore_clk_stop_error(ctrl))
++				return ret;
+ 		}
+ 
+ 		/* Let the link stop before its clock is gated */
+-- 
+2.43.0
+

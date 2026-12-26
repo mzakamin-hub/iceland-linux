@@ -1,0 +1,50 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Luiz Augusto von Dentz <luiz.von.dentz@intel.com>
+Date: Wed, 25 Nov 2026 15:05:51 -0500
+Subject: [PATCH 007/200] FROMGIT: Bluetooth: hci_event: Disconnect if the
+ encryption key size is not valid
+
+When the encryption key size can't be read, or is smaller than the
+minimum, hci_conn_enc_key_size_set() clears the encryption flags,
+downgrades the security level and notifies the upper layers with an
+error, but unlike hci_change_encrypt() when the encryption fails it
+doesn't disconnect the link.
+
+The channels that were already established are not closed by the
+upper layers for a status other than success, so they stay open over
+a link that is not encrypted anymore.
+
+Fix this by disconnecting the link with HCI_ERROR_AUTH_FAILURE, as
+hci_change_encrypt() does, after notifying the upper layers.
+
+Fixes: 04a342cc49a8 ("Bluetooth: Add more enc key size check")
+Assisted-by: OpenCode
+Signed-off-by: Luiz Augusto von Dentz <luiz.von.dentz@intel.com>
+(cherry picked from commit 8c8b8d6d180fc553924d1b1b5453d246245c8189)
+[linux-next, next-20261221, code unchanged; the Assisted-by line names only the tool here]
+---
+ net/bluetooth/hci_event.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/net/bluetooth/hci_event.c b/net/bluetooth/hci_event.c
+index ece1cf04eaa33..d58e88596e8ba 100644
+--- a/net/bluetooth/hci_event.c
++++ b/net/bluetooth/hci_event.c
+@@ -793,6 +793,14 @@ static u8 hci_cc_read_enc_key_size(struct hci_dev *hdev, void *data,
+ 
+ 	hci_encrypt_cfm(conn, status);
+ 
++	/* The link was reported as encrypted but it can't be used if the key
++	 * size couldn't be read or is too small, so disconnect it as
++	 * hci_change_encrypt() does when the encryption fails, now that the
++	 * upper layers have been notified so they can cleanup.
++	 */
++	if (status && conn->state == BT_CONNECTED)
++		hci_disconnect(conn, HCI_ERROR_AUTH_FAILURE);
++
+ 	/* mgmt_security_level_changed() only reports the change for
+ 	 * connections already announced to userspace (it checks
+ 	 * HCI_CONN_MGMT_CONNECTED itself); otherwise it is a no-op here and
+-- 
+2.43.0
+

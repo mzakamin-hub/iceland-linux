@@ -1,0 +1,171 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:49:03 +0200
+Subject: [PATCH 094/200] Input: nt36536: end the link to the panel before its
+ memory goes away
+
+The driver follows the panel through a link that lies in its own data,
+struct nvt_ts_data. The link was registered with the devm call, so it was
+removed after a failed probe and after remove() had freed that data:
+drm_panel_remove_follower() then read the panel pointer from freed memory,
+wrote to it while it took the link off the list and, with the panel on,
+called panel_disabling() with it. A probe fails like this on ordinary
+boots, too: it gives up after 1.2 s without a panel and is tried again.
+
+- Take the data from devm_kzalloc(). It is then freed after everything
+  else that the driver core cleans up, which includes the pen attributes.
+- Remove the link by hand, in the failed probe and in remove(), before
+  anything the display's callbacks use is gone. In remove() a mode change
+  could queue a resume into the workqueue while it was being destroyed.
+- Set up the two works that a callback or the interrupt can queue before
+  the link exists.
+- Cancel the pen's deferred proximity-out after the interrupt has been
+  freed. The interrupt thread could schedule it again before.
+- Look at the result of adding the link. Without a panel the probe defers
+  at once instead of after 1.2 s.
+
+The controller stays awake when the driver is unbound with the panel on,
+as before: it only counts as asleep, so that a new bind finds it without
+a reset of the panel.
+
+erhai-linux removes the link first in both paths as well; the code here
+is our own.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 51 ++++++++++++++-------
+ 1 file changed, 34 insertions(+), 17 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index c3ebf511d0e10..4b83c6056dc18 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -44,6 +44,7 @@ extern void Boot_Update_Firmware(struct work_struct *work);
+ #if defined(CONFIG_DRM_PANEL)
+ static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs;
+ #endif
++static void nvt_unfollow_panel(struct nvt_ts_data *ts);
+ static void release_touch_event(void);
+ static void release_pen_event(void);
+ 
+@@ -1859,7 +1860,8 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 
+ 	NVT_LOG("start\n");
+ 
+-	ts = (struct nvt_ts_data *)kzalloc(sizeof(struct nvt_ts_data), GFP_KERNEL);
++	/* freed by the driver core after everything else of this device, also after the pen attributes */
++	ts = devm_kzalloc(&client->dev, sizeof(*ts), GFP_KERNEL);
+ 	if (ts == NULL) {
+ 		NVT_ERR("failed to allocated memory for nvt ts data\n");
+ 		return -ENOMEM;
+@@ -1909,12 +1911,18 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 	mutex_init(&ts->cmd_lock);
+ 	mutex_init(&ts->lock);
+ 	mutex_init(&ts->xbuf_lock);
++	INIT_WORK(&ts->resume_work, nvt_resume_work);
++	INIT_DELAYED_WORK(&ts->pen_out_work, nvt_pen_out_work);
+ 
+ #if defined(CONFIG_DRM_PANEL)
+ 	/* If the device follows a DRM panel, configure panel follower */
+ 	if (drm_is_panel_follower(&client->dev)) {
+ 		ts->panel_follower.funcs = &nt36xxx_panel_follower_funcs;
+-		devm_drm_panel_add_follower(&client->dev, &ts->panel_follower);
++		ret = drm_panel_add_follower(&client->dev, &ts->panel_follower);
++		if (ret) {
++			dev_err_probe(&client->dev, ret, "cannot follow the panel\n");
++			goto err_panelwait_failed;
++		}
+ 	}
+ #endif
+ 
+@@ -2080,9 +2088,6 @@ static int32_t nvt_ts_probe(struct spi_device *client)
+ 		goto err_alloc_work_thread_failed;
+ 	}
+ 
+-	INIT_WORK(&ts->resume_work, nvt_resume_work);
+-	INIT_DELAYED_WORK(&ts->pen_out_work, nvt_pen_out_work);
+-
+ 	ts->charger_sent = -1;
+ 	INIT_WORK(&ts->charger_work, nvt_charger_work);
+ 	ts->charger_nb.notifier_call = nvt_charger_notify;
+@@ -2131,6 +2136,7 @@ err_input_register_device_failed:
+ err_input_dev_alloc_failed:
+ err_panelwait_failed:
+ err_chipvertrim_failed:
++	nvt_unfollow_panel(ts);
+ 	mutex_destroy(&ts->xbuf_lock);
+ 	mutex_destroy(&ts->lock);
+ 	mutex_destroy(&ts->cmd_lock);
+@@ -2147,10 +2153,7 @@ err_malloc_rbuf:
+ 		ts->xbuf = NULL;
+ 	}
+ err_malloc_xbuf:
+-	if (ts) {
+-		kfree(ts);
+-		ts = NULL;
+-	}
++	ts = NULL;
+ 	return ret;
+ }
+ 
+@@ -2176,8 +2179,8 @@ static void nvt_ts_remove(struct spi_device *client)
+ 	bTouchIsAwake = 0;
+ 	mutex_unlock(&ts->cmd_lock);
+ 
+-	cancel_delayed_work_sync(&ts->pen_out_work);
+-	mutex_destroy(&ts->pen_switch_lock);
++	/* before anything that the display's callbacks use goes away: none comes after this */
++	nvt_unfollow_panel(ts);
+ 	destroy_workqueue(ts->event_wq);
+ 	ts->event_wq = NULL;
+ 
+@@ -2192,6 +2195,10 @@ static void nvt_ts_remove(struct spi_device *client)
+ 	nvt_irq_enable(false);
+ 	free_irq(client->irq, ts);
+ 
++	/* after the interrupt, whose thread schedules it */
++	cancel_delayed_work_sync(&ts->pen_out_work);
++	mutex_destroy(&ts->pen_switch_lock);
++
+ 	mutex_destroy(&ts->xbuf_lock);
+ 	mutex_destroy(&ts->lock);
+ 	mutex_destroy(&ts->cmd_lock);
+@@ -2222,12 +2229,7 @@ static void nvt_ts_remove(struct spi_device *client)
+ 		ts->xbuf = NULL;
+ 	}
+ 
+-	if (ts) {
+-		kfree(ts);
+-		ts = NULL;
+-	}
+-
+-	return;
++	ts = NULL;
+ }
+ 
+ static void nvt_ts_shutdown(struct spi_device *client)
+@@ -2443,6 +2445,21 @@ static struct drm_panel_follower_funcs nt36xxx_panel_follower_funcs = {
+ };
+ #endif
+ 
++/*
++ * End the link to the panel, once.  drm_panel_remove_follower() calls panel_disabling() when the
++ * panel is on; that one only drops a queued resume then, because the controller counts as asleep in
++ * the failed probe and in the removal.
++ */
++static void nvt_unfollow_panel(struct nvt_ts_data *ts)
++{
++#if defined(CONFIG_DRM_PANEL)
++	if (ts->panel_follower.panel) {
++		drm_panel_remove_follower(&ts->panel_follower);
++		ts->panel_follower.panel = NULL;
++	}
++#endif
++}
++
+ static const struct spi_device_id nvt_ts_id[] = {
+ 	{ NVT_SPI_NAME, 0 },
+ 	{ }
+-- 
+2.43.0
+

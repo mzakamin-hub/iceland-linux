@@ -1,0 +1,75 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Yuanfu Xie <yuanfuxie@stu.pku.edu.cn>
+Date: Sat, 12 Dec 2026 12:37:47 +0800
+Subject: [PATCH 137/200] FROMLIST: media: iris: set drvdata before registering
+ the video device
+
+iris_register_video_device() calls video_register_device() before
+video_set_drvdata().  video_register_device() fully exposes the device
+before it returns: the char device is added with cdev_add(), the device
+is registered with device_register() (which emits KOBJ_ADD and creates
+the /dev/videoN node), and V4L2_FL_REGISTERED is set, so a process with
+access to the node can open it at that point.  The driver private data,
+however, is only attached two statements later.
+
+An open() arriving inside this window reaches iris_open(), which
+immediately does video_drvdata(filp); the returned pointer is NULL
+because video_device_alloc() zero-initializes the video_device and
+nothing else writes driver_data.  iris_open() has no check for this and
+passes core->dev to pm_runtime_resume_and_get(), dereferencing NULL.
+Opening the node inside that window gives:
+
+ BUG: KASAN: null-ptr-deref in iris_open+0x80/0x780 [qcom_iris]
+ Read of size 8 at addr 0000000000000000 by task cat/90
+
+ Call Trace:
+  <TASK>
+  kasan_report+0x96/0xd0
+  ? iris_open+0x80/0x780 [qcom_iris]
+  iris_open+0x80/0x780 [qcom_iris]
+  v4l2_open+0x11a/0x250
+  chrdev_open+0x159/0x370
+  do_dentry_open+0x253/0x850
+  vfs_open+0x5a/0x1b0
+  path_openat+0x96d/0xe40
+  do_file_open+0x17c/0x2a0
+  </TASK>
+
+Move video_set_drvdata() before video_register_device().  The statement
+only depends on the local vdev and core, both already valid at that
+point.  If video_register_device() fails, the device is released through
+err_vdev_release without ever being usable, so the earlier drvdata
+assignment cannot be observed on that path.
+
+Fixes: 38506cb7e8d2 ("media: iris: add platform driver for iris video device")
+Cc: stable@vger.kernel.org
+Signed-off-by: Yuanfu Xie <yuanfuxie@stu.pku.edu.cn>
+Link: https://lore.kernel.org/r/20261212043748.2932141-1-yuanfuxie@stu.pku.edu.cn
+[iceland: posted 12 Dec 2026, not merged yet on 22 Dec 2026; applies
+ unchanged]
+---
+ drivers/media/platform/qcom/iris/iris_probe.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_probe.c b/drivers/media/platform/qcom/iris/iris_probe.c
+index a118b65e86674..67ab5cfc2c18c 100644
+--- a/drivers/media/platform/qcom/iris/iris_probe.c
++++ b/drivers/media/platform/qcom/iris/iris_probe.c
+@@ -229,12 +229,12 @@ static int iris_register_video_device(struct iris_core *core, enum domain_type t
+ 		goto err_vdev_release;
+ 	}
+ 
++	video_set_drvdata(vdev, core);
++
+ 	ret = video_register_device(vdev, VFL_TYPE_VIDEO, -1);
+ 	if (ret)
+ 		goto err_vdev_release;
+ 
+-	video_set_drvdata(vdev, core);
+-
+ 	return 0;
+ 
+ err_vdev_release:
+-- 
+2.43.0
+

@@ -1,0 +1,40 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:45:24 +0200
+Subject: [PATCH 076/200] Revert "soc: qcom: apr: Register the GPR callback
+ before probing"
+
+This reverts commit e44be9204a5882fa1955874bbfcb2af2653995e2.
+
+Linux 7.5 solves the same problem, the lost answer to a command that
+q6apm sends while it starts, in a safer way: "soc: qcom: apr: Install GPR
+callback before client probe", which is the next commit. Without either
+of the two each start of the audio DSP takes 5 s longer, so do not stop
+between them.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/soc/qcom/apr.c | 6 ++----
+ 1 file changed, 2 insertions(+), 4 deletions(-)
+
+diff --git a/drivers/soc/qcom/apr.c b/drivers/soc/qcom/apr.c
+index 56b45dc2efb1e..e173013e1f022 100644
+--- a/drivers/soc/qcom/apr.c
++++ b/drivers/soc/qcom/apr.c
+@@ -353,11 +353,9 @@ static int apr_device_probe(struct device *dev)
+ 	struct apr_driver *adrv = to_apr_driver(dev->driver);
+ 	int ret;
+ 
+-	adev->svc.callback = adrv->gpr_callback;
+-
+ 	ret = adrv->probe(adev);
+-	if (ret)
+-		adev->svc.callback = NULL;
++	if (!ret)
++		adev->svc.callback = adrv->gpr_callback;
+ 
+ 	return ret;
+ }
+-- 
+2.43.0
+

@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 13:55:38 +0200
+Subject: [PATCH 146/200] FROMLIST: media: iris: fail the queues on content the
+ decoder can't handle
+
+A stream iris refuses at the sequence change, 4:2:2, 4:4:4 or 12-bit
+HEVC, or interlaced H.264, can leave the client waiting for frames that
+never come. The firmware reports the stream properties, the driver logs
+"unsupported content" and moves the instance to the error state, but
+nothing of that reaches userspace: the source change event is sent as
+usual and the queues keep working. FFmpeg then waits until it times
+out, on RB1 for interlaced H.264 and on RB3 Gen2 with Gen1 firmware for
+the HEVC RExt streams.
+
+Mark both vb2 queues as failed, like the session error handler does,
+so that the client gets -EIO and EPOLLERR right away. A player can then
+fall back to another decoder instead of stalling.
+
+Fixes: 84e17adae3e3 ("media: iris: add support for dynamic resolution change")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261218-iris-gen1-fixes-v2-15-5eaaf1d8b652@oss.qualcomm.com
+[iceland: posted 18 Dec 2026 (v2 15/26), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c | 1 +
+ drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c | 1 +
+ 2 files changed, 2 insertions(+)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+index c040b24a69c9a..d52f7a192f323 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen1_response.c
+@@ -199,6 +199,7 @@ static void iris_hfi_gen1_read_changed_params(struct iris_inst *inst,
+ 		dev_err(core->dev, "unsupported content, bit depth: %x, pic_struct = %x\n",
+ 			event.bit_depth, event.pic_struct);
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);
++		iris_vb2_queue_error(inst);
+ 	}
+ 
+ 	return;
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index 6c69b04be3629..12fca6201ff44 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -730,6 +730,7 @@ static void iris_hfi_gen2_read_input_subcr_params(struct iris_inst *inst)
+ 		dev_err(core->dev, "unsupported content, bit depth: %x, pic_struct = %x\n",
+ 			subsc_params.bit_depth, subsc_params.coded_frames);
+ 		iris_inst_change_state(inst, IRIS_INST_ERROR);
++		iris_vb2_queue_error(inst);
+ 	}
+ 
+ 	if (inst->codec == V4L2_PIX_FMT_AV1) {
+-- 
+2.43.0
+

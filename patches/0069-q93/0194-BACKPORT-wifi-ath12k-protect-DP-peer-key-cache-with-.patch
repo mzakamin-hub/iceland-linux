@@ -1,0 +1,563 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Aishwarya R <aishwarya.r@oss.qualcomm.com>
+Date: Mon, 14 Dec 2026 16:20:15 +0530
+Subject: [PATCH 194/200] BACKPORT: wifi: ath12k: protect DP peer key cache
+ with RCU
+
+dp_peer->keys[] caches ieee80211_key_conf pointers for use in the
+data path. These pointers are updated by ath12k_mac_set_key() and
+ath12k_mac_clear_peer_keys(), while RX and TX processing access them
+concurrently.
+
+RX processing dereferences cached keys during TKIP MIC verification,
+and TX processing uses the cached multicast key to determine the cipher
+type for transmitted frames. The existing peer lookup locking only
+protects retrieval of dp_peer and provides no synchronization for
+subsequent accesses to dp_peer->keys[].
+
+This creates a potential use-after-free window. During key replacement
+or removal, RX or TX processing may continue using a cached
+ieee80211_key_conf pointer concurrently with the cache update,
+resulting in the dereference of a stale pointer.
+
+Protect dp_peer->keys[] with RCU. Use rcu_assign_pointer() when
+publishing or removing cached key entries and use rcu_dereference()
+when accessing them from RX and TX paths. This provides proper
+synchronization between readers and updaters of the cached key
+references.
+
+Also remove the cached sec_type and sec_type_grp fields from dp_peer.
+These fields duplicate information already available through the cached
+key configuration and may become inconsistent with dp_peer->keys[].
+Derive the encryption type directly from the key configuration so that
+the cached key entry remains the single source of truth.
+
+Move cache invalidation to sta_pre_rcu_remove(), which fires before the
+RCU grace period in station teardown, ensuring no stale pointer remains
+visible to the data path when mac80211 frees the keys in
+__sta_info_destroy_part2().
+
+Tested-on: QCN9274 hw2.0 PCI WLAN.WBE.1.6-01243-QCAHKSWPL_SILICONZ-1
+
+Signed-off-by: Aishwarya R <aishwarya.r@oss.qualcomm.com>
+Reviewed-by: Baochen Qiang <baochen.qiang@oss.qualcomm.com>
+Reviewed-by: Vasanthakumar Thiagarajan <vasanthakumar.thiagarajan@oss.qualcomm.com>
+Link: https://lore.kernel.org/linux-wireless/20261214105015.1170918-1-aishwarya.r@oss.qualcomm.com/
+[iceland: v4 of 14 Dec 2026, reviewed, not merged yet; ported in full. Differences, all from code around it:
+ - the DP peer is created in dp_peer.c here, the key indexes are initialised there
+ - ath12k_mac_station_unauthorize() keeps clearing is_authorized of the link peer, which is where our tree has it
+ - ath12k_wifi7_dp_rx_h_mpdu() keeps our second peer lookup for group frames
+ - the group key of a station interface goes to the DP peer of its own AP station, not to the first one with that
+   address. Two interfaces can be connected to the same AP; the pointer would then stay in the peer of the other
+   interface after the key is freed
+ mac80211 needs no other change: it waits for an RCU grace period after DISABLE_KEY when it replaces a key, and
+ after sta_pre_rcu_remove() when it removes a station.
+ A change in behaviour: the group key of a station interface is no longer deleted in the firmware when the
+ station loses its authorization, only with the peer. Tested by the author on an access point chip only]
+---
+ drivers/net/wireless/ath/ath12k/dp_peer.c     |  53 ++++-
+ drivers/net/wireless/ath/ath12k/dp_peer.h     |  10 +-
+ drivers/net/wireless/ath/ath12k/mac.c         | 195 ++++++++----------
+ drivers/net/wireless/ath/ath12k/mac.h         |   3 +
+ drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c |  23 ++-
+ drivers/net/wireless/ath/ath12k/wifi7/hw.c    |   7 +-
+ drivers/net/wireless/ath/ath12k/wmi.h         |   5 +-
+ 7 files changed, 169 insertions(+), 127 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/dp_peer.c b/drivers/net/wireless/ath/ath12k/dp_peer.c
+index 4158e23cce24b..972451d525919 100644
+--- a/drivers/net/wireless/ath/ath12k/dp_peer.c
++++ b/drivers/net/wireless/ath/ath12k/dp_peer.c
+@@ -377,6 +377,55 @@ struct ath12k_dp_peer *ath12k_dp_peer_find_by_addr(struct ath12k_dp_hw *dp_hw, u
+ }
+ EXPORT_SYMBOL(ath12k_dp_peer_find_by_addr);
+ 
++int ath12k_dp_peer_set_key_config(struct ath12k_dp_hw *dp_hw,
++				  const u8 *peer_addr,
++				  enum set_key_cmd cmd,
++				  struct ieee80211_key_conf *key,
++				  struct ieee80211_sta *sta)
++{
++	struct ath12k_dp_peer *dp_peer;
++
++	guard(spinlock_bh)(&dp_hw->peer_lock);
++
++	if (sta)
++		dp_peer = ath12k_dp_peer_find_by_addr_and_sta(dp_hw, (u8 *)peer_addr,
++							      sta);
++	else
++		dp_peer = ath12k_dp_peer_find_by_addr(dp_hw, (u8 *)peer_addr);
++
++	if (!dp_peer) {
++		/* No peer means no key to disable. */
++		if (cmd == DISABLE_KEY)
++			return 0;
++
++		return -ENOENT;
++	}
++
++	switch (cmd) {
++	case SET_KEY:
++		rcu_assign_pointer(dp_peer->keys[key->keyidx], key);
++		if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
++			WRITE_ONCE(dp_peer->ucast_keyidx, key->keyidx);
++		else
++			WRITE_ONCE(dp_peer->mcast_keyidx, key->keyidx);
++		return 0;
++	case DISABLE_KEY:
++		rcu_assign_pointer(dp_peer->keys[key->keyidx], NULL);
++		if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE) {
++			if (READ_ONCE(dp_peer->ucast_keyidx) == key->keyidx)
++				WRITE_ONCE(dp_peer->ucast_keyidx,
++					   WMI_INVALID_KEY_INDEX);
++		} else {
++			if (READ_ONCE(dp_peer->mcast_keyidx) == key->keyidx)
++				WRITE_ONCE(dp_peer->mcast_keyidx,
++					   WMI_INVALID_KEY_INDEX);
++		}
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
+ struct ath12k_dp_peer *ath12k_dp_peer_find_by_addr_and_sta(struct ath12k_dp_hw *dp_hw,
+ 							   u8 *addr,
+ 							   struct ieee80211_sta *sta)
+@@ -501,8 +550,8 @@ int ath12k_dp_peer_create(struct ath12k_dp_hw *dp_hw, u8 *addr,
+ 	dp_peer->peer_id = params->is_mlo ? params->peer_id : ATH12K_DP_PEER_ID_INVALID;
+ 	dp_peer->ucast_ra_only = params->ucast_ra_only;
+ 
+-	dp_peer->sec_type = HAL_ENCRYPT_TYPE_OPEN;
+-	dp_peer->sec_type_grp = HAL_ENCRYPT_TYPE_OPEN;
++	dp_peer->ucast_keyidx = WMI_INVALID_KEY_INDEX;
++	dp_peer->mcast_keyidx = WMI_INVALID_KEY_INDEX;
+ 	dp_peer->ucast_ra_only = params->ucast_ra_only;
+ 
+ 	spin_lock_bh(&dp_hw->peer_lock);
+diff --git a/drivers/net/wireless/ath/ath12k/dp_peer.h b/drivers/net/wireless/ath/ath12k/dp_peer.h
+index 3503840b03295..8c817904a24ad 100644
+--- a/drivers/net/wireless/ath/ath12k/dp_peer.h
++++ b/drivers/net/wireless/ath/ath12k/dp_peer.h
+@@ -135,11 +135,8 @@ struct ath12k_dp_peer {
+ 
+ 	u8 hw_links[ATH12K_GROUP_MAX_RADIO];
+ 
+-	u16 sec_type_grp;
+-	u16 sec_type;
+-
+ 	/* Info used in MMIC verification of * RX fragments */
+-	struct ieee80211_key_conf *keys[WMI_MAX_KEY_INDEX + 1];
++	struct ieee80211_key_conf __rcu *keys[WMI_MAX_KEY_INDEX + 1];
+ 	unsigned long link_peers_map;
+ 	struct ath12k_dp_link_peer __rcu *link_peers[ATH12K_NUM_MAX_LINKS];
+ 	struct ath12k_reoq_buf reoq_bufs[IEEE80211_NUM_TIDS + 1];
+@@ -183,4 +180,9 @@ ath12k_dp_link_peer_find_by_peerid(struct ath12k_pdev_dp *dp_pdev, u16 peer_id);
+ void ath12k_dp_link_peer_free(struct ath12k_dp_link_peer *peer);
+ int ath12k_dp_peer_fixup_peer_id(struct ath12k_base *ab, const u8 *peer_addr,
+ 				 u16 peer_id);
++int ath12k_dp_peer_set_key_config(struct ath12k_dp_hw *dp_hw,
++				  const u8 *peer_addr,
++				  enum set_key_cmd cmd,
++				  struct ieee80211_key_conf *key,
++				  struct ieee80211_sta *sta);
+ #endif
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index a3f6d87aa6632..2ff9ba58aaca9 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -6232,55 +6232,32 @@ out:
+ 	return ret;
+ }
+ 
+-static int ath12k_clear_peer_keys(struct ath12k_link_vif *arvif,
+-				  const u8 *addr)
++static void ath12k_mac_clear_peer_keys(struct ath12k_hw *ah,
++				       struct ieee80211_sta *sta)
+ {
+-	struct ath12k *ar = arvif->ar;
+-	struct ath12k_base *ab = ar->ab;
+-	struct ath12k_dp_link_peer *peer;
+-	int first_errno = 0;
+-	int ret;
+-	int i, len;
+-	u32 flags = 0;
+-	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+-	struct ieee80211_key_conf *keys[WMI_MAX_KEY_INDEX + 1] = {};
+-
+-	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+-
+-	spin_lock_bh(&dp->dp_lock);
+-	peer = ath12k_dp_link_peer_find_by_vdev_and_addr(dp, arvif->vdev_id, addr);
+-	if (!peer || !peer->dp_peer) {
+-		spin_unlock_bh(&dp->dp_lock);
+-		return -ENOENT;
+-	}
++	struct ath12k_dp_hw *dp_hw = &ah->dp_hw;
++	struct ath12k_dp_peer *dp_peer;
++	int i;
+ 
+-	len = ARRAY_SIZE(peer->dp_peer->keys);
+-	for (i = 0; i < len; i++) {
+-		if (!peer->dp_peer->keys[i])
+-			continue;
++	lockdep_assert_wiphy(ah->hw->wiphy);
+ 
+-		keys[i] = peer->dp_peer->keys[i];
+-		peer->dp_peer->keys[i] = NULL;
++	spin_lock_bh(&dp_hw->peer_lock);
++	dp_peer = ath12k_dp_peer_find_by_addr_and_sta(dp_hw,
++						      (u8 *)sta->addr, sta);
++	if (!dp_peer) {
++		spin_unlock_bh(&dp_hw->peer_lock);
++		ath12k_warn(ah->radio[0].ab,
++			    "failed to find peer %pM while clearing keys\n",
++			    sta->addr);
++		return;
+ 	}
+ 
+-	spin_unlock_bh(&dp->dp_lock);
+-
+-	for (i = 0; i < len; i++) {
+-		if (!keys[i])
+-			continue;
++	for (i = 0; i < ARRAY_SIZE(dp_peer->keys); i++)
++		rcu_assign_pointer(dp_peer->keys[i], NULL);
+ 
+-		/* key flags are not required to delete the key */
+-		ret = ath12k_install_key(arvif, keys[i],
+-					 DISABLE_KEY, addr, flags);
+-		if (ret < 0 && first_errno == 0)
+-			first_errno = ret;
+-
+-		if (ret < 0)
+-			ath12k_warn(ab, "failed to remove peer key %d: %d\n",
+-				    i, ret);
+-	}
+-
+-	return first_errno;
++	WRITE_ONCE(dp_peer->ucast_keyidx, WMI_INVALID_KEY_INDEX);
++	WRITE_ONCE(dp_peer->mcast_keyidx, WMI_INVALID_KEY_INDEX);
++	spin_unlock_bh(&dp_hw->peer_lock);
+ }
+ 
+ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+@@ -6288,14 +6265,14 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+ 			      struct ath12k_link_sta *arsta,
+ 			      struct ieee80211_key_conf *key)
+ {
+-	struct ieee80211_sta *sta = NULL;
++	struct ieee80211_sta *sta = NULL, *dp_sta;
+ 	struct ath12k_base *ab = ar->ab;
+-	struct ath12k_dp_link_peer *peer;
+ 	struct ath12k_sta *ahsta;
++	const u8 *dp_peer_addr;
+ 	const u8 *peer_addr;
++	struct ath12k_dp_peer *dp_peer;
+ 	int ret;
+ 	u32 flags = 0;
+-	struct ath12k_dp *dp = ath12k_ab_to_dp(ab);
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+ 
+@@ -6305,41 +6282,58 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+ 	if (test_bit(ATH12K_FLAG_HW_CRYPTO_DISABLED, &ab->dev_flags))
+ 		return 1;
+ 
+-	if (sta)
++	if (sta) {
+ 		peer_addr = arsta->addr;
+-	else
++		dp_peer_addr = sta->addr;
++		dp_sta = sta;
++	} else {
+ 		peer_addr = arvif->bssid;
++		dp_sta = NULL;
++		/*
++		 * For STA vifs the dp_peer is indexed by the AP MLD address
++		 * (vif->cfg.ap_addr), not the per-link BSSID in arvif->bssid.
++		 */
++		if (arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
++			dp_peer_addr = arvif->ahvif->vif->cfg.ap_addr;
++			/*
++			 * Another interface can be connected to the same AP:
++			 * take the station of this one. The wiphy lock keeps it.
++			 */
++			rcu_read_lock();
++			dp_sta = ieee80211_find_sta(arvif->ahvif->vif,
++						    dp_peer_addr);
++			rcu_read_unlock();
++		} else {
++			dp_peer_addr = peer_addr;
++		}
++	}
+ 
+ 	key->hw_key_idx = key->keyidx;
+ 
+-	/* the peer should not disappear in mid-way (unless FW goes awry) since
+-	 * we already hold wiphy lock. we just make sure its there now.
+-	 */
+-	spin_lock_bh(&dp->dp_lock);
+-	peer = ath12k_dp_link_peer_find_by_vdev_and_addr(dp, arvif->vdev_id,
+-							 peer_addr);
+-	if (!peer || !peer->dp_peer) {
+-		spin_unlock_bh(&dp->dp_lock);
++	if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
++		flags = WMI_KEY_PAIRWISE;
++	else
++		flags = WMI_KEY_GROUP;
+ 
++	/* Avoid sending DISABLE_KEY for an already deleted peer. */
++	spin_lock_bh(&ar->ah->dp_hw.peer_lock);
++	if (dp_sta || arvif->ahvif->vdev_type == WMI_VDEV_TYPE_STA)
++		dp_peer = ath12k_dp_peer_find_by_addr_and_sta(&ar->ah->dp_hw,
++							      (u8 *)dp_peer_addr,
++							      dp_sta);
++	else
++		dp_peer = ath12k_dp_peer_find_by_addr(&ar->ah->dp_hw,
++						      (u8 *)dp_peer_addr);
++	spin_unlock_bh(&ar->ah->dp_hw.peer_lock);
++	if (!dp_peer) {
+ 		if (cmd == SET_KEY) {
+ 			ath12k_warn(ab, "cannot install key for non-existent peer %pM\n",
+ 				    peer_addr);
+ 			return -EOPNOTSUPP;
+ 		}
+-
+-		/* if the peer doesn't exist there is no key to disable
+-		 * anymore
+-		 */
+ 		return 0;
+ 	}
+ 
+-	spin_unlock_bh(&dp->dp_lock);
+-
+-	if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
+-		flags = WMI_KEY_PAIRWISE;
+-	else
+-		flags = WMI_KEY_GROUP;
+-
+ 	ret = ath12k_install_key(arvif, key, cmd, peer_addr, flags);
+ 	if (ret) {
+ 		ath12k_warn(ab, "ath12k_install_key failed (%d)\n", ret);
+@@ -6352,29 +6346,10 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+ 		return ret;
+ 	}
+ 
+-	spin_lock_bh(&dp->dp_lock);
+-	peer = ath12k_dp_link_peer_find_by_vdev_and_addr(dp, arvif->vdev_id,
+-							 peer_addr);
+-	if (peer && peer->dp_peer && cmd == SET_KEY) {
+-		peer->dp_peer->keys[key->keyidx] = key;
+-		if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE) {
+-			peer->dp_peer->ucast_keyidx = key->keyidx;
+-			peer->dp_peer->sec_type =
+-					ath12k_dp_tx_get_encrypt_type(key->cipher);
+-		} else {
+-			peer->dp_peer->mcast_keyidx = key->keyidx;
+-			peer->dp_peer->sec_type_grp =
+-					ath12k_dp_tx_get_encrypt_type(key->cipher);
+-		}
+-	} else if (peer && peer->dp_peer && cmd == DISABLE_KEY) {
+-		peer->dp_peer->keys[key->keyidx] = NULL;
+-		if (key->flags & IEEE80211_KEY_FLAG_PAIRWISE)
+-			peer->dp_peer->ucast_keyidx = 0;
+-		else
+-			peer->dp_peer->mcast_keyidx = 0;
+-	} else if (!peer)
+-		/* impossible unless FW goes crazy */
+-		ath12k_warn(ab, "peer %pM disappeared!\n", peer_addr);
++	ret = ath12k_dp_peer_set_key_config(&ar->ah->dp_hw, dp_peer_addr,
++					    cmd, key, dp_sta);
++	if (ret)
++		return ret;
+ 
+ 	if (sta) {
+ 		ahsta = ath12k_sta_to_ahsta(sta);
+@@ -6396,8 +6371,6 @@ static int ath12k_mac_set_key(struct ath12k *ar, enum set_key_cmd cmd,
+ 		}
+ 	}
+ 
+-	spin_unlock_bh(&dp->dp_lock);
+-
+ 	return 0;
+ }
+ 
+@@ -7239,12 +7212,11 @@ static void ath12k_mac_station_post_remove(struct ath12k *ar,
+ 	spin_unlock_bh(&dp->dp_lock);
+ }
+ 
+-static int ath12k_mac_station_unauthorize(struct ath12k *ar,
+-					  struct ath12k_link_vif *arvif,
+-					  struct ath12k_link_sta *arsta)
++static void ath12k_mac_station_unauthorize(struct ath12k *ar,
++					   struct ath12k_link_vif *arvif,
++					   struct ath12k_link_sta *arsta)
+ {
+ 	struct ath12k_dp_link_peer *peer;
+-	int ret;
+ 	struct ath12k_dp *dp = ath12k_ab_to_dp(ar->ab);
+ 
+ 	lockdep_assert_wiphy(ath12k_ar_to_hw(ar)->wiphy);
+@@ -7257,21 +7229,6 @@ static int ath12k_mac_station_unauthorize(struct ath12k *ar,
+ 		peer->is_authorized = false;
+ 
+ 	spin_unlock_bh(&dp->dp_lock);
+-
+-	/* Driver must clear the keys during the state change from
+-	 * IEEE80211_STA_AUTHORIZED to IEEE80211_STA_ASSOC, since after
+-	 * returning from here, mac80211 is going to delete the keys
+-	 * in __sta_info_destroy_part2(). This will ensure that the driver does
+-	 * not retain stale key references after mac80211 deletes the keys.
+-	 */
+-	ret = ath12k_clear_peer_keys(arvif, arsta->addr);
+-	if (ret) {
+-		ath12k_warn(ar->ab, "failed to clear all peer keys for vdev %i: %d\n",
+-			    arvif->vdev_id, ret);
+-		return ret;
+-	}
+-
+-	return 0;
+ }
+ 
+ static int ath12k_mac_station_authorize(struct ath12k *ar,
+@@ -7967,6 +7924,22 @@ static int ath12k_mac_select_links(struct ath12k_base *ab,
+ 	return 0;
+ }
+ 
++/*
++ * Clear cached key references before mac80211's station-removal grace
++ * period, so it also protects readers until ieee80211_free_sta_keys().
++ */
++void ath12k_mac_op_sta_pre_rcu_remove(struct ieee80211_hw *hw,
++				      struct ieee80211_vif *vif,
++				      struct ieee80211_sta *sta)
++{
++	struct ath12k_hw *ah = ath12k_hw_to_ah(hw);
++
++	lockdep_assert_wiphy(hw->wiphy);
++
++	ath12k_mac_clear_peer_keys(ah, sta);
++}
++EXPORT_SYMBOL(ath12k_mac_op_sta_pre_rcu_remove);
++
+ int ath12k_mac_op_sta_state(struct ieee80211_hw *hw,
+ 			    struct ieee80211_vif *vif,
+ 			    struct ieee80211_sta *sta,
+diff --git a/drivers/net/wireless/ath/ath12k/mac.h b/drivers/net/wireless/ath/ath12k/mac.h
+index 26199ac968e42..7d90336371a97 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.h
++++ b/drivers/net/wireless/ath/ath12k/mac.h
+@@ -254,6 +254,9 @@ int ath12k_mac_op_sta_state(struct ieee80211_hw *hw,
+ 			    struct ieee80211_sta *sta,
+ 			    enum ieee80211_sta_state old_state,
+ 			    enum ieee80211_sta_state new_state);
++void ath12k_mac_op_sta_pre_rcu_remove(struct ieee80211_hw *hw,
++				      struct ieee80211_vif *vif,
++				      struct ieee80211_sta *sta);
+ int ath12k_mac_op_sta_set_txpwr(struct ieee80211_hw *hw,
+ 				struct ieee80211_vif *vif,
+ 				struct ieee80211_sta *sta);
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+index f043c0ed529c8..ff5628784c9e9 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/dp_rx.c
+@@ -350,8 +350,10 @@ static int ath12k_wifi7_dp_rx_h_mpdu(struct ath12k_pdev_dp *dp_pdev,
+ 	bool is_decrypted = false;
+ 	struct ieee80211_hdr *hdr;
+ 	struct ath12k_dp_peer *peer = NULL;
++	struct ieee80211_key_conf *key_conf = NULL;
+ 	struct ieee80211_rx_status *rx_status = rx_info->rx_status;
+ 	u32 err_bitmap = rx_info->err_bitmap;
++	u8 key_idx;
+ 	int err;
+ 
+ 	RCU_LOCKDEP_WARN(!rcu_read_lock_held(),
+@@ -392,10 +394,12 @@ static int ath12k_wifi7_dp_rx_h_mpdu(struct ath12k_pdev_dp *dp_pdev,
+ 		 */
+ 		rxcb->is_mcbc = rxcb->is_mcbc && !peer->ucast_ra_only;
+ 
+-		if (rxcb->is_mcbc)
+-			enctype = peer->sec_type_grp;
+-		else
+-			enctype = peer->sec_type;
++		key_idx = rxcb->is_mcbc ? READ_ONCE(peer->mcast_keyidx) :
++				 READ_ONCE(peer->ucast_keyidx);
++		if (key_idx <= WMI_MAX_KEY_INDEX)
++			key_conf = rcu_dereference(peer->keys[key_idx]);
++		enctype = key_conf ? ath12k_dp_tx_get_encrypt_type(key_conf->cipher)
++				: HAL_ENCRYPT_TYPE_OPEN;
+ 	} else {
+ 		enctype = HAL_ENCRYPT_TYPE_OPEN;
+ 	}
+@@ -1067,11 +1071,16 @@ static int ath12k_wifi7_dp_rx_h_verify_tkip_mic(struct ath12k_pdev_dp *dp_pdev,
+ 	tail_len = IEEE80211_CCMP_MIC_LEN + IEEE80211_TKIP_ICV_LEN + FCS_LEN;
+ 
+ 	if (!is_multicast_ether_addr(hdr->addr1))
+-		key_idx = peer->ucast_keyidx;
++		key_idx = READ_ONCE(peer->ucast_keyidx);
+ 	else
+-		key_idx = peer->mcast_keyidx;
++		key_idx = READ_ONCE(peer->mcast_keyidx);
+ 
+-	key_conf = peer->keys[key_idx];
++	if (key_idx > WMI_MAX_KEY_INDEX)
++		goto mic_fail;
++
++	key_conf = rcu_dereference(peer->keys[key_idx]);
++	if (!key_conf)
++		goto mic_fail;
+ 
+ 	data = msdu->data + head_len;
+ 	data_len = msdu->len - head_len - tail_len;
+diff --git a/drivers/net/wireless/ath/ath12k/wifi7/hw.c b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+index 292e9c646222f..d790ca48e166f 100644
+--- a/drivers/net/wireless/ath/ath12k/wifi7/hw.c
++++ b/drivers/net/wireless/ath/ath12k/wifi7/hw.c
+@@ -1032,6 +1032,7 @@ static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,
+ 	u8 link_id;
+ 	int ret;
+ 	struct ath12k_dp *tmp_dp;
++	u8 keyidx;
+ 
+ 	if (ahvif->vdev_type == WMI_VDEV_TYPE_MONITOR) {
+ 		ieee80211_free_txskb(hw, skb);
+@@ -1222,7 +1223,10 @@ static void ath12k_wifi7_mac_op_tx(struct ieee80211_hw *hw,
+ 				continue;
+ 			}
+ 
+-			key = peer->dp_peer->keys[peer->dp_peer->mcast_keyidx];
++			keyidx = READ_ONCE(peer->dp_peer->mcast_keyidx);
++			key = (keyidx <= WMI_MAX_KEY_INDEX) ?
++				rcu_dereference(peer->dp_peer->keys[keyidx]) :
++				NULL;
+ 			if (key) {
+ 				skb_cb->cipher = key->cipher;
+ 				skb_cb->flags |= ATH12K_SKB_CIPHER_SET;
+@@ -1350,6 +1354,7 @@ static const struct ieee80211_ops ath12k_ops_wifi7 = {
+ 	.set_key                        = ath12k_mac_op_set_key,
+ 	.set_rekey_data	                = ath12k_mac_op_set_rekey_data,
+ 	.sta_state                      = ath12k_mac_op_sta_state,
++	.sta_pre_rcu_remove             = ath12k_mac_op_sta_pre_rcu_remove,
+ 	.sta_set_txpwr			= ath12k_mac_op_sta_set_txpwr,
+ 	.link_sta_rc_update		= ath12k_mac_op_link_sta_rc_update,
+ 	.sta_set_4addr                  = ath12k_mac_op_sta_set_4addr,
+diff --git a/drivers/net/wireless/ath/ath12k/wmi.h b/drivers/net/wireless/ath/ath12k/wmi.h
+index 06c79da45f07e..f6a6b56c22d2c 100644
+--- a/drivers/net/wireless/ath/ath12k/wmi.h
++++ b/drivers/net/wireless/ath/ath12k/wmi.h
+@@ -4959,8 +4959,9 @@ enum wmi_ap_ps_peer_param {
+ 
+ #define DISABLE_SIFS_RESPONSE_TRIGGER 0
+ 
+-#define WMI_MAX_KEY_INDEX   7
+-#define WMI_MAX_KEY_LEN     32
++#define WMI_MAX_KEY_INDEX     7
++#define WMI_INVALID_KEY_INDEX (WMI_MAX_KEY_INDEX + 1)
++#define WMI_MAX_KEY_LEN       32
+ 
+ enum wmi_key_type {
+ 	WMI_KEY_PAIRWISE = 0,
+-- 
+2.43.0
+

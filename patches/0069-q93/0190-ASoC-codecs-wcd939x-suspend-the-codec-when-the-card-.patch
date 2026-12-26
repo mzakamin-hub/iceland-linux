@@ -1,0 +1,46 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:13:26 +0200
+Subject: [PATCH 190/200] ASoC: codecs: wcd939x: suspend the codec when the
+ card goes away
+
+The codec and its two SoundWire devices stay runtime active for up to three
+seconds after their last use, which keeps the SoundWire controllers active.
+If the DSP restarts in that time, the controllers can lose their registers
+without a runtime resume to restore them.
+
+Suspend the three devices when the card is unbound, consumers first, so
+that the SoundWire controllers can follow. Their suspend callbacks only
+switch the register map to its cache; the next resume syncs it to the
+hardware.
+
+Own change for this tree. Compile tested only, not tested on hardware.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/codecs/wcd939x.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/sound/soc/codecs/wcd939x.c b/sound/soc/codecs/wcd939x.c
+index 5da779f1e8bcc..10f61cf46dd98 100644
+--- a/sound/soc/codecs/wcd939x.c
++++ b/sound/soc/codecs/wcd939x.c
+@@ -3233,6 +3233,15 @@ static void wcd939x_soc_codec_remove(struct snd_soc_component *component)
+ 	free_irq(wcd939x->hphr_pdm_wd_int, wcd939x);
+ 
+ 	wcd_clsh_ctrl_free(wcd939x->clsh_info);
++
++	/*
++	 * Nothing uses the codec without the card. Suspend it and its SoundWire
++	 * devices now, consumers first, so that the SoundWire controllers can
++	 * suspend as well before a stopping DSP takes the LPASS down with it.
++	 */
++	pm_runtime_suspend(component->dev);
++	pm_runtime_suspend(wcd939x->rxdev);
++	pm_runtime_suspend(wcd939x->txdev);
+ }
+ 
+ static int wcd939x_codec_set_jack(struct snd_soc_component *comp,
+-- 
+2.43.0
+

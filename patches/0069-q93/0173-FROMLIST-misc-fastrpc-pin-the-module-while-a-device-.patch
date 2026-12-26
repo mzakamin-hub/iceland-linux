@@ -1,0 +1,38 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 10:58:09 +0100
+Subject: [PATCH 173/200] FROMLIST: misc: fastrpc: pin the module while a
+ device file is open
+
+fastrpc_fops doesn't set .owner, so misc_open() doesn't take a module
+reference for an open fastrpc file. The module can then be unloaded
+while a user still holds the file and its buffers, and the final close
+runs fastrpc_device_release() from freed module text.
+
+Set the owner of the file operations.
+
+Cc: stable@vger.kernel.org
+Fixes: f6f9279f2bf0 ("misc: fastrpc: Add Qualcomm fastrpc basic driver model")
+Signed-off-by: Bartosz Golaszewski <bartosz.golaszewski@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261218-fastrpc-uaf-v3-2-9715b602b5fd@oss.qualcomm.com
+[iceland: posted 18 Dec 2026 (v3 2/2), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ drivers/misc/fastrpc.c | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 87d4afc3b983c..9abe0567a97ce 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -2816,6 +2816,7 @@ static long fastrpc_device_ioctl(struct file *file, unsigned int cmd,
+ }
+ 
+ static const struct file_operations fastrpc_fops = {
++	.owner = THIS_MODULE,
+ 	.open = fastrpc_device_open,
+ 	.release = fastrpc_device_release,
+ 	.unlocked_ioctl = fastrpc_device_ioctl,
+-- 
+2.43.0
+

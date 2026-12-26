@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: "Simon W. Jackson" <simon@simonwjackson.io>
+Date: Tue, 1 Dec 2026 12:42:12 -0700
+Subject: [PATCH 056/200] BACKPORT: iio: adc: qcom-vadc-common: Clamp Gen4
+ thermistor resistance
+
+Near full scale, the Gen4 resistance can exceed INT_MAX. Passing it to
+the signed table lookup wraps a cold or open sensor into the hot end of
+the curve, which can trigger a critical thermal trip. Clamp it before
+narrowing so the table saturates at its cold endpoint.
+
+Link: https://lore.kernel.org/r/sashiko-outbox-224862@kernel.org
+Signed-off-by: Simon W. Jackson <simon@simonwjackson.io>
+(cherry picked from https://github.com/Reixo0/nx809j-mainline patches/0355, 80a7fae067d8)
+[iceland: only the lines around the change are broken differently here. Affected are the codes 0xfffc to
+ 0xfffe, more than 2 GOhm: an open sensor or a broken wire, not a cold one. They read 125 C, above the critical
+ trips of our skin (70 C) and XO (90 C) zones, so a broken wire would switch the tablet off; now they read
+ -40.96 C like the codes just below. The function comes from the Gen4 series still under review on linux-iio]
+---
+ drivers/iio/adc/qcom-vadc-common.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/iio/adc/qcom-vadc-common.c b/drivers/iio/adc/qcom-vadc-common.c
+index 25bd4622c3898..0c81e4a2f336a 100644
+--- a/drivers/iio/adc/qcom-vadc-common.c
++++ b/drivers/iio/adc/qcom-vadc-common.c
+@@ -577,6 +577,9 @@ static int qcom_adc5_gen4_scale_hw_calib_therm(
+ 	resistance *= R_PU_100K;
+ 	resistance = div64_s64(resistance, RATIO_MAX_ADC5_GEN4 - adc_code);
+ 
++	/* Saturate before narrowing to the table lookup's signed input. */
++	resistance = min_t(s64, resistance, INT_MAX);
++
+ 	ret = qcom_vadc_map_voltage_temp(adcmap7_100k,
+ 					 ARRAY_SIZE(adcmap7_100k),
+ 					 resistance, &result);
+-- 
+2.43.0
+

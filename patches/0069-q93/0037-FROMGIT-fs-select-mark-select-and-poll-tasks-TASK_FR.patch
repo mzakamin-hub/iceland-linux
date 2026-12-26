@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sadrul Chowdhury <sadrul@google.com>
+Date: Wed, 21 Oct 2026 12:25:43 +0000
+Subject: [PATCH 037/200] FROMGIT: fs/select: mark select and poll tasks
+ TASK_FREEZABLE
+
+Similar to epoll_wait(), threads sleeping in do_select() and do_poll()
+sleep in TASK_INTERRUPTIBLE via poll_schedule_timeout(). During system
+suspend and resume, these threads are woken up by the freezer solely to
+transition to TASK_FROZEN, and woken again upon thaw only to re-evaluate
+file descriptors with no pending activity and sleep again.
+
+A previous attempt to make select() and poll() freezable in commit
+9745cdb36da8 ("select: use freezable blocking call") was reverted in
+commit 59612d187912 ("Revert "select: use freezable blocking call"")
+alongside the epoll revert due to issues caused by the legacy freezer
+architecture.
+
+Following the freezer overhaul in commit f5d39b020809 ("freezer,sched:
+Rewrite core freezer logic"), tasks in TASK_FREEZABLE are safely frozen
+in-place into TASK_FROZEN without running userspace code or experiencing
+premature wakeups before resume completes.
+
+Pass TASK_FREEZABLE to poll_schedule_timeout() in do_select() and
+do_poll() (TASK_INTERRUPTIBLE | TASK_FREEZABLE) so that polling threads
+remain asleep undisturbed across suspend/resume cycles.
+
+Reviewed-by: Jan Kara <jack@suse.cz>
+Acked-by: Rafael J. Wysocki <rafael@kernel.org>
+Signed-off-by: Sadrul Chowdhury <sadrul@google.com>
+Link: https://patch.msgid.link/20261021122543.3547778-2-sadrul@google.com
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit 54407465bca2dfd68cf1ae1c0fcc3d288fd19704 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git master)
+[iceland: applies unchanged; second half of the series, for select() and poll()]
+---
+ fs/select.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/select.c b/fs/select.c
+index 95d76531015aa..03318d6781870 100644
+--- a/fs/select.c
++++ b/fs/select.c
+@@ -600,7 +600,7 @@ static noinline_for_stack int do_select(int n, fd_set_bits *fds, struct timespec
+ 			to = &expire;
+ 		}
+ 
+-		if (!poll_schedule_timeout(&table, TASK_INTERRUPTIBLE,
++		if (!poll_schedule_timeout(&table, TASK_INTERRUPTIBLE | TASK_FREEZABLE,
+ 					   to, slack))
+ 			timed_out = 1;
+ 	}
+@@ -962,7 +962,7 @@ static int do_poll(struct poll_list *list, struct poll_wqueues *wait,
+ 			to = &expire;
+ 		}
+ 
+-		if (!poll_schedule_timeout(wait, TASK_INTERRUPTIBLE, to, slack))
++		if (!poll_schedule_timeout(wait, TASK_INTERRUPTIBLE | TASK_FREEZABLE, to, slack))
+ 			timed_out = 1;
+ 	}
+ 	return count;
+-- 
+2.43.0
+

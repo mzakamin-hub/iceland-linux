@@ -1,0 +1,127 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Doctor Logix <doctor.logix@gmail.com>
+Date: Tue, 22 Dec 2026 20:44:40 +0100
+Subject: [PATCH 002/200] FROMGIT: wifi: ath12k: send a station's TX power
+ limit on every connection
+
+A station gets a new vdev for each connection, and mac80211 reports
+BSS_CHANGED_TXPOWER only when the limit changes. A limit the user set
+was therefore missing on the vdev after a reconnect: on the RedMagic 11
+Pro (WCN7860), "iw dev wlp1s0 set txpower limit 2000" sent
+WMI_VDEV_PARAM_TX_PWRLIMIT once, and the next two connections did not
+send it, although mac80211 still held 20 dBm.
+
+Move the vdev limit into a function of its own and also send it when the
+vdev comes up.
+
+Signed-off-by: Doctor Logix <doctor.logix@gmail.com>
+[https://github.com/denialwm/linux-perpetua/commit/bdd5ad4afa25799563376d451a41165758b5c08b, landed on 22 Dec 2026
+ together with the commit before (fbe54f7eb454 there); unchanged. It belongs to that commit: a limit set by the user
+ used to stay in the radio-wide limits, and with the commit before alone it would be gone after a reconnect]
+---
+ drivers/net/wireless/ath/ath12k/mac.c | 75 +++++++++++++++++----------
+ 1 file changed, 47 insertions(+), 28 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/mac.c b/drivers/net/wireless/ath/ath12k/mac.c
+index f4c592b05fd07..65548ee89005a 100644
+--- a/drivers/net/wireless/ath/ath12k/mac.c
++++ b/drivers/net/wireless/ath/ath12k/mac.c
+@@ -3994,6 +3994,47 @@ static int ath12k_mac_peer_assoc(struct ath12k *ar,
+ 	return 0;
+ }
+ 
++/* A station's limit comes from its access point (Power Constraint, Country) or
++ * from the user and applies to that link only. The vendor driver writes the
++ * radio-wide TXPOWER_LIMIT2G/5G once at start and gives a station's limit to
++ * its vdev; writing the pdev limits after the association broke the link on
++ * WCN7860. 6 GHz goes through WMI_VDEV_SET_TPC_POWER_CMDID at vdev start
++ * instead.
++ *
++ * Returns false when the pdev limits apply to this vdev.
++ */
++static bool ath12k_mac_sta_set_txpower(struct ath12k *ar,
++				       struct ath12k_link_vif *arvif,
++				       struct ieee80211_bss_conf *info)
++{
++	struct ath12k_vif *ahvif = arvif->ahvif;
++	struct cfg80211_chan_def def;
++	int txpower = info->txpower;
++	int ret;
++
++	if (ahvif->vdev_type != WMI_VDEV_TYPE_STA ||
++	    ath12k_mac_vif_link_chan(ath12k_ahvif_to_vif(ahvif),
++				     arvif->link_id, &def) ||
++	    def.chan->band == NL80211_BAND_6GHZ)
++		return false;
++
++	/* Without a limit, replace an earlier one */
++	if (txpower <= 0 || txpower == INT_MAX)
++		txpower = def.chan->max_reg_power;
++
++	/* Keep this link out of the pdev limit of other vdevs */
++	arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
++
++	ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
++					    WMI_VDEV_PARAM_TX_PWRLIMIT,
++					    txpower);
++	if (ret)
++		ath12k_warn(ar->ab, "failed to set vdev %d tx power limit %d: %d\n",
++			    arvif->vdev_id, txpower, ret);
++
++	return true;
++}
++
+ static void ath12k_bss_assoc(struct ath12k *ar,
+ 			     struct ath12k_link_vif *arvif,
+ 			     struct ieee80211_bss_conf *bss_conf)
+@@ -4128,6 +4169,11 @@ static void ath12k_bss_assoc(struct ath12k *ar,
+ 	arvif->is_up = true;
+ 	arvif->rekey_data.enable_offload = false;
+ 
++	/* The vdev is new on each connection, and mac80211 reports the limit
++	 * only when it changes.
++	 */
++	ath12k_mac_sta_set_txpower(ar, arvif, bss_conf);
++
+ 	ath12k_dbg(ar->ab, ATH12K_DBG_MAC,
+ 		   "mac vdev %d up (associated) bssid %pM aid %d\n",
+ 		   arvif->vdev_id, bss_conf->bssid, vif->cfg.aid);
+@@ -5113,34 +5159,7 @@ skip_vdev_up:
+ 		ath12k_dbg(ar->ab, ATH12K_DBG_MAC, "mac vdev_id %i txpower %d\n",
+ 			   arvif->vdev_id, info->txpower);
+ 
+-		/* A station's limit comes from its access point (Power
+-		 * Constraint, Country) and applies to that link only. The
+-		 * vendor driver writes the radio-wide TXPOWER_LIMIT2G/5G once
+-		 * at start and gives a station's limit to its vdev; writing
+-		 * the pdev limits after the association broke the link on
+-		 * WCN7860. 6 GHz goes through WMI_VDEV_SET_TPC_POWER_CMDID at
+-		 * vdev start instead.
+-		 */
+-		if (ahvif->vdev_type == WMI_VDEV_TYPE_STA &&
+-		    !ath12k_mac_vif_link_chan(vif, arvif->link_id, &def) &&
+-		    def.chan->band != NL80211_BAND_6GHZ) {
+-			int txpower = info->txpower;
+-
+-			/* Without a limit, replace an earlier one */
+-			if (txpower <= 0 || txpower == INT_MAX)
+-				txpower = def.chan->max_reg_power;
+-
+-			/* Keep this link out of the pdev limit of other vdevs */
+-			arvif->txpower = NL80211_TX_POWER_AUTOMATIC;
+-
+-			ret = ath12k_wmi_vdev_set_param_cmd(ar, arvif->vdev_id,
+-							    WMI_VDEV_PARAM_TX_PWRLIMIT,
+-							    txpower);
+-			if (ret)
+-				ath12k_warn(ar->ab,
+-					    "failed to set vdev %d tx power limit %d: %d\n",
+-					    arvif->vdev_id, txpower, ret);
+-		} else {
++		if (!ath12k_mac_sta_set_txpower(ar, arvif, info)) {
+ 			arvif->txpower = info->txpower;
+ 			ath12k_mac_txpower_recalc(ar);
+ 		}
+-- 
+2.43.0
+

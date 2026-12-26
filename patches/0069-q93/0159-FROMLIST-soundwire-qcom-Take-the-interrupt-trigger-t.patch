@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Vladyslav Tymoshchuk <tvlad744@gmail.com>
+Date: Sun, 29 Nov 2026 17:13:23 +0200
+Subject: [PATCH 159/200] FROMLIST: soundwire: qcom: Take the interrupt trigger
+ type from DT
+
+The driver requests its interrupt with IRQF_TRIGGER_RISING, while the DT
+nodes that give a type for it describe it as level high. The request
+switches the line to edge, and the mapping stays after the driver is
+unbound. The next probe then fails, as the type does not match the one
+from DT:
+
+  irq: type mismatch, failed to map hwirq-187 for interrupt-controller@16000000!
+  qcom-soundwire 6ad0000.soundwire: Failed to request soundwire irq
+  qcom-soundwire 6ad0000.soundwire: probe with driver qcom-soundwire failed with error -22
+
+Use the type from DT. Keep the rising edge for wcd9340, where the DT does
+not give a type.
+
+Fixes: 02efb49aa805 ("soundwire: qcom: add support for SoundWire controller")
+Signed-off-by: Vladyslav Tymoshchuk <tvlad744@gmail.com>
+Reviewed-by: Srinivas Kandagatla<srinivas.kandagatla@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261129151323.1879-1-tvlad744@gmail.com
+[iceland: posted 29 Nov 2026, not merged yet on 22 Dec 2026; applies
+ unchanged]
+---
+ drivers/soundwire/qcom.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 9c15dc5e8a9c6..bedcf46fc6309 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -1806,8 +1806,8 @@ static int qcom_swrm_probe(struct platform_device *pdev)
+ 
+ 	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
+ 					qcom_swrm_irq_handler,
+-					IRQF_TRIGGER_RISING |
+-					IRQF_ONESHOT,
++					(irq_get_trigger_type(ctrl->irq) ?:
++					 IRQF_TRIGGER_RISING) | IRQF_ONESHOT,
+ 					"soundwire", ctrl);
+ 	if (ret) {
+ 		dev_err(dev, "Failed to request soundwire irq\n");
+-- 
+2.43.0
+

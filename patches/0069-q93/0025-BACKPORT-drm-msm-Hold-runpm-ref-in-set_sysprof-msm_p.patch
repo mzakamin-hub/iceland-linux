@@ -1,0 +1,37 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Rob Clark <robin.clark@oss.qualcomm.com>
+Date: Thu, 5 Nov 2026 08:41:48 -0800
+Subject: [PATCH 025/200] BACKPORT: drm/msm: Hold runpm ref in set_sysprof()
+ (msm_postclose part)
+
+We should be holding a runpm ref when we try to set/clear GMU OOB
+requests.  Apparently we'd been getting autosuspend lucky before.
+
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+Patchwork: https://patchwork.freedesktop.org/patch/766883/
+Message-ID: <20261105164158.23263-2-robin.clark@oss.qualcomm.com>
+(cherry picked from commit bc6a4bde38573449680d0787ba466008fe9d13f3 https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git next-20261221)
+[iceland: only the msm_drv.c hunk. The msm_submitqueue.c half has been in this queue since 30 Nov under the
+ upstream title; this half was lost in that port. Without it every close of a DRM file, also one that never
+ used the GPU, calls msm_context_set_sysprof(), whose new pm_runtime_active guard resumes a sleeping GPU.
+ With ctx->sysprof == 0 that call changes nothing: it drops no reference and leaves both votes alone.]
+---
+ drivers/gpu/drm/msm/msm_drv.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/msm/msm_drv.c b/drivers/gpu/drm/msm/msm_drv.c
+index 3675df277f6a6..011e4cd997249 100644
+--- a/drivers/gpu/drm/msm/msm_drv.c
++++ b/drivers/gpu/drm/msm/msm_drv.c
+@@ -362,7 +362,7 @@ static void msm_postclose(struct drm_device *dev, struct drm_file *file)
+ 	 * It is not possible to set sysprof param to non-zero if gpu
+ 	 * is not initialized:
+ 	 */
+-	if (priv->gpu)
++	if (priv->gpu && ctx->sysprof)
+ 		msm_context_set_sysprof(ctx, priv->gpu, 0);
+ 
+ 	context_close(ctx);
+-- 
+2.43.0
+

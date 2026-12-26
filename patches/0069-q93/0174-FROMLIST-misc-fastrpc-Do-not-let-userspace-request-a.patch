@@ -1,0 +1,59 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Alexandru Marc Serdeliuc <serdeliuk@yahoo.com>
+Date: Fri, 18 Dec 2026 12:52:18 +0100
+Subject: [PATCH 174/200] FROMLIST: misc: fastrpc: Do not let userspace request
+ a privileged process
+
+When userspace creates a process on the DSP with
+FASTRPC_IOCTL_INIT_CREATE, the driver copies the attribute flags from
+the request and sends them to the DSP unchanged.
+
+One of these flags is FASTRPC_MODE_PRIVILEGED. It marks the new process
+as privileged, and the DSP firmware gives such a process more rights
+than a normal one. Because the driver does not check the flags, any
+user who can open the fastrpc device can ask for a privileged process.
+
+The flag is meant to be set by the kernel. Qualcomm's userspace library
+(github.com/qualcomm/fastrpc) never sets it and notes next to it that
+the attribute "will be populated in kernel". This driver has no policy
+for it, so clear it on every request.
+
+No current user is affected. The library does not set the flag, and
+hexagonrpcd passes 0 in the attributes. The change only clears the flag
+and does not refuse any request, unlike commit bab2f5e8fd5d ("misc:
+fastrpc: Restrict untrusted app to attach to privileged PD"), which was
+reverted because it broke hexagonrpcd.
+
+The same problem was raised in the review of the accel/qda driver.
+
+Link: https://lore.kernel.org/all/ee38ceff-cd30-4e9a-aa22-79fd5e5463cb@oss.qualcomm.com/
+Fixes: d73f71c7c6ee ("misc: fastrpc: Add support for create remote init process")
+Cc: stable@vger.kernel.org
+Signed-off-by: Alexandru Marc Serdeliuc <serdeliuk@yahoo.com>
+Link: https://lore.kernel.org/r/20261218-b4-fastrpc-privileged-v1-1-6e57a7b9b221@yahoo.com
+[iceland: posted 18 Dec 2026, not merged yet on 22 Dec 2026; applies
+ unchanged]
+---
+ drivers/misc/fastrpc.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 9abe0567a97ce..af498f2bc0bfb 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -1954,6 +1954,12 @@ static int fastrpc_init_create_process(struct fastrpc_user *fl,
+ 		goto err;
+ 	}
+ 
++	/*
++	 * FASTRPC_MODE_PRIVILEGED must be set by the kernel, not by the
++	 * caller. The driver has no policy to grant it, so always clear it.
++	 */
++	init.attrs &= ~FASTRPC_MODE_PRIVILEGED;
++
+ 	if (init.attrs & FASTRPC_MODE_UNSIGNED_MODULE)
+ 		unsigned_module = true;
+ 
+-- 
+2.43.0
+

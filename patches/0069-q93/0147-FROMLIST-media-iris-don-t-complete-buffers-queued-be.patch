@@ -1,0 +1,47 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 13:55:39 +0200
+Subject: [PATCH 147/200] FROMLIST: media: iris: don't complete buffers queued
+ before streaming starts
+
+Starting the capture queue of an interlaced H.264 stream on Gen1
+firmware triggers the vb2 warning about a non-empty done list after a
+failed start_streaming(). The sequence change has already put the
+instance into the error state for the unsupported content, and vb2
+hands the buffers queued before STREAMON to buf_queue() just before
+calling start_streaming(). buf_queue() completes them with
+VB2_BUF_STATE_ERROR, which drivers must not do before streaming has
+started: start_streaming() is expected to give them back as QUEUED.
+
+Keep such buffers in the m2m queue, start_streaming() then fails on the
+error state and returns them as QUEUED.
+
+Fixes: 17f2a485ca67 ("media: iris: implement vb2 ops for buf_queue and firmware response")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261218-iris-gen1-fixes-v2-16-5eaaf1d8b652@oss.qualcomm.com
+[iceland: posted 18 Dec 2026 (v2 16/26), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ drivers/media/platform/qcom/iris/iris_vb2.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_vb2.c b/drivers/media/platform/qcom/iris/iris_vb2.c
+index f667f168c60df..9003b33e7ee7e 100644
+--- a/drivers/media/platform/qcom/iris/iris_vb2.c
++++ b/drivers/media/platform/qcom/iris/iris_vb2.c
+@@ -309,7 +309,10 @@ void iris_vb2_buf_queue(struct vb2_buffer *vb2)
+ 
+ 	mutex_lock(&inst->lock);
+ 	if (inst->state == IRIS_INST_ERROR) {
+-		ret = -EBUSY;
++		if (vb2_start_streaming_called(vb2->vb2_queue))
++			ret = -EBUSY;
++		else
++			v4l2_m2m_buf_queue(inst->m2m_ctx, vbuf);
+ 		goto exit;
+ 	}
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Sadrul Chowdhury <sadrul@google.com>
+Date: Wed, 21 Oct 2026 12:25:42 +0000
+Subject: [PATCH 036/200] FROMGIT: fs/epoll: mark epoll_wait tasks
+ TASK_FREEZABLE
+
+During system suspend (freeze_processes) and resume (thaw_processes),
+threads blocked in epoll_wait() sleep in TASK_INTERRUPTIBLE. When
+try_to_freeze_tasks() executes, it must wake up every sleeping thread
+with a synthetic signal so the thread can schedule, run try_to_freeze(),
+enter TASK_FROZEN, and sleep again. Upon resume, the freezer wakes them
+all up simultaneously, only for each thread to re-enter ep_poll(),
+observe no ready I/O events, and call schedule() to go back to sleep.
+
+On systems with numerous event-driven daemons (where hundreds of
+threads idle in event loops), this causes a large wakeup stampede and
+thousands of redundant context switches per suspend/resume cycle.
+
+An earlier attempt to make epoll_wait() freezable in commit 1c441e921201
+("epoll: use freezable blocking call") was reverted in commit
+c511851de162 ("Revert "epoll: use freezable blocking call"") due to
+reports of userspace corruption (Bugzilla #61781). Under the legacy
+freezer design, freezable tasks could wake up prematurely while
+hardware and peripheral drivers were still suspended.
+
+With the 2022 core freezer rewrite (commit f5d39b020809 ("freezer,sched:
+Rewrite core freezer logic")), the legacy fake-signal mechanism was
+replaced with the TASK_FROZEN state. Tasks sleeping in TASK_FREEZABLE
+are safely frozen in-place without waking them up, and the scheduler
+guarantees they cannot be woken until thaw_processes() explicitly clears
+the frozen state.
+
+Mark sleeping tasks in ep_poll() as TASK_FREEZABLE. Benchmarks on an
+ARM64 test device demonstrate that combining this with freezable
+select/poll reduces thaw latency by 63% (from 20.64 ms down to 7.55 ms
+mean at fixed CPU frequency) and reduces context switches during
+freeze/thaw by 87%.
+
+Reviewed-by: Jan Kara <jack@suse.cz>
+Acked-by: Rafael J. Wysocki <rafael@kernel.org>
+Signed-off-by: Sadrul Chowdhury <sadrul@google.com>
+Link: https://patch.msgid.link/20261021122543.3547778-1-sadrul@google.com
+Signed-off-by: Christian Brauner (Amutable) <brauner@kernel.org>
+(cherry picked from commit d10e136e6614582bd2f0d70615f796ae062bb600 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git master)
+[iceland: applies unchanged; no follow-up in linux-next up to 21 Dec 2026]
+---
+ fs/eventpoll.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/eventpoll.c b/fs/eventpoll.c
+index 58c0cb845dc72..1fbf6e4804c33 100644
+--- a/fs/eventpoll.c
++++ b/fs/eventpoll.c
+@@ -2341,7 +2341,7 @@ static int ep_poll(struct eventpoll *ep, struct epoll_event __user *events,
+ 		 * the same lock on wakeup ep_poll_callback() side, so it
+ 		 * is safe to avoid an explicit barrier.
+ 		 */
+-		__set_current_state(TASK_INTERRUPTIBLE);
++		__set_current_state(TASK_INTERRUPTIBLE | TASK_FREEZABLE);
+ 
+ 		/*
+ 		 * Do the final check under the lock. ep_start/done_scan()
+-- 
+2.43.0
+

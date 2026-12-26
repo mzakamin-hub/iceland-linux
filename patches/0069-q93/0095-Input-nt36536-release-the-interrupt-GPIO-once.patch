@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:49:04 +0200
+Subject: [PATCH 095/200] Input: nt36536: release the interrupt GPIO once
+
+nvt_parse_dt() gets the interrupt GPIO from devm_gpiod_get(), which gives
+it back when the driver goes away or its probe fails. The driver also
+freed it by hand in both cases. The second release drops a reference to
+the GPIO controller that belongs to somebody else, once for every failed
+probe and every unload. The probe defers on ordinary boots, so the count
+went down there, too.
+
+Drop the release by hand.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/input/touchscreen/nt36536/nt36xxx.c | 16 ----------------
+ 1 file changed, 16 deletions(-)
+
+diff --git a/drivers/input/touchscreen/nt36536/nt36xxx.c b/drivers/input/touchscreen/nt36536/nt36xxx.c
+index 4b83c6056dc18..31a374c30219a 100644
+--- a/drivers/input/touchscreen/nt36536/nt36xxx.c
++++ b/drivers/input/touchscreen/nt36536/nt36xxx.c
+@@ -1206,19 +1206,6 @@ static int32_t nvt_parse_dt(struct device *dev)
+ }
+ #endif
+ 
+-/*******************************************************
+-Description:
+-	Novatek touchscreen deconfig gpio
+-
+-return:
+-	n.a.
+-*******************************************************/
+-static void nvt_gpio_deconfig(struct nvt_ts_data *ts)
+-{
+-	if (gpio_is_valid(ts->irq_gpio))
+-		gpio_free(ts->irq_gpio);
+-}
+-
+ static uint8_t nvt_fw_recovery(uint8_t *point_data)
+ {
+ 	uint8_t i = 0;
+@@ -2140,7 +2127,6 @@ err_chipvertrim_failed:
+ 	mutex_destroy(&ts->xbuf_lock);
+ 	mutex_destroy(&ts->lock);
+ 	mutex_destroy(&ts->cmd_lock);
+-	nvt_gpio_deconfig(ts);
+ err_spi_setup:
+ err_ckeck_full_duplex:
+ 	if (ts->rbuf) {
+@@ -2203,8 +2189,6 @@ static void nvt_ts_remove(struct spi_device *client)
+ 	mutex_destroy(&ts->lock);
+ 	mutex_destroy(&ts->cmd_lock);
+ 
+-	nvt_gpio_deconfig(ts);
+-
+ 	if (ts->pen_support) {
+ 		if (ts->pen_input_dev) {
+ 			input_unregister_device(ts->pen_input_dev);
+-- 
+2.43.0
+

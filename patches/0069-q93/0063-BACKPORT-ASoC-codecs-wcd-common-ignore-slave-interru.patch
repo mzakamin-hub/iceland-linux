@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Fri, 2 Oct 2026 20:34:50 -0400
+Subject: [PATCH 063/200] BACKPORT: ASoC: codecs: wcd-common: ignore slave
+ interrupts before the codec binds
+
+The WCD SoundWire slave drivers hand their interrupts to the domain the
+codec driver creates when it binds all of its slaves. A slave can raise
+an implementation-defined interrupt as soon as it attaches, before that
+happens, and wcd_interrupt_callback() then looks up a mapping in a NULL
+domain and calls handle_nested_irq(0). On QRB2210, restarting the ADSP
+during playback brings the PM4125 slaves back attached and interrupting
+while the codec is still binding:
+
+  Unable to handle kernel NULL pointer dereference at virtual address
+    00000000000000ac
+  pc : _raw_spin_lock_irq+0x38/0x6c
+  lr : handle_nested_irq+0x24/0x15c
+  Call trace:
+   _raw_spin_lock_irq+0x38/0x6c (P)
+   wcd_interrupt_callback+0x78/0xf8 [snd_soc_wcd_common]
+   pm4125_interrupt_callback+0x24/0x30 [snd_soc_pm4125_sdw]
+   sdw_handle_slave_status+0x4b0/0x1164 [soundwire_bus]
+   qcom_swrm_irq_handler+0x5ec/0x684 [soundwire_qcom]
+
+Ignore the interrupt until the domain exists. The codec driver masks the
+codec interrupts when it registers its interrupt chip.
+
+Fixes: 59aebbbb0b47 ("ASoC: codecs: wcd-common: move status_update callback to common")
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+(cherry picked from commit 4c6c0abbcc8cf8da381582f38ad1dd821741f660)
+(cherry picked from commit c341de8dedeadcd77942a97392e540ced97f9719)
+(cherry picked from commit 3eb9aa2808c7bb4e82a3d4257dd2e92b9cebee40 https://github.com/EmbeddedAndroid/linux)
+[iceland: the added lines are the same, only the lines around them differ because of our own "stop the irq loop
+ when the status read fails"; not posted to the lists as of 22 Dec 2026. Our WCD9395 has the same two
+ SoundWire devices, and the codec driver binds them again after every restart of the audio DSP]
+---
+ sound/soc/codecs/wcd-common.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/sound/soc/codecs/wcd-common.c b/sound/soc/codecs/wcd-common.c
+index 4e8fb7a47e1f9..6a6f60f40b7d6 100644
+--- a/sound/soc/codecs/wcd-common.c
++++ b/sound/soc/codecs/wcd-common.c
+@@ -126,6 +126,10 @@ int wcd_interrupt_callback(struct sdw_slave *slave, struct irq_domain *slave_irq
+ 	struct regmap *regmap = dev_get_regmap(&slave->dev, NULL);
+ 	u32 sts1 = 0, sts2 = 0, sts3 = 0;
+ 
++	/* The codec driver creates the domain once all its slaves are bound */
++	if (!slave_irq)
++		return 0;
++
+ 	do {
+ 		handle_nested_irq(irq_find_mapping(slave_irq, 0));
+ 		/*
+-- 
+2.43.0
+

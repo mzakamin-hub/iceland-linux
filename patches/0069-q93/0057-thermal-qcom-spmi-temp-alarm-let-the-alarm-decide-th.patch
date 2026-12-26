@@ -1,0 +1,110 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 21:27:28 +0200
+Subject: [PATCH 057/200] thermal: qcom-spmi-temp-alarm: let the alarm decide
+ the trips with an ADC, too
+
+A PMIC temperature alarm knows a stage: below the first threshold, above
+it, above the second one. Without an ADC the zone reports a temperature
+just inside the stage. With an ADC it reports the ADC reading alone, and
+two things get worse where the trips of the zone are the thresholds of
+the alarm (the newer alarms, among them the PMH0110 of this tablet):
+
+- The alarm interrupts once per stage change, and these zones are not
+  polled below their first trip. If the ADC still reads 94.5 C when the
+  alarm crosses its 95 C threshold, the trip is not crossed, and the GPU
+  or CPU limit bound to it stays off until the next interrupt at 115 C.
+- One wrong ADC reading above the critical trip switches the tablet off.
+
+So let the stage decide which trips are crossed, exactly as without an
+ADC, and use the ADC only for the value between two thresholds. If the
+ADC cannot be read, the zone goes on with the stage instead of failing;
+the thermal core would switch the zone off after a few errors.
+
+No change for zones without an ADC (all of this board until the next
+commits), nor for older alarms, whose trips are not their thresholds.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/thermal/qcom/qcom-spmi-temp-alarm.c | 43 ++++++++++++++++++++-
+ 1 file changed, 41 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/thermal/qcom/qcom-spmi-temp-alarm.c b/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
+index db766cb93db69..d665772d4b630 100644
+--- a/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
++++ b/drivers/thermal/qcom/qcom-spmi-temp-alarm.c
+@@ -128,6 +128,8 @@ struct spmi_temp_alarm_data {
+ 	int (*sync_thresholds)(struct qpnp_tm_chip *chip);
+ 	int (*get_temp_stage)(struct qpnp_tm_chip *chip);
+ 	int (*configure_trip_temps)(struct qpnp_tm_chip *chip);
++	/* the trips of the zone are the thresholds of the alarm */
++	bool trips_are_stages;
+ };
+ 
+ struct qpnp_tm_chip {
+@@ -276,6 +278,39 @@ static int qpnp_tm_update_temp_no_adc(struct qpnp_tm_chip *chip)
+ 	return 0;
+ }
+ 
++/*
++ * Where the trips are the thresholds of the alarm, its stage decides which of them are crossed,
++ * with an ADC as well as without. The alarm interrupts once per stage change, and the ADC may
++ * still read a little less than the threshold at that moment: the trip would be missed, and
++ * nothing would look at the zone again before the next stage. A single wrong reading must not
++ * reach the critical trip either. So the ADC only tells where between two thresholds the
++ * temperature is. When it cannot be read, the zone reports what it reports without an ADC.
++ */
++static int qpnp_tm_update_temp_stage_adc(struct qpnp_tm_chip *chip)
++{
++	long min_temp = LONG_MIN, max_temp = LONG_MAX;
++	int ret, mili_celsius;
++
++	ret = qpnp_tm_update_temp_no_adc(chip);
++	if (ret < 0)
++		return ret;
++
++	ret = iio_read_channel_processed(chip->adc, &mili_celsius);
++	if (ret < 0) {
++		dev_warn_once(chip->dev, "ADC reading failed (%d), using the alarm stage\n", ret);
++		return 0;
++	}
++
++	if (chip->stage > 0)
++		min_temp = qpnp_tm_decode_temp(chip, chip->stage) + TEMP_STAGE_HYSTERESIS;
++	if (chip->stage < STAGE_COUNT)
++		max_temp = qpnp_tm_decode_temp(chip, chip->stage + 1) - TEMP_STAGE_HYSTERESIS;
++
++	chip->temp = clamp(mili_celsius, min_temp, max_temp);
++
++	return 0;
++}
++
+ static int qpnp_tm_get_temp(struct thermal_zone_device *tz, int *temp)
+ {
+ 	struct qpnp_tm_chip *chip = thermal_zone_device_priv(tz);
+@@ -289,9 +324,12 @@ static int qpnp_tm_get_temp(struct thermal_zone_device *tz, int *temp)
+ 		return 0;
+ 	}
+ 
+-	if (!chip->adc) {
++	if (!chip->adc || chip->data->trips_are_stages) {
+ 		mutex_lock(&chip->lock);
+-		ret = qpnp_tm_update_temp_no_adc(chip);
++		if (chip->adc)
++			ret = qpnp_tm_update_temp_stage_adc(chip);
++		else
++			ret = qpnp_tm_update_temp_no_adc(chip);
+ 		mutex_unlock(&chip->lock);
+ 		if (ret < 0)
+ 			return ret;
+@@ -729,6 +767,7 @@ static const struct spmi_temp_alarm_data spmi_temp_alarm_gen2_rev2_data = {
+ 	.sync_thresholds = qpnp_tm_gen2_rev2_sync_thresholds,
+ 	.configure_trip_temps = qpnp_tm_gen2_rev2_configure_trip_temps,
+ 	.get_temp_stage = qpnp_tm_gen2_get_temp_stage,
++	.trips_are_stages = true,
+ };
+ 
+ static const struct spmi_temp_alarm_data spmi_temp_alarm_lite_data = {
+-- 
+2.43.0
+

@@ -1,0 +1,792 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:48:01 +0200
+Subject: [PATCH 092/200] power: supply: iceland-supervooc: watch the battery
+ connector in a fast charge
+
+The driver watches the USB-C connector, the case, the battery and the two
+pumps, but not the battery connector, which carries the whole current of
+up to 14 A. A connector with a bad contact would heat up unnoticed.
+
+Read its thermistor once a second during a fast charge:
+
+- The fast charge ends when it reads bat_conn_max_c (new parameter, 70 C
+  by default, at most stock's 80 C, 0 = only measure) three times in a row.
+  The pumps go off first and the exit sequence is the usual one; then the
+  firmware's charger goes on.
+- None starts from 5 C below that limit on. A refused automatic
+  start is tried again every minute, as for the other limits.
+- The kernel log gets the highest value at the end, next to the end
+  reason, and the debugfs summary the first, highest and last.
+
+This can only shorten or refuse a fast charge; no current depends on it.
+
+The top of the converter's range counts as hot, as on stock: 125 C stands
+for everything from there on, also for the 130 C of a thermistor that the
+heat has shorted. One that is shorted for good refuses SuperVOOC.
+
+A reading that is missing or impossible (no channel in the device tree, a
+failed conversion, or -30 C and below, as an open thermistor gives) is
+logged once and changes nothing. The channel is looked up again at every
+start and while it is missing, because the driver of the converter can
+come later than this module. A channel that keeps failing is asked only
+twice a minute: a conversion that does not complete holds the converter,
+and the other thermistors with it, for half a second. For the same reason
+the first sample of a fast charge, which the adapter waits for, leaves
+the connector out; the start gate has read it.
+
+The io-channels property stands in a child node of the pump's node. In
+the pump's node itself it would make the driver core hold back the pump's
+device until the converter is bound, and this module, which is loaded
+early with qcom_battmgr, gives up when its device does not bind at once.
+
+fake_bat_conn_t in debugfs sets a test temperature that counts only above
+the real one, like the two that exist, to test the limit without heat.
+
+Where the numbers come from: stock's limit is 80 C on ten reads in a row.
+linux-perpetua measured 44 to 54 C on this tablet while it charged; its
+driver lowers the current from 60 C on and stops at 70 C. How warm the
+connector gets here in a long fast charge at 14 A is not known yet. The
+first ones tell, and the limit can then move between 60 and 80 C.
+
+The rules are in iceland_batconn.h without kernel dependencies and have a
+host test, construction rules and mutations of their own.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ .../dts/qcom/kaanapali-oneplus-iceland.dts    |   9 ++
+ drivers/power/supply/Kconfig                  |   2 +-
+ .../power/supply/iceland-supervooc/README.md  |  12 +-
+ .../iceland-supervooc/iceland_batconn.h       | 110 ++++++++++++++++
+ .../iceland-supervooc/iceland_supervooc.c     |  84 ++++++++++++-
+ .../supply/iceland-supervooc/tests/Makefile   |   5 +-
+ .../tests/check-construct.py                  |  15 ++-
+ .../iceland-supervooc/tests/mutation-check.py |  64 +++++++++-
+ .../iceland-supervooc/tests/test_batconn.c    | 118 ++++++++++++++++++
+ 9 files changed, 400 insertions(+), 19 deletions(-)
+ create mode 100644 drivers/power/supply/iceland-supervooc/iceland_batconn.h
+ create mode 100644 drivers/power/supply/iceland-supervooc/tests/test_batconn.c
+
+diff --git a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+index b90748233d871..a31f1a9249a45 100644
+--- a/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
++++ b/arch/arm64/boot/dts/qcom/kaanapali-oneplus-iceland.dts
+@@ -1503,6 +1503,15 @@
+ 		pinctrl-names = "default";
+ 
+ 		status = "disabled";
++
++		/*
++		 * The thermistor at the battery connector for the fast charging driver. In a node of its own: as a
++		 * property of the pump it would make the pump's device wait for the converter, and the driver gives up
++		 * when its device does not bind at once.
++		 */
++		battery-connector {
++			io-channels = <&pmk8850_vadc ADC5_GEN4_AMUX1_THM_100K_PU(1, 7)>;
++		};
+ 	};
+ };
+ 
+diff --git a/drivers/power/supply/Kconfig b/drivers/power/supply/Kconfig
+index 8e249153fbb47..f863d8ec55038 100644
+--- a/drivers/power/supply/Kconfig
++++ b/drivers/power/supply/Kconfig
+@@ -220,7 +220,7 @@ config BATTERY_QCOM_BATTMGR
+ 
+ config ICELAND_SUPERVOOC
+ 	tristate "SUPERVOOC charging for the OnePlus Pad 4 (out-of-tree driver, inert by default)"
+-	depends on BATTERY_QCOM_BATTMGR && I2C && ARCH_QCOM
++	depends on BATTERY_QCOM_BATTMGR && I2C && IIO && ARCH_QCOM
+ 	help
+ 	  dappermint's iceland-supervooc driver: the VOOC protocol and the two
+ 	  SC8547D charge pumps of the OnePlus Pad 4. Built only as a module. It
+diff --git a/drivers/power/supply/iceland-supervooc/README.md b/drivers/power/supply/iceland-supervooc/README.md
+index ff8fc0a392854..cfda112bb62dc 100644
+--- a/drivers/power/supply/iceland-supervooc/README.md
++++ b/drivers/power/supply/iceland-supervooc/README.md
+@@ -57,12 +57,13 @@ A bare `modprobe` charges nothing: the default `stage=2` runs the handshake and
+ | `hold_s` | 4500 | longest session, in seconds |
+ | `soc_min`, `soc_max` | 0, 80 | start window, % |
+ | `temp_min`, `temp_max` | 160, 440 | start window, battery temperature in 0.1 °C; the charging mode keeps 210, 350 |
+-| `conn_max_c` | 60 | connector temperature limit, °C |
++| `conn_max_c` | 60 | USB-C connector temperature limit, °C |
++| `bat_conn_max_c` | 70 | battery connector temperature limit, °C; a start needs 5 °C less; 0 = only measured |
+ | `auth_gate` | 0 | 1 = refuse a battery that fails the firmware's authentication |
+ 
+ The defaults are those of stage 4. `modinfo` lists the stage 3 values and the timing parameters. You set parameters at load; a combination outside the ranges stops the load.
+ 
+-The kernel log gets the start, each change of the current and the end reason. Load with `dyndbg=+p` for the readings of both pumps at 10-second intervals.
++The kernel log gets the start, each change of the current, the end reason and the highest temperature of the battery connector. Load with `dyndbg=+p` for the readings of both pumps at 10-second intervals.
+ 
+ `/sys/kernel/debug/iceland_supervooc/` holds:
+ 
+@@ -71,10 +72,11 @@ The kernel log gets the start, each change of the current and the end reason. Lo
+ - `release`: write 1 to end a charger hold that outlived its session
+ - `regs`: a register dump of the pumps
+ - `fake_case_t`, `fake_bat_t`: test temperatures in 0.1 °C, 0 (off) by default. A case value counts only when it is above the real case temperature; a battery value only lowers the battery cap. Neither can raise the current, and the start window and the battery limits keep the real readings.
++- `fake_bat_conn_t`: the same for the battery connector. It counts only above a real reading, so it can only end a session or refuse a start.
+ 
+ ## A session
+ 
+-1. **Gate.** The driver starts with a DCP charger, a battery from 16 to 44 °C (stock starts from above 0 to below 50 °C; the range below 16 °C waits for a cold-battery test), at most 80 %, 3.45 to 4.45 V, a connector below 60 °C, and the stock temperature caps of step 4 at 2.0 A or more. It reads a failed gate again each minute while the brick stays plugged in, so a battery at 0 % starts once normal charging has lifted it to 3.45 V.
++1. **Gate.** The driver starts with a DCP charger, a battery from 16 to 44 °C (stock starts from above 0 to below 50 °C; the range below 16 °C waits for a cold-battery test), at most 80 %, 3.45 to 4.45 V, a USB-C connector below 60 °C, a battery connector below 65 °C, and the stock temperature caps of step 4 at 2.0 A or more. It reads a failed gate again each minute while the brick stays plugged in, so a battery at 0 % starts once normal charging has lifted it to 3.45 V.
+ 2. **Handshake.** D+/D- go to the VOOC PHY in the primary pump. The adapter identifies itself and raises VBUS to twice the battery voltage, and the primary pump starts. The secondary pump joins above 1.4 A.
+ 3. **Current.** The driver asks for 7.3 A below 40 %, 5.0 A below 55 % and 3.8 A from there. The stock firmware runs these currents at those states of charge.
+ 4. **Heat.** The driver caps the ask at 6.0 A once a pump reaches 66 °C. It also applies the stock firmware's temperature rules, as caps that only lower the ask (`iceland_vooctemp.h` cites the source of each number):
+@@ -102,7 +104,8 @@ Each of these ends the session, pumps first. The ids name the limits in the test
+ | | VBUS more than 500 mV + 0.3 mV per mA over 1 A above twice the battery voltage, on 3 reads |
+ | | battery outside 0 to 44 °C, below 3.45 V, or its readings older than 3 seconds |
+ | | a stock temperature cap below 2.0 A, or no case temperature on 3 reads |
+-| | connector at `conn_max_c` on 3 reads |
++| | USB-C connector at `conn_max_c` on 3 reads |
++| | battery connector at `bat_conn_max_c` on 3 reads (`iceland_batconn.h`). A reading at the top of the converter's range counts as hot, also when it comes from a shorted thermistor; a failed read or an open thermistor changes nothing |
+ | | no frame from the adapter for 200 ms, or two replies slower than 1.5 ms |
+ | | a protection register that differs from the image the driver wrote |
+ 
+@@ -121,6 +124,7 @@ make -C tests mutations   # about 10 minutes
+ 
+ - a second tablet, or a brick other than the stock 80 W one
+ - the 66 °C step: the hottest automatic session peaked at 65.0 °C
++- the battery connector's limit: another port measured 44 to 54 °C there while the tablet charged; how warm it gets in a long session at 14 A is not known yet. The log line at the end of each session tells
+ - a start with the battery below 3.45 V
+ - suspend during a session: the driver holds a wakeup source, and I have not put the tablet to sleep in the middle of one
+ 
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_batconn.h b/drivers/power/supply/iceland-supervooc/iceland_batconn.h
+new file mode 100644
+index 0000000000000..8a72372ccdac3
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/iceland_batconn.h
+@@ -0,0 +1,110 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * iceland: the temperature at the battery connector during a session. Pure logic, shared with tests/test_batconn.c. No code is copied.
++ *
++ * Up to 14 A go through this connector; a bad contact heats it. Stock reads a thermistor there (batt_con_therm_adc) and
++ * - does not start the fast charge at 80 C or more (oplus_ap_voocphy.c 881-902 and oplus_chg_vooc.c 1628-1652: three reads, 10 ms apart),
++ * - switches the pumps off and ends the fast charge at 80 C or more on ten reads in a row (oplus_ap_voocphy.c 6145-6211).
++ * (OnePlusOSS android_kernel_modules_and_devicetree_oneplus_sm8850 07ca84e, vendor/oplus/kernel/charger/v2.)
++ * On a Pad 4 with linux-perpetua the thermistor followed the charging current: 44 .. 54 C with the battery at 37 C and the board at 34 C
++ * (its commit f95f50ccb3d2). That port's driver lowers the current from 60 C on and stops at 70 C (sc8547_svooc.c, svooc_therm_limits).
++ *
++ * Here: the session ends at bat_conn_max_c (default 70 C, at most stock's 80 C, 0 = only measure) on 3 reads in a row, one read a second,
++ * and no session starts from 5 C below it on. The rule only ends sessions and refuses starts, it never raises a current.
++ *
++ * A read without a usable value (no channel, a failed conversion, or -30.0 C and below: the converter reports -41 C for an open thermistor)
++ * is counted and changes nothing, as on stock, which then assumes 25 C. The top of the range counts as hot, as on stock: 125.0 C stands for
++ * everything from there on, also for the 130 C of a shorted thermistor, which a burnt connector gives. A channel that fails
++ * IBC_FAILS times in a row is asked only every IBC_PAUSE reads: a conversion that never completes blocks the converter, and with it the
++ * other thermistors, for half a second.
++ */
++#ifndef ICELAND_BATCONN_H
++#define ICELAND_BATCONN_H
++
++#define IBC_MAX_DEF_C	70	/* bat_conn_max_c */
++#define IBC_STOCK_C	80	/* stock's limit; bat_conn_max_c may only be lower */
++#define IBC_HYST_DC	50	/* 0.1 C: a start needs the connector this far below the limit */
++#define IBC_READS	3	/* reads in a row at the limit that end the session */
++#define IBC_MIN_DC	(-300)	/* 0.1 C: usable values lie above this one */
++#define IBC_TOP_DC	1250		/* values from here on are taken as this one */
++#define IBC_NO_T	(-10000)	/* no usable value */
++#define IBC_FAILS	3
++#define IBC_PAUSE	30
++
++struct ibc {
++	int first, last, max;			/* 0.1 C, usable values of this session; IBC_NO_T = none yet */
++	unsigned int n, n_none;			/* reads with and without a usable value */
++	unsigned int n_fail;			/* reads without one in a row */
++	unsigned int n_hot;			/* usable reads in a row at or above the limit */
++	unsigned int n_skip;			/* ticks left out since the last try */
++};
++
++static inline void ibc_init(struct ibc *s)
++{
++	s->first = s->last = s->max = IBC_NO_T;
++	s->n = s->n_none = s->n_fail = s->n_hot = s->n_skip = 0;
++}
++
++static inline int ibc_param_ok(unsigned int max_c)
++{
++	return max_c <= IBC_STOCK_C;
++}
++
++/* the converter's answer (rc < 0 = none, mc in 0.001 C) in 0.1 C, or IBC_NO_T */
++static inline int ibc_value(int rc, int mc)
++{
++	if (rc < 0 || mc <= IBC_MIN_DC * 100)
++		return IBC_NO_T;
++	return mc >= IBC_TOP_DC * 100 ? IBC_TOP_DC : mc / 100;
++}
++
++/* the temperature the limit looks at: the measured one, or a debugfs test temperature (0 = off) where that is higher */
++static inline int ibc_used(int t, int test)
++{
++	return t != IBC_NO_T && test && test > t ? test : t;
++}
++
++/* is this tick a read? every one, until the channel has failed IBC_FAILS times in a row */
++static inline int ibc_due(struct ibc *s)
++{
++	if (s->n_fail < IBC_FAILS || ++s->n_skip >= IBC_PAUSE) {
++		s->n_skip = 0;
++		return 1;
++	}
++	return 0;
++}
++
++/*
++ * One read: t = the measured value, test = the test temperature. Returns 1 when the session has to end. A read without a value leaves the
++ * count of hot reads as it is.
++ */
++static inline int ibc_read(struct ibc *s, int t, int test, unsigned int max_c)
++{
++	if (t == IBC_NO_T) {
++		s->n_none++;
++		s->n_fail++;
++		return 0;
++	}
++	s->n_fail = 0;
++	s->n++;
++	s->last = t;
++	if (s->first == IBC_NO_T)
++		s->first = t;
++	if (t > s->max)
++		s->max = t;
++	if (!max_c || ibc_used(t, test) < (int)max_c * 10) {
++		s->n_hot = 0;
++		return 0;
++	}
++	return ++s->n_hot >= IBC_READS;
++}
++
++/* may a session start? */
++static inline int ibc_start_ok(int t, int test, unsigned int max_c)
++{
++	if (!max_c || t == IBC_NO_T)
++		return 1;
++	return ibc_used(t, test) < (int)max_c * 10 - IBC_HYST_DC;
++}
++
++#endif
+diff --git a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+index b8d20daf6549c..7d8db11463b7a 100644
+--- a/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
++++ b/drivers/power/supply/iceland-supervooc/iceland_supervooc.c
+@@ -29,6 +29,7 @@
+ 
+ #include <linux/debugfs.h>
+ #include <linux/i2c.h>
++#include <linux/iio/consumer.h>
+ #include <linux/interrupt.h>
+ #include <linux/ktime.h>
+ #include <linux/limits.h>
+@@ -38,6 +39,7 @@
+ #include <linux/pm_runtime.h>
+ #include <linux/pm_wakeup.h>
+ #include <linux/power_supply.h>
++#include <linux/property.h>
+ #include <linux/mutex.h>
+ #include <linux/random.h>
+ #include <linux/regmap.h>
+@@ -51,6 +53,7 @@
+ #include "iceland_bootlook.h"
+ #include "iceland_safety.h"
+ #include "iceland_vooctemp.h"
++#include "iceland_batconn.h"
+ 
+ #define PUMP_NODE_PARENT	"i2c@980000"	/* primary pump bus */
+ #define PUMP_NODE_PARENT2	"i2c@890000"	/* secondary pump bus, pumps=2 only */
+@@ -111,6 +114,10 @@ module_param(chgmode, bool, 0444);
+ MODULE_PARM_DESC(chgmode, "iceland: 1 = the charging-mode boot (set only by its command line): sessions off unless chgmode_allow=1, then the lower limits");
+ module_param(chgmode_allow, bool, 0444);
+ MODULE_PARM_DESC(chgmode_allow, "iceland: 1 = allow sessions in the charging mode, with ask <= 5.0 A, start <= 75 %, end 80 %, connector 50 C (default 0)");
++/* iceland: the battery connector's own limit (iceland_batconn.h) */
++static unsigned int bat_conn_max_c = IBC_MAX_DEF_C;
++module_param(bat_conn_max_c, uint, 0444);
++MODULE_PARM_DESC(bat_conn_max_c, "iceland: battery connector temperature that ends a session, whole C, 1..80 (default 70, stock 80); a start needs 5 C less; 0 = only measured");
+ static u8 mode = VM_S2;
+ module_param(stage, uint, 0444);
+ module_param_named(autostart, auto_start, bool, 0444);	/* not "auto": the kernel defines auto as __auto_type */
+@@ -180,6 +187,8 @@ static struct {
+ 	 * battery cap is the lower of the real temperature's and fake_bat_t's. The start window and the battery end keep the real ones.
+ 	 */
+ 	u32 fake_case_t, fake_bat_t;
++	u32 fake_bat_conn_t;	/* the same for the battery connector: counts only above a real reading, so it can only end or refuse a session */
++	bool bat_conn_told;	/* the first read without a usable value was logged */
+ } M;
+ 
+ /* one session; zeroed before every run */
+@@ -230,6 +239,9 @@ static struct {
+ 	/* iceland: stock's temperature caps (iceland_vooctemp.h) */
+ 	struct ivt vt;
+ 	int case_t, case_t0, case_max;
++	/* iceland: the battery connector's thermistor (iceland_batconn.h) */
++	struct iio_channel *bc_ch;
++	struct ibc bc;
+ 	char sum[8192];
+ } S;
+ 
+@@ -777,6 +789,12 @@ static int summary3(char *p, size_t sz)
+ 			 S.vbus_pk, S.fl3[0], S.fl3[1], S.fl3[2], S.fl3[3], S.us_max);
+ 	len += scnprintf(p + len, sz - len, "battery (qcom-battmgr, current is the driver's one-minute mean): %d mV %d mA %d.%d C, %d reads; connector %d..%d C (limit %u)\n",
+ 			 S.bat_mv, S.bat_ma, S.bat_t / 10, abs(S.bat_t % 10), S.bat_n, S.conn_max < S.conn_min ? 0 : S.conn_min, S.conn_max < S.conn_min ? 0 : S.conn_max, conn_max_c);
++	if (S.bc.n)
++		len += scnprintf(p + len, sz - len, "battery connector: first %d.%d C, highest %d.%d C, last %d.%d C, %u reads, %u without a usable value (limit %u C, 0 = none; a start needs 5 C less); test temperature %u (0 = off)\n",
++				 S.bc.first / 10, abs(S.bc.first % 10), S.bc.max / 10, abs(S.bc.max % 10), S.bc.last / 10, abs(S.bc.last % 10), S.bc.n, S.bc.n_none, bat_conn_max_c,
++				 READ_ONCE(M.fake_bat_conn_t));
++	else
++		len += scnprintf(p + len, sz - len, "battery connector: no usable value in %u reads, its limit did nothing\n", S.bc.n_none);
+ 	if (S.en_wr)
+ 		len += scnprintf(p + len, sz - len, "end condition at +%d ms; pump off written at +%d ms (rc %d); ", S.cond_ms, S.off_ms, S.off_rc);
+ 	if (S.pump_wr)
+@@ -858,6 +876,11 @@ static void summary(bool log)
+ 	if (!log)
+ 		return;
+ 	pr_info("end: %s\n", S.why ?: "none");
++	if (S.bat_n && S.bc.n)		/* iceland: a session whose monitor ran, not a refused start */
++		pr_info("battery connector: highest %d.%d C (at the start %d.%d C, limit %u C), %u of %u reads without a usable value\n", S.bc.max / 10, abs(S.bc.max % 10),
++			S.bc.first / 10, abs(S.bc.first % 10), bat_conn_max_c, S.bc.n_none, S.bc.n + S.bc.n_none);
++	else if (S.bat_n)
++		pr_info("battery connector: no usable value in %u reads\n", S.bc.n_none);
+ 	if (S.exit_fail || (S.sw_wr && !S.mux_ok) || (S.out_sent && S.fw_out_rc) || (S.icl_sent && S.fw_in_rc))
+ 		pr_err("the exit did not complete (pump exit steps failed %d, D+/D- %s, hold release rc %d, input unsuspend rc %d): see the debugfs summary\n",
+ 		       S.exit_fail, !S.sw_wr || S.mux_ok ? "ok" : "NOT restored", S.out_sent ? S.fw_out_rc : 0, S.icl_sent ? S.fw_in_rc : 0);
+@@ -908,8 +931,8 @@ static int hold_release(void)
+ /*
+  * Connector temperature in whole C: the highest of what mainline exposes. Stock's USB-connector NTC (usb_con_therm_adc) is zone
+  * usb-therm-thermal; stock's connector protection reads usb_temp_l / usb_temp_r, zones usb-temp-l / usb-temp-r; the firmware's USB
+- * temperature comes through qcom-battmgr-usb (unit not verified: never the only source). Stock's battery-connector NTC
+- * (batt_con_therm_adc) has no mainline source.
++ * temperature comes through qcom-battmgr-usb (unit not verified: never the only source). The battery connector has a limit of its own,
++ * bat_conn_temp().
+  * ponytail: thermal_zone_get_zone_by_name() takes no reference here (no put exists); the zones are static device-tree zones.
+  */
+ static int conn_temp_c(void)
+@@ -970,18 +993,51 @@ static int fake_bat_used(void)
+ 	return f ? f : IVT_NO_T;
+ }
+ 
++/*
++ * iceland: the thermistor at the battery connector in 0.1 C, IBC_NO_T = no usable value (iceland_batconn.h). Its channel stands in the
++ * child node battery-connector of the primary pump's node; an older device tree has none, and the converter's driver may come later than
++ * this module, so it is looked up again until it is there. Never in the IRQ thread: a conversion takes some ms, a failed one 0.5 s.
++ */
++static int bat_conn_temp(void)
++{
++	int rc, mc = 0, t;
++
++	if (IS_ERR_OR_NULL(S.bc_ch)) {
++		struct fwnode_handle *fw = device_get_named_child_node(&M.cl->dev, "battery-connector");
++
++		S.bc_ch = fw ? fwnode_iio_channel_get_by_name(fw, NULL) : ERR_PTR(-ENODEV);
++		fwnode_handle_put(fw);
++	}
++	rc = PTR_ERR_OR_ZERO(S.bc_ch);
++	if (!rc)
++		rc = iio_read_channel_processed(S.bc_ch, &mc);
++	t = ibc_value(rc, mc);
++	if (t == IBC_NO_T && !M.bat_conn_told) {
++		M.bat_conn_told = true;
++		pr_warn("battery connector: no usable temperature (%s %d): its limit waits for one, nothing else changes (logged once)\n", rc < 0 ? "error" : "0.001 C:", rc < 0 ? rc : mc);
++	}
++	return t;
++}
++
+ /* the powered stages' start gates on top of the handshake's; reads only */
+ static int gates3(void)
+ {
+ 	struct vl3_g g = { S.bat_soc, S.bat_t, S.bat_mv, conn_temp_c(), soc_min, soc_max, temp_min, temp_max, conn_max_c, cap_100ma, STAGE4 };
+ 	const char *why = vl3_gate(&g);
+-	int icl = -1, beh = -1;
++	int icl = -1, beh = -1, bc, test = READ_ONCE(M.fake_bat_conn_t);
+ 
+ 	S.conn_c = g.conn_c;
+ 	if (why) {
+ 		fail("gate: %s", why);
+ 		return -EINVAL;
+ 	}
++	/* iceland: no start while the battery connector is within 5 C of its limit; without a usable value nothing changes */
++	bc = bat_conn_temp();
++	ibc_read(&S.bc, bc, 0, 0);
++	if (!ibc_start_ok(bc, test, bat_conn_max_c)) {
++		fail("gate: battery connector %d C, less than %d C needed", ibc_used(bc, test) / 10, (int)bat_conn_max_c - IBC_HYST_DC / 10);
++		return -EINVAL;
++	}
+ 	/* iceland: stock's temperature caps at the start: a cap below 2.0 A, or no case temperature, refuses it */
+ 	if (STAGE4) {
+ 		int tc = case_temp_used();
+@@ -1082,6 +1138,16 @@ static int s3_sample(void)
+ 		set_end(vl3_bat_why(rc));
+ 		return rc;
+ 	}
++	/* iceland: not in the first sample: the adapter's request for the allow bit does not wait for a slow conversion, and the gate has just read it */
++	if (READ_ONCE(S.r3.suspend_ok) && ibc_due(&S.bc)) {
++		int bc = bat_conn_temp(), test = READ_ONCE(M.fake_bat_conn_t);
++
++		if (ibc_read(&S.bc, bc, test, bat_conn_max_c)) {
++			bc = ibc_used(bc, test);
++			fail("battery connector %d.%d C on %d reads (limit %u C)", bc / 10, bc % 10, IBC_READS, bat_conn_max_c);
++			return -ECANCELED;
++		}
++	}
+ 	if (STAGE4 && fresh && ask_step())
+ 		return -ECANCELED;
+ 	if (vl3_out_due(S.bat_ma, S.r3.enabled, S.out_sent)) {
+@@ -1098,9 +1164,9 @@ static int s3_sample(void)
+ static void run_lines(void)
+ {
+ 	if (READ_ONCE(S.r3.enabled))
+-		pr_debug("run +%d ms: VBUS %d VBAT %d mV IBUS %d mA TDIE %d.%d C | battery %d mA %d mV %d.%d C connector %d C | 0x06 %#04x 0x07 %#04x 0x09 %#04x 0x0d %#04x 0x0e %#04x 0x0f %#04x | max reply %d us\n",
++		pr_debug("run +%d ms: VBUS %d VBAT %d mV IBUS %d mA TDIE %d.%d C | battery %d mA %d mV %d.%d C connector %d C | 0x06 %#04x 0x07 %#04x 0x09 %#04x 0x0d %#04x 0x0e %#04x 0x0f %#04x | max reply %d us | battery connector %d.%d C\n",
+ 			ms_since_t0() - S.en_ms, S.r3.adc.vbus, S.r3.adc.vbat, S.r3.adc.ibus, S.r3.adc.tdie / 10, S.r3.adc.tdie % 10, S.bat_ma, S.bat_mv, S.bat_t / 10,
+-			abs(S.bat_t % 10), S.conn_c, S.blk[6], S.blk[7], S.blk[9], S.blk[13], S.blk[14], S.blk[15], S.us_max);
++			abs(S.bat_t % 10), S.conn_c, S.blk[6], S.blk[7], S.blk[9], S.blk[13], S.blk[14], S.blk[15], S.us_max, S.bc.last / 10, abs(S.bc.last % 10));
+ 	if (READ_ONCE(S.r3.s.enabled))
+ 		pr_debug("  secondary: IBUS %d mA TDIE %d.%d C | total %d mA | 0x06 %#04x 0x07 %#04x 0x09 %#04x 0x0d %#04x 0x0e %#04x 0x0f %#04x\n",
+ 			S.r3.s.adc.ibus, S.r3.s.adc.tdie / 10, S.r3.s.adc.tdie % 10, S.r3.adc.ibus + S.r3.s.adc.ibus, S.r3.s.blk[6], S.r3.s.blk[7],
+@@ -1291,6 +1357,7 @@ static void session(void)
+ 		S.conn_max = V3_NO_CONN;
+ 		S.r3.pumps = pumps;
+ 		S.sen_ms = S.soff_ms = -1;
++		ibc_init(&S.bc);
+ 	}
+ 
+ 	if (gates())
+@@ -1371,6 +1438,9 @@ out:
+ 	if (S.swc)
+ 		put_device(&S.swc->dev);
+ 	S.swc = NULL;
++	if (!IS_ERR_OR_NULL(S.bc_ch))	/* iceland: the monitor has ended (fw_exit) */
++		iio_channel_release(S.bc_ch);
++	S.bc_ch = NULL;
+ 	if (S.bat)
+ 		power_supply_put(S.bat);
+ 	if (S.usb)
+@@ -1706,6 +1776,8 @@ static int __init vooc_init(void)
+ 		bad = vl4_auto_params(stage, auto_start);
+ 	if (!bad && STAGE3 && (soc_min > soc_max || temp_min > temp_max))
+ 		bad = "start window: minimum above maximum";
++	if (!bad && !ibc_param_ok(bat_conn_max_c))	/* iceland */
++		bad = "bat_conn_max_c must be 0 (only measured) .. 80 (stock's limit)";
+ 	if (bad) {
+ 		pr_err("refused to load: %s\n", bad);
+ 		return -EINVAL;
+@@ -1762,6 +1834,7 @@ static int __init vooc_init(void)
+ 	debugfs_create_file("fi_hang", 0200, M.dir, NULL, &fi_hang_fops);	/* iceland: SV9 */
+ 	debugfs_create_u32("fake_case_t", 0600, M.dir, &M.fake_case_t);	/* iceland: test temperatures, lower the ask only */
+ 	debugfs_create_u32("fake_bat_t", 0600, M.dir, &M.fake_bat_t);
++	debugfs_create_u32("fake_bat_conn_t", 0600, M.dir, &M.fake_bat_conn_t);
+ 	ret = power_supply_reg_notifier(&M.nb);
+ 	if (ret)
+ 		goto rm;
+@@ -1827,3 +1900,4 @@ module_init(vooc_init);
+ module_exit(vooc_exit);
+ MODULE_DESCRIPTION("SUPERVOOC charging for the OnePlus Pad 4: the VOOC protocol and the two SC8547D charge pumps");
+ MODULE_LICENSE("GPL");
++MODULE_IMPORT_NS("IIO_CONSUMER");
+diff --git a/drivers/power/supply/iceland-supervooc/tests/Makefile b/drivers/power/supply/iceland-supervooc/tests/Makefile
+index 26c875744f520..77a91c0b6570d 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/Makefile
++++ b/drivers/power/supply/iceland-supervooc/tests/Makefile
+@@ -3,7 +3,7 @@
+ #                   stock's temperature caps (literal cases, and the table test against an independent reading of stock's tables)
+ #   make mutations  the same tests against deliberately broken copies of the logic and of the driver; each copy must fail (about 10 minutes)
+ CFLAGS ?= -Wall -Wextra -O1
+-TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook test_safety test_vooctemp test_vooctable
++TESTS := test_logic test_stage3 test_stage3b test_stage4 test_bootlook test_safety test_vooctemp test_vooctable test_batconn
+ 
+ test: $(TESTS)
+ 	./test_logic
+@@ -13,10 +13,11 @@ test: $(TESTS)
+ 	./test_bootlook
+ 	./test_safety
+ 	./test_vooctemp
++	./test_batconn
+ 	python3 check-vooctable.py ./test_vooctable
+ 	python3 check-construct.py
+ 
+-test_%: test_%.c ../vooc_logic.h ../iceland_vooctemp.h $(wildcard capture_*.h)
++test_%: test_%.c ../vooc_logic.h ../iceland_vooctemp.h ../iceland_batconn.h $(wildcard capture_*.h)
+ 	$(CC) $(CFLAGS) -I.. $< -o $@
+ 
+ mutations:
+diff --git a/drivers/power/supply/iceland-supervooc/tests/check-construct.py b/drivers/power/supply/iceland-supervooc/tests/check-construct.py
+index 729be2160a678..711cbde0fe1fb 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/check-construct.py
++++ b/drivers/power/supply/iceland-supervooc/tests/check-construct.py
+@@ -112,7 +112,18 @@ def check(src):
+     cu = f.get("case_temp_used", "")
+     need("if (t == IVT_NO_T)\n\t\treturn t;" in cu and "return f ? max(t, f) : t;" in cu, "case_temp_used: the test value only raises a real reading")
+     need("return f ? f : IVT_NO_T;" in f.get("fake_bat_used", ""), "fake_bat_used: 0 = off")
+-    need(not any(re.search(r"M\.fake_(case|bat)_t\s*=[^=]", b) for b in f.values()), "a test temperature is written by the driver")
++    need(not any(re.search(r"M\.fake_(case|bat|bat_conn)_t\s*=[^=]", b) for b in f.values()), "a test temperature is written by the driver")
++    # iceland: the battery connector (iceland_batconn.h): read by the gates and the monitor only, never before the allow bit; it can only end or refuse
++    bc = f.get("bat_conn_temp", "")
++    need(sorted(n for n, b in f.items() if "iio_" in b) == ["bat_conn_temp", "session"] and "iio_channel_release(S.bc_ch)" in se and "S.bc_ch = NULL;" in se and se.find("exit_path();") < se.find("iio_channel_release("),
++         "the converter's channel is used outside bat_conn_temp / released outside session() or before the exit path")
++    need(sorted(n for n, b in f.items() if "bat_conn_temp()" in b) == ["gates3", "s3_sample"], "bat_conn_temp is called outside gates3 / s3_sample")
++    need("t = ibc_value(rc, mc);" in bc and "if (t == IBC_NO_T && !M.bat_conn_told) {" in bc and "set_end" not in bc and "fail(" not in bc, "bat_conn_temp: a missing value is logged once and changes nothing")
++    need(re.search(r"if \(!ibc_start_ok\(bc, test, bat_conn_max_c\)\) \{\s+fail\([^;]*\);\s+return -EINVAL;", g3) and g3.find("vl3_gate(&g)") < g3.find("ibc_start_ok(") < g3.find("qcom_battmgr_oplus_battery_authentic("),
++         "gates3: the battery connector gates the start")
++    need(re.search(r"if \(READ_ONCE\(S\.r3\.suspend_ok\) && ibc_due\(&S\.bc\)\) \{", sm) and re.search(r"if \(ibc_read\(&S\.bc, bc, test, bat_conn_max_c\)\) \{[^}]*fail\([^;]*\);\s+return -ECANCELED;", sm) and
++         sm.find("vl3_bat(") < sm.find("ibc_read(") < sm.find("ask_step()"), "s3_sample: the battery connector's limit ends the session")
++    need("ibc_init(&S.bc);" in se and src.count("ibc_read(") == 2 and "ibc_param_ok(bat_conn_max_c)" in f.get("vooc_init", ""), "the battery connector: init, two reads, the parameter check")
+     se = f.get("session", "")
+     need(all(x in se for x in ("vl4_init_t(&S.v4, cap_100ma, S.bat_soc, S.vt.bcap, S.vt.ccap)", "vl4_setup(&S.r3", "vl4_bs_setup(&S.bs)", "queue_work(M.q, &S.mon)", "arm = false;", "summary(log)")), "session: the stage 4 setup")
+     need("vl4_next(S.pump_wr || S.sec_wr, S.sw_wr) == V4N_RECHECK" in se and "vl4_new_refusal(M.last_why" in se and "auto_start && M.from_arm" in se, "session: the refusal decision")
+@@ -129,7 +140,7 @@ def check(src):
+     need("(arm || auto_start)" in f.get("psy_event", "") and "queue_work(M.q" in f.get("psy_event", "") and "rearm_fn" in f and "queue_work(M.q, &M.work)" in f["rearm_fn"], "psy_event / rearm_fn")
+     need("n++ % 10" in f.get("mon_fn", "") and "run_lines();" in f.get("mon_fn", ""), "mon_fn: stage 4 logs every 10 s")
+     sf = f.get("summary", "")
+-    need('pr_info("end: %s' in sf and "S.exit_fail || (S.sw_wr && !S.mux_ok)" in sf and "pr_err(" in sf, "summary: the end reason and a failed exit reach the kernel log")
++    need('pr_info("end: %s' in sf and 'pr_info("battery connector: highest ' in sf and "S.exit_fail || (S.sw_wr && !S.mux_ok)" in sf and "pr_err(" in sf, "summary: the end reason and a failed exit reach the kernel log")
+     vi = f.get("vooc_init", "")
+     need(all(x in vi for x in ("alloc_workqueue(", "wakeup_source_register(", "arm |= auto_start;", "pumps = 2;", "vl4_params(", "vl4_auto_params(", "destroy_workqueue(M.q);", "wakeup_source_unregister(M.ws);")) and
+          re.search(r"if \(auto_start && !atomic_cmpxchg\(&M\.busy, 0, 1\)\) \{\s+M\.from_arm = true;\s+queue_work\(M\.q, &M\.work\);", vi) and
+diff --git a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+index f7601c44ca3fd..22892403524b6 100644
+--- a/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
++++ b/drivers/power/supply/iceland-supervooc/tests/mutation-check.py
+@@ -2,7 +2,8 @@
+ """Deliberate breakages of copies of vooc_logic.h; test_logic.c (stage 2), test_stage3.c (3a), test_stage3b.c (3b) and test_stage4.c (4) must, between them, FAIL
+ against every one (proves they are not blind). A mutation is a list of (old, new) pairs; each old text must occur exactly once. iceland:
+ VMUTS break copies of iceland_vooctemp.h (stock's temperature caps), which test_vooctemp.c or the table test (check-vooctable.py) must
+-catch. The last section breaks copies of iceland_supervooc.c, which check-construct.py must reject."""
++catch, BMUTS copies of iceland_batconn.h (the battery connector), which test_batconn.c must catch. The last section breaks copies of
++iceland_supervooc.c, which check-construct.py must reject."""
+ import os
+ import importlib.util
+ from concurrent.futures import ThreadPoolExecutor
+@@ -506,6 +507,37 @@ VMUTS = [
+ ]
+ 
+ 
++# iceland: the battery connector, iceland_batconn.h; test_batconn.c must catch each
++BSRC = open(os.path.join(HERE, "..", "iceland_batconn.h")).read()
++BMUTS = [
++    ("connector: default limit 80 C", [("#define IBC_MAX_DEF_C\t70", "#define IBC_MAX_DEF_C\t80")]),
++    ("connector: a limit above stock's", [("#define IBC_STOCK_C\t80", "#define IBC_STOCK_C\t90")]),
++    ("connector: start 4 C below the limit", [("#define IBC_HYST_DC\t50", "#define IBC_HYST_DC\t40")]),
++    ("connector: start at the limit", [("(int)max_c * 10 - IBC_HYST_DC;", "(int)max_c * 10;")]),
++    ("connector: four reads", [("#define IBC_READS\t3", "#define IBC_READS\t4")]),
++    ("connector: ends above the limit only", [("ibc_used(t, test) < (int)max_c * 10) {", "ibc_used(t, test) <= (int)max_c * 10) {")]),
++    ("connector: an open thermistor is a value", [("#define IBC_MIN_DC\t(-300)", "#define IBC_MIN_DC\t(-420)")]),
++    ("connector: a shorted thermistor is no value", [("return mc >= IBC_TOP_DC * 100 ? IBC_TOP_DC : mc / 100;", "return mc >= IBC_TOP_DC * 100 ? IBC_NO_T : mc / 100;")]),
++    ("connector: a failed conversion is a value", [("if (rc < 0 || mc <=", "if (mc <=")]),
++    ("connector: a positive return is an error", [("if (rc < 0 || mc <=", "if (rc || mc <=")]),
++    ("connector: a cooler read does not start the count again", [("\t\ts->n_hot = 0;\n\t\treturn 0;", "\t\treturn 0;")]),
++    ("connector: a missing value starts the count again", [("\t\ts->n_none++;\n", "\t\ts->n_none++;\n\t\ts->n_hot = 0;\n")]),
++    ("connector: a missing value ends the session", [("\t\ts->n_fail++;\n\t\treturn 0;", "\t\ts->n_fail++;\n\t\treturn s->n_fail >= IBC_READS;")]),
++    ("connector: limit 0 ends", [("if (!max_c || ibc_used(", "if (ibc_used(")]),
++    ("connector: limit 0 refuses", [("if (!max_c || t == IBC_NO_T)", "if (t == IBC_NO_T)")]),
++    ("connector: a test temperature hides the real one", [("test && test > t ? test : t", "test ? test : t")]),
++    ("connector: a test temperature of 0 counts", [("test && test > t ? test : t", "test > t ? test : t")]),
++    ("connector: a test temperature without a reading", [("return t != IBC_NO_T && test", "return test")]),
++    ("connector: the test temperature is recorded", [("\ts->last = t;\n", "\tt = ibc_used(t, test);\n\ts->last = t;\n")]),
++    ("connector: the highest value is the last", [("\tif (t > s->max)\n", "\tif (1)\n")]),
++    ("connector: the first value is the last", [("\tif (s->first == IBC_NO_T)\n", "\tif (1)\n")]),
++    ("connector: a dead channel is asked a fourth time", [("#define IBC_FAILS\t3", "#define IBC_FAILS\t4")]),
++    ("connector: a dead channel is asked every 20 reads", [("#define IBC_PAUSE\t30", "#define IBC_PAUSE\t20")]),
++    ("connector: after the first pause every tick", [("\t\ts->n_skip = 0;\n\t\treturn 1;", "\t\treturn 1;")]),
++    ("connector: an answer does not end the pauses", [("\ts->n_fail = 0;\n\ts->n++;", "\ts->n++;")]),
++]
++
++
+ def compile_run(t, tf):
+     exe = os.path.join(t, "t_" + tf.replace(".", "_"))
+     src = "test_vooctable.c" if tf == "vooctable" else tf
+@@ -521,8 +553,12 @@ def compile_run(t, tf):
+ 
+ 
+ def run_one(i, what, edits, vt=False):
+-    src, vsrc = SRC, VSRC
++    src, vsrc, bsrc = SRC, VSRC, BSRC
+     for a, b in edits:
++        if vt == "batconn":
++            assert bsrc.count(a) == 1, (what, bsrc.count(a), a)
++            bsrc = bsrc.replace(a, b)
++            continue
+         if vt:
+             assert vsrc.count(a) == 1, (what, vsrc.count(a), a)
+             vsrc = vsrc.replace(a, b)
+@@ -533,10 +569,11 @@ def run_one(i, what, edits, vt=False):
+         if k:
+             j = src.index(a, j + 1)
+         src = src[:j] + b + src[j + len(a):]
+-    for tf in (["test_vooctemp.c", "vooctable"] if vt else TESTS):
++    for tf in (["test_batconn.c"] if vt == "batconn" else ["test_vooctemp.c", "vooctable"] if vt else TESTS):
+         with tempfile.TemporaryDirectory() as t:
+             open(os.path.join(t, "vooc_logic.h"), "w").write(src)
+             open(os.path.join(t, "iceland_vooctemp.h"), "w").write(vsrc)
++            open(os.path.join(t, "iceland_batconn.h"), "w").write(bsrc)
+             rc, out = compile_run(t, tf)
+         if rc is None:
+             return "mutation %d (%s) does not compile with %s:\n%s" % (i, what, tf, out), 2
+@@ -548,6 +585,9 @@ def run_one(i, what, edits, vt=False):
+ 
+ bad = 0
+ JOBS = [(i, w, e, False) for i, (w, e) in enumerate(MUTS, 1)] + [(len(MUTS) + i, w, e, True) for i, (w, e) in enumerate(VMUTS, 1)]
++JOBS += [(len(MUTS) + len(VMUTS) + i, w, e, "batconn") for i, (w, e) in enumerate(BMUTS, 1)]
++if len(sys.argv) > 1:		# only the mutations whose text begins like this
++    JOBS = [j for j in JOBS if j[1].startswith(sys.argv[1])]
+ with ThreadPoolExecutor(max_workers=os.cpu_count() - 2) as ex:
+     for msg, st in ex.map(lambda x: run_one(*x), JOBS):
+         print(msg, flush=True)
+@@ -639,6 +679,20 @@ CMUTS = [
+     ("stage 4: a test case temperature without a real one", "\tif (t == IVT_NO_T)\n\t\treturn t;\n", ""),
+     ("stage 4: the test battery temperature 0 is not off", "return f ? f : IVT_NO_T;", "return f;"),
+     ("stage 4: the driver writes a test temperature", "\tint tc = case_temp_used();\n\tu8 old", "\tint tc = case_temp_used();\n\tM.fake_case_t = 0;\n\tu8 old"),
++    # iceland: the battery connector
++    ("connector: read before the allow bit", "if (READ_ONCE(S.r3.suspend_ok) && ibc_due(&S.bc)) {", "if (ibc_due(&S.bc)) {"),
++    ("connector: read every tick although dead", "if (READ_ONCE(S.r3.suspend_ok) && ibc_due(&S.bc)) {", "if (READ_ONCE(S.r3.suspend_ok)) {"),
++    ("connector: the limit does not end the session", "if (ibc_read(&S.bc, bc, test, bat_conn_max_c)) {", "if (ibc_read(&S.bc, bc, test, 0)) {"),
++    ("connector: the start ignores it", "if (!ibc_start_ok(bc, test, bat_conn_max_c)) {", "if (0) {"),
++    ("connector: a missing value ends the session", "\t\tM.bat_conn_told = true;\n", "\t\tM.bat_conn_told = true;\n\t\tset_end(\"no battery connector\");\n"),
++    ("connector: a missing value is logged every time", "if (t == IBC_NO_T && !M.bat_conn_told) {", "if (t == IBC_NO_T) {"),
++    ("connector: the converter's channel is kept", "\t\tiio_channel_release(S.bc_ch);\n", "\t\t;\n"),
++    ("connector: the channel is used after its release", "\tS.bc_ch = NULL;\n", ""),
++    ("connector: read in the IRQ thread", "static int s3_enable(void)\n{\n", "static int s3_enable(void)\n{\n\tbat_conn_temp();\n"),
++    ("connector: the state is not set up", "\t\tibc_init(&S.bc);\n", ""),
++    ("connector: the parameter is not checked", "if (!bad && !ibc_param_ok(bat_conn_max_c))", "if (0)"),
++    ("connector: the driver writes the test temperature", "\tbc = bat_conn_temp();\n", "\tbc = bat_conn_temp();\n\tM.fake_bat_conn_t = 0;\n"),
++    ("connector: the highest value does not reach the kernel log", "pr_info(\"battery connector: highest ", "pr_debug(\"battery connector: highest "),
+     ("the end reason does not reach the kernel log", "\tpr_info(\"end: %s\\n\", S.why ?: \"none\");\n", ""),
+     ("a failed D+/D- restore does not reach the kernel log", "(S.sw_wr && !S.mux_ok) || ", ""),
+ ]
+@@ -651,8 +705,8 @@ for i, (what, a, b) in enumerate(CMUTS, 1):
+     else:
+         cbad += 1
+         print("C mutation %d (%s): construction rules still PASS  <-- blind" % (i, what))
+-total = len(MUTS) + len(VMUTS) + len(CMUTS)
++total = len(JOBS) + len(CMUTS)
+ bad += cbad
+-print("all %d mutations caught (%d in vooc_logic.h, %d in iceland_vooctemp.h, %d in iceland_supervooc.c)" % (total, len(MUTS), len(VMUTS), len(CMUTS)) if not bad else
++print("all %d mutations caught (%d in the three headers, %d in iceland_supervooc.c)" % (total, len(JOBS), len(CMUTS)) if not bad else
+       "%d of %d mutations NOT caught" % (bad, total))
+ sys.exit(1 if bad else 0)
+diff --git a/drivers/power/supply/iceland-supervooc/tests/test_batconn.c b/drivers/power/supply/iceland-supervooc/tests/test_batconn.c
+new file mode 100644
+index 0000000000000..1c481779fafc9
+--- /dev/null
++++ b/drivers/power/supply/iceland-supervooc/tests/test_batconn.c
+@@ -0,0 +1,118 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Host test for iceland_batconn.h (iceland, on top of dappermint's driver): the battery connector's temperature limit.
++ * cc -I.. test_batconn.c -o test_batconn && ./test_batconn. Literal expectations.
++ */
++#include <stdio.h>
++#include <iceland_batconn.h>
++
++static int fails, checks;
++#define CHECK(c, ...) do { checks++; if (!(c)) { fails++; printf("FAIL %s:%d: %s  ", __FILE__, __LINE__, #c); printf(__VA_ARGS__); printf("\n"); } } while (0)
++
++/* n reads of the same temperature; returns the number of the read that ended the session, 0 = none */
++static int hold(struct ibc *s, int t, int test, unsigned int max_c, int n)
++{
++	int i;
++
++	for (i = 1; i <= n; i++)
++		if (ibc_read(s, t, test, max_c))
++			return i;
++	return 0;
++}
++
++int main(void)
++{
++	struct ibc s;
++	unsigned int c;
++	int t, i, r, reads;
++
++	CHECK(IBC_MAX_DEF_C == 70 && IBC_STOCK_C == 80 && IBC_HYST_DC == 50 && IBC_READS == 3, "constants");
++	for (c = 0; c <= 200; c++)
++		CHECK(ibc_param_ok(c) == (c <= 80), "bat_conn_max_c %u", c);
++	CHECK(!ibc_param_ok(4294967295u), "bat_conn_max_c -1");
++
++	/* the converter's answer: errors and an open thermistor (-40.96 C) are no value; a shorted one (130.048 C) is the top of the range */
++	CHECK(ibc_value(0, 31234) == 312, "31.234 C");
++	CHECK(ibc_value(0, 0) == 0 && ibc_value(0, -5990) == -59, "0 and -5.99 C");
++	CHECK(ibc_value(1, 31234) == 312, "a positive return is no error");
++	CHECK(ibc_value(-110, 31234) == IBC_NO_T && ibc_value(-22, 0) == IBC_NO_T && ibc_value(-1, 80000) == IBC_NO_T, "errors");
++	CHECK(ibc_value(0, -40960) == IBC_NO_T && ibc_value(0, 130048) == IBC_TOP_DC, "open is no value, shorted is hot");
++	CHECK(ibc_value(0, -30000) == IBC_NO_T && ibc_value(0, -29999) == -299, "lower edge");
++	CHECK(ibc_value(0, 125000) == 1250 && ibc_value(0, 124999) == 1249 && ibc_value(0, 2147483647) == 1250, "upper edge");
++	CHECK(!ibc_start_ok(ibc_value(0, 130048), 0, 70) && ibc_start_ok(ibc_value(0, 130048), 0, 0), "no start with a shorted thermistor");
++	ibc_init(&s);
++	CHECK(!ibc_read(&s, ibc_value(0, 92000), 0, 70) && !ibc_read(&s, ibc_value(0, 118000), 0, 70) && ibc_read(&s, ibc_value(0, 130048), 0, 70),
++	      "a connector that heats past the converter's range ends the session");
++
++	/* the test temperature: 0 is off, also below 0 C; higher ones only next to a measured value */
++	CHECK(ibc_used(-100, 0) == -100 && ibc_used(300, 0) == 300 && ibc_used(300, 299) == 300 && ibc_used(300, 301) == 301 && ibc_used(-100, 1) == 1 &&
++	      ibc_used(IBC_NO_T, 800) == IBC_NO_T, "used temperature");
++
++	/* the default limit: 69.9 C for ever, 70.0 C on the third read in a row */
++	ibc_init(&s);
++	CHECK(s.first == IBC_NO_T && s.last == IBC_NO_T && s.max == IBC_NO_T && !s.n && !s.n_none, "init");
++	CHECK(hold(&s, 699, 0, 70, 5000) == 0, "69.9 C");
++	CHECK(s.max == 699 && s.first == 699 && s.last == 699 && s.n == 5000 && s.n_none == 0, "record %d %d %d %u %u", s.first, s.last, s.max, s.n, s.n_none);
++	CHECK(hold(&s, 700, 0, 70, 10) == 3, "70.0 C ends on the third read");
++	for (c = 1; c <= 80; c++)
++		for (t = -299; t <= IBC_TOP_DC; t++) {
++			ibc_init(&s);
++			r = hold(&s, t, 0, c, 4);
++			CHECK(r == (t >= (int)c * 10 ? 3 : 0), "limit %u C at %d: %d", c, t, r);
++		}
++	/* a cooler read starts the count again, two hot ones are not enough */
++	ibc_init(&s);
++	for (i = 0; i < 100; i++)
++		CHECK(!ibc_read(&s, 710, 0, 70) && !ibc_read(&s, 710, 0, 70) && !ibc_read(&s, 690, 0, 70), "2 hot, 1 cool, round %d", i);
++	CHECK(s.max == 710 && s.last == 690 && s.first == 710, "record of the rounds");
++	/* a read without a value changes nothing: it neither ends the session nor forgets the hot reads */
++	ibc_init(&s);
++	CHECK(hold(&s, IBC_NO_T, 0, 70, 5000) == 0 && s.n == 0 && s.n_none == 5000 && s.max == IBC_NO_T, "never a value");
++	ibc_init(&s);
++	CHECK(!ibc_read(&s, 720, 0, 70) && !ibc_read(&s, IBC_NO_T, 0, 70) && !ibc_read(&s, 720, 0, 70) && !ibc_read(&s, IBC_NO_T, 0, 70) && ibc_read(&s, 720, 0, 70),
++	      "hot reads with gaps");
++	CHECK(s.n == 3 && s.n_none == 2, "counts %u %u", s.n, s.n_none);
++	/* limit 0: only measured */
++	ibc_init(&s);
++	CHECK(hold(&s, 1249, 0, 0, 5000) == 0 && s.max == 1249, "limit off");
++	/* the test temperature: only above a real value, never without one, and not in the record */
++	ibc_init(&s);
++	CHECK(hold(&s, 300, 720, 70, 10) == 3 && s.max == 300, "test temperature ends");
++	ibc_init(&s);
++	CHECK(hold(&s, IBC_NO_T, 720, 70, 10) == 0, "test temperature without a reading");
++	ibc_init(&s);
++	CHECK(hold(&s, 710, 300, 70, 10) == 3, "a lower test temperature hides nothing");
++	ibc_init(&s);
++	CHECK(hold(&s, 300, 720, 0, 10) == 0, "test temperature, limit off");
++
++	/* the start: 5 C below the limit, any temperature without a limit, and no value holds nothing up */
++	for (c = 1; c <= 80; c++)
++		for (t = -299; t <= IBC_TOP_DC; t++)
++			CHECK(ibc_start_ok(t, 0, c) == (t < (int)c * 10 - 50), "start at %d, limit %u C", t, c);
++	CHECK(ibc_start_ok(649, 0, 70) && !ibc_start_ok(650, 0, 70), "default: 65.0 C");
++	CHECK(ibc_start_ok(1249, 0, 0) && ibc_start_ok(IBC_NO_T, 0, 70) && ibc_start_ok(IBC_NO_T, 900, 70), "no limit, no value");
++	CHECK(!ibc_start_ok(300, 650, 70) && ibc_start_ok(300, 649, 70) && !ibc_start_ok(650, 300, 70), "test temperature at the start");
++
++	/* the reads: every tick while the channel answers; after 3 failures in a row every 30th; one answer brings every tick back */
++	ibc_init(&s);
++	for (i = 0; i < 1000; i++) {
++		CHECK(ibc_due(&s), "tick %d", i);
++		ibc_read(&s, i % 3 ? IBC_NO_T : 300, 0, 70);
++	}
++	ibc_init(&s);
++	for (i = 0, reads = 0; i < 3 + 300; i++)
++		if (ibc_due(&s)) {
++			reads++;
++			ibc_read(&s, IBC_NO_T, 0, 70);
++			CHECK(i < 3 || (i - 2) % 30 == 0, "read at tick %d", i);
++		}
++	CHECK(reads == 3 + 10, "%d reads in 303 ticks of a dead channel", reads);
++	for (i = 0; i < 29; i++)
++		CHECK(!ibc_due(&s), "pause tick %d", i);
++	CHECK(ibc_due(&s), "the 30th tick");
++	ibc_read(&s, 300, 0, 70);
++	CHECK(ibc_due(&s) && ibc_due(&s), "every tick again after an answer");
++
++	printf("%s: %d checks, %d failed\n", fails ? "FAIL" : "PASS", checks, fails);
++	return fails != 0;
++}
+-- 
+2.43.0
+

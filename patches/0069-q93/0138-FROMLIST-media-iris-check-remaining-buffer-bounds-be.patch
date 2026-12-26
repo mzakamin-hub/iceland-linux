@@ -1,0 +1,63 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Date: Tue, 15 Dec 2026 23:59:58 +0800
+Subject: [PATCH 138/200] FROMLIST: media: iris: check remaining buffer bounds
+ before reading HFI packet size
+
+In iris_hfi_gen2_validate_packet(), *(u32 *)response_pkt is read before
+checking whether response_pkt is within core_resp_pkt +
+IFACEQ_CORE_PKT_SIZE. When iris_hfi_gen2_validate_hdr_packet() loops
+over hdr->num_packets and a prior packet advances pkt to or near
+response_limit, the next iteration reads 4 bytes past the end of
+core->response_packet.
+
+In addition, comparing response_pkt + response_pkt_size > response_limit
+is susceptible to pointer addition wrap-around when response_pkt_size is
+near U32_MAX.
+
+Validate response_pkt against [core_resp_pkt, response_limit) and check
+remaining >= sizeof(struct iris_hfi_packet) before dereferencing
+response_pkt, then compare response_pkt_size against remaining.
+
+Fixes: fb583a214337 ("media: iris: introduce host firmware interface with necessary hooks")
+Cc: stable@vger.kernel.org
+Signed-off-by: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Link: https://lore.kernel.org/r/20261215155958.95895-1-hujt25@mail2.sysu.edu.cn
+[iceland: posted 15 Dec 2026, not merged yet on 22 Dec 2026; applies
+ unchanged]
+---
+ .../platform/qcom/iris/iris_hfi_gen2_response.c      | 12 +++++++++---
+ 1 file changed, 9 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index 704fb7db3ef1f..4e65432920065 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -153,15 +153,21 @@ static bool iris_hfi_gen2_validate_packet_payload(struct iris_hfi_packet *pkt)
+ static int iris_hfi_gen2_validate_packet(u8 *response_pkt, u8 *core_resp_pkt)
+ {
+ 	u8 *response_limit = core_resp_pkt + IFACEQ_CORE_PKT_SIZE;
+-	u32 response_pkt_size = *(u32 *)response_pkt;
++	u32 response_pkt_size;
++	size_t remaining;
+ 
+-	if (!response_pkt_size)
++	if (response_pkt < core_resp_pkt || response_pkt >= response_limit)
+ 		return -EINVAL;
+ 
++	remaining = response_limit - response_pkt;
++	if (remaining < sizeof(struct iris_hfi_packet))
++		return -EINVAL;
++
++	response_pkt_size = *(u32 *)response_pkt;
+ 	if (response_pkt_size < sizeof(struct iris_hfi_packet))
+ 		return -EINVAL;
+ 
+-	if (response_pkt + response_pkt_size > response_limit)
++	if (response_pkt_size > remaining)
+ 		return -EINVAL;
+ 
+ 	return 0;
+-- 
+2.43.0
+

@@ -1,0 +1,305 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 20 Nov 2026 14:22:43 +0800
+Subject: [PATCH 119/200] FROMGIT: drm/display: hdmi-audio: select the
+ DisplayPort MST port of the audio
+
+Implement the hdmi-codec operations getting the DisplayPort MST ports the
+audio can be sent to and selecting one of them with connector callbacks,
+and add drm_connector_hdmi_audio_dp_mst_plugged_notify() reporting the
+ports connected to an enabled sink the audio can be sent to.
+
+Implement the connector callbacks in drm_bridge_connector with callbacks
+of the DP audio bridge.
+
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+(cherry picked from commit 06babdc25c9b168f53a82f18c6504c08eed3d532 https://github.com/strongtz/linux-radxa-qcom)
+[iceland: applies unchanged. struct drm_connector and struct drm_bridge_funcs get longer, so everything that uses
+ the display core has to be built again]
+---
+ .../gpu/drm/display/drm_bridge_connector.c    | 27 +++++++
+ .../gpu/drm/display/drm_hdmi_audio_helper.c   | 75 +++++++++++++++++++
+ include/drm/display/drm_hdmi_audio_helper.h   |  2 +
+ include/drm/drm_bridge.h                      | 31 ++++++++
+ include/drm/drm_connector.h                   | 53 ++++++++++++-
+ 5 files changed, 187 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/gpu/drm/display/drm_bridge_connector.c b/drivers/gpu/drm/display/drm_bridge_connector.c
+index a3cbbcc8d4f9e..dd3d9cb6333a4 100644
+--- a/drivers/gpu/drm/display/drm_bridge_connector.c
++++ b/drivers/gpu/drm/display/drm_bridge_connector.c
+@@ -782,12 +782,39 @@ static int drm_bridge_connector_audio_get_dp_mst_stream(struct drm_connector *co
+ 	return bridge->funcs->dp_audio_get_mst_stream(bridge, connector);
+ }
+ 
++static u32 drm_bridge_connector_audio_get_dp_mst_ports(struct drm_connector *connector)
++{
++	struct drm_bridge_connector *bridge_connector =
++		to_drm_bridge_connector(connector);
++	struct drm_bridge *bridge = bridge_connector->bridge_dp_audio;
++
++	if (!bridge || !bridge->funcs->dp_audio_get_mst_ports)
++		return 0;
++
++	return bridge->funcs->dp_audio_get_mst_ports(bridge, connector);
++}
++
++static int drm_bridge_connector_audio_set_dp_mst_port(struct drm_connector *connector,
++						      unsigned int port)
++{
++	struct drm_bridge_connector *bridge_connector =
++		to_drm_bridge_connector(connector);
++	struct drm_bridge *bridge = bridge_connector->bridge_dp_audio;
++
++	if (!bridge || !bridge->funcs->dp_audio_set_mst_port)
++		return -EOPNOTSUPP;
++
++	return bridge->funcs->dp_audio_set_mst_port(bridge, connector, port);
++}
++
+ static const struct drm_connector_hdmi_audio_funcs drm_bridge_connector_hdmi_audio_funcs = {
+ 	.startup = drm_bridge_connector_audio_startup,
+ 	.prepare = drm_bridge_connector_audio_prepare,
+ 	.shutdown = drm_bridge_connector_audio_shutdown,
+ 	.mute_stream = drm_bridge_connector_audio_mute_stream,
+ 	.get_dp_mst_stream = drm_bridge_connector_audio_get_dp_mst_stream,
++	.get_dp_mst_ports = drm_bridge_connector_audio_get_dp_mst_ports,
++	.set_dp_mst_port = drm_bridge_connector_audio_set_dp_mst_port,
+ };
+ 
+ static int drm_bridge_connector_hdmi_cec_enable(struct drm_connector *connector, bool enable)
+diff --git a/drivers/gpu/drm/display/drm_hdmi_audio_helper.c b/drivers/gpu/drm/display/drm_hdmi_audio_helper.c
+index c9bc02f01ba3b..320ecb9354036 100644
+--- a/drivers/gpu/drm/display/drm_hdmi_audio_helper.c
++++ b/drivers/gpu/drm/display/drm_hdmi_audio_helper.c
+@@ -72,6 +72,33 @@ static int drm_connector_hdmi_audio_get_dp_mst_stream(struct device *dev,
+ 	return -EOPNOTSUPP;
+ }
+ 
++static u32 drm_connector_hdmi_audio_get_dp_mst_ports(struct device *dev,
++						     void *data)
++{
++	struct drm_connector *connector = data;
++	const struct drm_connector_hdmi_audio_funcs *funcs =
++		connector->hdmi_audio.funcs;
++
++	if (funcs->get_dp_mst_ports)
++		return funcs->get_dp_mst_ports(connector);
++
++	return 0;
++}
++
++static int drm_connector_hdmi_audio_set_dp_mst_port(struct device *dev,
++						    void *data,
++						    unsigned int port)
++{
++	struct drm_connector *connector = data;
++	const struct drm_connector_hdmi_audio_funcs *funcs =
++		connector->hdmi_audio.funcs;
++
++	if (funcs->set_dp_mst_port)
++		return funcs->set_dp_mst_port(connector, port);
++
++	return -EOPNOTSUPP;
++}
++
+ static int drm_connector_hdmi_audio_get_dai_id(struct snd_soc_component *comment,
+ 					       struct device_node *endpoint,
+ 					       void *data)
+@@ -141,6 +168,51 @@ void drm_connector_hdmi_audio_plugged_notify(struct drm_connector *connector,
+ }
+ EXPORT_SYMBOL(drm_connector_hdmi_audio_plugged_notify);
+ 
++static int drm_connector_hdmi_audio_hook_dp_mst_plugged_cb(struct device *dev,
++							   void *data,
++							   hdmi_codec_dp_mst_plugged_cb fn,
++							   struct device *codec_dev)
++{
++	struct drm_connector *connector = data;
++
++	mutex_lock(&connector->hdmi_audio.lock);
++
++	connector->hdmi_audio.dp_mst_plugged_cb = fn;
++	connector->hdmi_audio.dp_mst_plugged_cb_dev = codec_dev;
++
++	if (fn)
++		fn(codec_dev, connector->hdmi_audio.dp_mst_last_ports);
++
++	mutex_unlock(&connector->hdmi_audio.lock);
++
++	return 0;
++}
++
++/**
++ * drm_connector_hdmi_audio_dp_mst_plugged_notify - report the DP MST ports
++ * @connector: the connector the HDMI Codec was initialized for
++ * @ports: mask of the DisplayPort MST ports the audio can be sent to
++ *
++ * Report the DisplayPort MST ports, among the ones returned by
++ * &drm_connector_hdmi_audio_funcs.get_dp_mst_ports, which are connected to an
++ * enabled sink the audio can be sent to.
++ */
++void drm_connector_hdmi_audio_dp_mst_plugged_notify(struct drm_connector *connector,
++						    u32 ports)
++{
++	mutex_lock(&connector->hdmi_audio.lock);
++
++	connector->hdmi_audio.dp_mst_last_ports = ports;
++
++	if (connector->hdmi_audio.dp_mst_plugged_cb &&
++	    connector->hdmi_audio.dp_mst_plugged_cb_dev)
++		connector->hdmi_audio.dp_mst_plugged_cb(connector->hdmi_audio.dp_mst_plugged_cb_dev,
++							ports);
++
++	mutex_unlock(&connector->hdmi_audio.lock);
++}
++EXPORT_SYMBOL(drm_connector_hdmi_audio_dp_mst_plugged_notify);
++
+ static const struct hdmi_codec_ops drm_connector_hdmi_audio_ops = {
+ 	.audio_startup = drm_connector_hdmi_audio_startup,
+ 	.prepare = drm_connector_hdmi_audio_prepare,
+@@ -150,6 +222,9 @@ static const struct hdmi_codec_ops drm_connector_hdmi_audio_ops = {
+ 	.get_dai_id = drm_connector_hdmi_audio_get_dai_id,
+ 	.hook_plugged_cb = drm_connector_hdmi_audio_hook_plugged_cb,
+ 	.get_dp_mst_stream = drm_connector_hdmi_audio_get_dp_mst_stream,
++	.get_dp_mst_ports = drm_connector_hdmi_audio_get_dp_mst_ports,
++	.set_dp_mst_port = drm_connector_hdmi_audio_set_dp_mst_port,
++	.hook_dp_mst_plugged_cb = drm_connector_hdmi_audio_hook_dp_mst_plugged_cb,
+ };
+ 
+ /**
+diff --git a/include/drm/display/drm_hdmi_audio_helper.h b/include/drm/display/drm_hdmi_audio_helper.h
+index 44d910bdc72dd..3666b690c0877 100644
+--- a/include/drm/display/drm_hdmi_audio_helper.h
++++ b/include/drm/display/drm_hdmi_audio_helper.h
+@@ -19,5 +19,7 @@ int drm_connector_hdmi_audio_init(struct drm_connector *connector,
+ 				  int sound_dai_port);
+ void drm_connector_hdmi_audio_plugged_notify(struct drm_connector *connector,
+ 					     bool plugged);
++void drm_connector_hdmi_audio_dp_mst_plugged_notify(struct drm_connector *connector,
++						    u32 ports);
+ 
+ #endif
+diff --git a/include/drm/drm_bridge.h b/include/drm/drm_bridge.h
+index d57c268ca0521..a62a4cf233895 100644
+--- a/include/drm/drm_bridge.h
++++ b/include/drm/drm_bridge.h
+@@ -897,6 +897,37 @@ struct drm_bridge_funcs {
+ 	int (*dp_audio_get_mst_stream)(struct drm_bridge *bridge,
+ 				       struct drm_connector *connector);
+ 
++	/**
++	 * @dp_audio_get_mst_ports:
++	 *
++	 * Get the mask of the DisplayPort MST ports, of the branch device
++	 * connected to the source, which the audio can be sent to.
++	 *
++	 * This callback is optional, it can be implemented by bridges that
++	 * set the @DRM_BRIDGE_OP_DP_AUDIO flag in their &drm_bridge->ops.
++	 *
++	 * Returns:
++	 * The mask of the port numbers
++	 */
++	u32 (*dp_audio_get_mst_ports)(struct drm_bridge *bridge,
++				      struct drm_connector *connector);
++
++	/**
++	 * @dp_audio_set_mst_port:
++	 *
++	 * Send the audio to the sink connected to the DisplayPort MST port
++	 * @port, or to a sink the bridge chooses if @port is 0.
++	 *
++	 * This callback is optional, it can be implemented by bridges that
++	 * set the @DRM_BRIDGE_OP_DP_AUDIO flag in their &drm_bridge->ops.
++	 *
++	 * Returns:
++	 * 0 on success, a negative error code otherwise
++	 */
++	int (*dp_audio_set_mst_port)(struct drm_bridge *bridge,
++				     struct drm_connector *connector,
++				     unsigned int port);
++
+ 	/**
+ 	 * @debugfs_init:
+ 	 *
+diff --git a/include/drm/drm_connector.h b/include/drm/drm_connector.h
+index aa1bb8d4980e4..ed2d3b7ba07e9 100644
+--- a/include/drm/drm_connector.h
++++ b/include/drm/drm_connector.h
+@@ -1444,6 +1444,31 @@ struct drm_connector_hdmi_audio_funcs {
+ 	 * sends the audio
+ 	 */
+ 	int (*get_dp_mst_stream)(struct drm_connector *connector);
++
++	/**
++	 * @get_dp_mst_ports:
++	 *
++	 * Get the mask of the DisplayPort MST ports, of the branch device
++	 * connected to the source, which the audio can be sent to. The
++	 * @get_dp_mst_ports callback is optional.
++	 *
++	 * Returns:
++	 * The mask of the port numbers
++	 */
++	u32 (*get_dp_mst_ports)(struct drm_connector *connector);
++
++	/**
++	 * @set_dp_mst_port:
++	 *
++	 * Send the audio to the sink connected to the DisplayPort MST port
++	 * @port, or to a sink the driver chooses if @port is 0. The
++	 * @set_dp_mst_port callback is optional.
++	 *
++	 * Returns:
++	 * 0 on success, a negative error code otherwise
++	 */
++	int (*set_dp_mst_port)(struct drm_connector *connector,
++			       unsigned int port);
+ };
+ 
+ void drm_connector_cec_phys_addr_invalidate(struct drm_connector *connector);
+@@ -2179,7 +2204,8 @@ struct drm_connector_hdmi_audio {
+ 	/**
+ 	 * @lock:
+ 	 *
+-	 * Mutex to protect @last_state, @plugged_cb and @plugged_cb_dev.
++	 * Mutex to protect @last_state, @plugged_cb, @plugged_cb_dev,
++	 * @dp_mst_last_ports, @dp_mst_plugged_cb and @dp_mst_plugged_cb_dev.
+ 	 */
+ 	struct mutex lock;
+ 
+@@ -2207,6 +2233,31 @@ struct drm_connector_hdmi_audio {
+ 	 */
+ 	bool last_state;
+ 
++	/**
++	 * @dp_mst_plugged_cb:
++	 *
++	 * Callback to be called when the DisplayPort MST ports the audio can
++	 * be sent to change. This is assigned by the framework when requested
++	 * by the ASoC code.
++	 */
++	void (*dp_mst_plugged_cb)(struct device *dev, u32 ports);
++
++	/**
++	 * @dp_mst_plugged_cb_dev:
++	 *
++	 * The data for @dp_mst_plugged_cb(). It is being provided by the ASoC.
++	 */
++	struct device *dp_mst_plugged_cb_dev;
++
++	/**
++	 * @dp_mst_last_ports:
++	 *
++	 * Last mask of the DisplayPort MST ports the audio can be sent to,
++	 * recorded by the framework. It is used to correctly report the ports
++	 * to @dp_mst_plugged_cb().
++	 */
++	u32 dp_mst_last_ports;
++
+ 	/**
+ 	 * @dai_port:
+ 	 *
+-- 
+2.43.0
+

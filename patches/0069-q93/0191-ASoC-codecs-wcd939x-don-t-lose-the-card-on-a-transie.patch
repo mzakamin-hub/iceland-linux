@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:13:26 +0200
+Subject: [PATCH 191/200] ASoC: codecs: wcd939x: don't lose the card on a
+ transient bus error
+
+If the SoundWire link does not answer, or the LPASS clocks are refused
+because the DSP stopped again while the card is being bound, the codec's
+component probe fails with -ENODATA, -EBUSY or -ETIMEDOUT. The ASoC core
+drops a card for good on every error but -EPROBE_DEFER, so sound is gone
+until reboot even though a later DSP start would bring everything back.
+
+Return -EPROBE_DEFER instead and log the error. The ASoC core then retries
+the card with the next component registration, for example when the DSP
+services come back. A successful probe is unchanged.
+
+Own change for this tree. Compile tested only, not tested on hardware.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ sound/soc/codecs/wcd939x.c | 14 +++++++++++---
+ 1 file changed, 11 insertions(+), 3 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd939x.c b/sound/soc/codecs/wcd939x.c
+index 10f61cf46dd98..a8f3fa185045c 100644
+--- a/sound/soc/codecs/wcd939x.c
++++ b/sound/soc/codecs/wcd939x.c
+@@ -3109,15 +3109,23 @@ static int wcd939x_soc_codec_probe(struct snd_soc_component *component)
+ 	struct device *dev = component->dev;
+ 	int ret, i;
+ 
++	/*
++	 * The SoundWire link or the LPASS clocks can be unavailable for a while,
++	 * e.g. when the DSP stops again while the card is being bound. Any error
++	 * but -EPROBE_DEFER makes the ASoC core drop the card for good; with it,
++	 * the card is tried again when the DSP services are back.
++	 */
+ 	ret = sdw_slave_wait_for_init(wcd939x->tx_sdw_dev, 2000);
+ 	if (ret)
+-		return ret;
++		return -EPROBE_DEFER;
+ 
+ 	snd_soc_component_init_regmap(component, wcd939x->regmap);
+ 
+ 	ret = pm_runtime_resume_and_get(dev);
+-	if (ret < 0)
+-		return ret;
++	if (ret < 0) {
++		dev_err(dev, "codec not resumed (%d), deferring the card\n", ret);
++		return -EPROBE_DEFER;
++	}
+ 
+ 	wcd939x->variant = snd_soc_component_read_field(component,
+ 							WCD939X_DIGITAL_EFUSE_REG_0,
+-- 
+2.43.0
+

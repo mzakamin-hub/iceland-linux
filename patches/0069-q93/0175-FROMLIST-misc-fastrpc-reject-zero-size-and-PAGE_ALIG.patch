@@ -1,0 +1,57 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Date: Fri, 18 Dec 2026 02:49:13 +0800
+Subject: [PATCH 175/200] FROMLIST: misc: fastrpc: reject zero-size and
+ PAGE_ALIGN-overflow buffer allocations
+
+__fastrpc_buf_alloc() passes a user-controlled u64 size straight into
+dma_alloc_coherent() without checking for zero or PAGE_ALIGN()
+wraparound (and on 32-bit builds, truncation to size_t). Callers such
+as fastrpc_req_mmap() (FASTRPC_IOCTL_MMAP) and fastrpc_dmabuf_alloc()
+(FASTRPC_IOCTL_ALLOC_DMA_BUFF) forward unvalidated user sizes directly
+into this path.
+
+On IOMMU-backed FastRPC devices, dma_alloc_coherent(dev, 0, ...) or a
+size that wraps PAGE_ALIGN() to 0 enters __iommu_dma_alloc_noncontiguous()
+with count == 0, causing __iommu_dma_alloc_pages() to return
+ZERO_SIZE_PTR (0x10) and triggering a deterministic kernel NULL pointer
+dereference in sg_alloc_append_table_from_pages().
+
+Validate that size is non-zero and will not overflow PAGE_ALIGN() or
+size_t in __fastrpc_buf_alloc(), returning -EINVAL otherwise.
+
+Fixes: c68cfb718c8f ("misc: fastrpc: Add support for context Invoke method")
+Cc: stable@vger.kernel.org
+Signed-off-by: Juntao Hu <hujt25@mail2.sysu.edu.cn>
+Link: https://lore.kernel.org/r/20261217184916.26987-2-hujt25@mail2.sysu.edu.cn
+[iceland: posted 18 Dec 2026 (v3 1/4), not merged yet on 22 Dec 2026;
+ ported: include context]
+---
+ drivers/misc/fastrpc.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index af498f2bc0bfb..549be1354d7c3 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -8,6 +8,7 @@
+ #include <linux/dma-mapping.h>
+ #include <linux/dma-resv.h>
+ #include <linux/idr.h>
++#include <linux/limits.h>
+ #include <linux/list.h>
+ #include <linux/miscdevice.h>
+ #include <linux/module.h>
+@@ -598,6 +599,9 @@ static int __fastrpc_buf_alloc(struct fastrpc_user *fl, struct device *dev,
+ {
+ 	struct fastrpc_buf *buf;
+ 
++	if (!size || size > SIZE_MAX - PAGE_SIZE + 1)
++		return -EINVAL;
++
+ 	buf = kzalloc_obj(*buf);
+ 	if (!buf)
+ 		return -ENOMEM;
+-- 
+2.43.0
+

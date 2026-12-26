@@ -1,0 +1,81 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 20:36:32 +0200
+Subject: [PATCH 004/200] wifi: ath12k: do not wait at resume for a chip that
+ did not power up
+
+After a system sleep the Wi-Fi chip is powered up in the early resume
+callback, and the normal resume callback then waits until its firmware
+has started and the restart work has finished. If the power-up fails, for
+example because the PCIe link did not come back, no firmware starts and
+nothing ever ends that wait. The PM core still calls the normal resume
+callback after a failed early one, so the wait runs into its limit of 20
+seconds. User space stays frozen for that time and the tablet looks dead
+after a wake-up.
+
+Remember the result of the power-up and return it at once from the resume
+callback. Clear it there, because an aborted suspend calls the resume
+callback without an early one before it. Clear "resuming" as well, as the
+wait does: only a resume that still waits may be ended by the reset work.
+
+Wi-Fi is as unusable as before in this case, only the rest of the system
+no longer waits for it. A chip that powers up but whose firmware does not
+start still takes the full time.
+
+The idea is from an unsigned draft for a Xiaomi tablet
+(https://github.com/DotRedstone/nixos-sheng, docs/patches/
+sheng-7.3-w1-ath12k-resume-error.patch, 5f807c5); the code is our own.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/core.c | 13 +++++++++++++
+ drivers/net/wireless/ath/ath12k/core.h |  2 ++
+ 2 files changed, 15 insertions(+)
+
+diff --git a/drivers/net/wireless/ath/ath12k/core.c b/drivers/net/wireless/ath/ath12k/core.c
+index d6a65943eef73..95a321c28b19f 100644
+--- a/drivers/net/wireless/ath/ath12k/core.c
++++ b/drivers/net/wireless/ath/ath12k/core.c
+@@ -287,6 +287,8 @@ int ath12k_core_resume_early(struct ath12k_base *ab)
+ 	if (ret)
+ 		ath12k_warn(ab, "failed to power up hif during resume: %d\n", ret);
+ 
++	ab->resume_err = ret;
++
+ 	return ret;
+ }
+ EXPORT_SYMBOL(ath12k_core_resume_early);
+@@ -344,6 +346,17 @@ int ath12k_core_resume(struct ath12k_base *ab)
+ 	if (READ_ONCE(ab->fw_deferred))
+ 		return 0;
+ 
++	/* The PM core calls this after a failed early resume as well. The
++	 * chip is off then and nothing will complete restart_completed, so
++	 * do not hold up the resume of the whole system until the timeout.
++	 */
++	ret = ab->resume_err;
++	if (ret) {
++		ab->resume_err = 0;
++		WRITE_ONCE(ab->resuming, false);
++		return ret;
++	}
++
+ 	time_left = wait_for_completion_timeout(&ab->restart_completed,
+ 						ATH12K_RESET_TIMEOUT_HZ);
+ 	WRITE_ONCE(ab->resuming, false);
+diff --git a/drivers/net/wireless/ath/ath12k/core.h b/drivers/net/wireless/ath/ath12k/core.h
+index a7146002ae822..ca12d5f1ad22a 100644
+--- a/drivers/net/wireless/ath/ath12k/core.h
++++ b/drivers/net/wireless/ath/ath12k/core.h
+@@ -1066,6 +1066,8 @@ struct ath12k_base {
+ 	int reset_radios;
+ 	bool is_reset;
+ 	bool resuming;
++	/* why the early resume could not power the chip up, 0 if it did */
++	int resume_err;
+ 	/* firmware left off by a resume with no interface up, see defer_fw_boot */
+ 	bool fw_deferred;
+ 	struct completion reset_complete;
+-- 
+2.43.0
+

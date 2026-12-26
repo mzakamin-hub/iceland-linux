@@ -1,0 +1,44 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Tue, 22 Dec 2026 18:00:00 +0200
+Subject: [PATCH 171/200] Revert "misc: fastrpc: fix use-after-free of
+ fastrpc_user in dma_buf release"
+
+Our own change: the reference makes a cycle with fl->maps. Replaced by the next patch.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/misc/fastrpc.c | 4 ----
+ 1 file changed, 4 deletions(-)
+
+diff --git a/drivers/misc/fastrpc.c b/drivers/misc/fastrpc.c
+index 6be744fdd5e59..89c2d7d9428f8 100644
+--- a/drivers/misc/fastrpc.c
++++ b/drivers/misc/fastrpc.c
+@@ -983,10 +983,8 @@ static void fastrpc_unmap_dma_buf(struct dma_buf_attachment *attach,
+ static void fastrpc_release(struct dma_buf *dmabuf)
+ {
+ 	struct fastrpc_buf *buffer = dmabuf->priv;
+-	struct fastrpc_user *fl = buffer->fl;
+ 
+ 	fastrpc_buf_free(buffer);
+-	fastrpc_user_put(fl);
+ }
+ 
+ static int fastrpc_dma_buf_attach(struct dma_buf *dmabuf,
+@@ -2198,12 +2196,10 @@ static int fastrpc_dmabuf_alloc(struct fastrpc_user *fl, char __user *argp)
+ 	exp_info.size = bp.size;
+ 	exp_info.flags = O_RDWR;
+ 	exp_info.priv = buf;
+-	fastrpc_user_get(fl);
+ 	buf->dmabuf = dma_buf_export(&exp_info);
+ 	if (IS_ERR(buf->dmabuf)) {
+ 		err = PTR_ERR(buf->dmabuf);
+ 		fastrpc_buf_free(buf);
+-		fastrpc_user_put(fl);
+ 		return err;
+ 	}
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,153 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 13:55:42 +0200
+Subject: [PATCH 152/200] FROMLIST: media: iris: hold back a Gen2 resolution
+ change until the old sequence ends
+
+FFmpeg hangs on most VP9 resize vectors with Gen2 firmware. iris sends
+the source change event as soon as the firmware reports the new
+resolution, while the firmware is still returning the frames of the old
+sequence. FFmpeg reacts to the event by stopping and restarting the
+capture queue before the firmware has sent the buffer that ends the old
+sequence. The restart then runs as an ordinary capture start, and the
+resolution change is never completed on the firmware side: the decoder
+stops producing frames and FFmpeg waits for them forever.
+
+Send the source change event once the firmware ends the old sequence,
+when either queue is stopped, or straight away if the instance isn't
+streaming. Unless it stops a queue, the client then sees the event
+together with the LAST buffer, which is the order the stateful decoder
+interface describes.
+
+A client can still stop the capture queue before the old sequence has
+ended, for a seek for example. No LAST buffer will come after that, so
+treat the stop as the end of the old sequence, for the next capture start
+to complete the resolution change.
+
+Fixes: 84e17adae3e3 ("media: iris: add support for dynamic resolution change")
+Cc: stable@vger.kernel.org
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261218-iris-gen1-fixes-v2-19-5eaaf1d8b652@oss.qualcomm.com
+[iceland: posted 18 Dec 2026 (v2 19/26), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ .../media/platform/qcom/iris/iris_hfi_gen2.h  |  2 ++
+ .../qcom/iris/iris_hfi_gen2_command.c         | 16 +++++++++---
+ .../qcom/iris/iris_hfi_gen2_response.c        | 26 +++++++++++++++++--
+ 3 files changed, 39 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2.h b/drivers/media/platform/qcom/iris/iris_hfi_gen2.h
+index 79aac2d4e5007..f38a5eb9132b4 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2.h
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2.h
+@@ -24,6 +24,7 @@ struct iris_core;
+  * @hfi_frame_info: structure of frame info
+  * @src_subcr_params: subscription params to fw on input port
+  * @dst_subcr_params: subscription params to fw on output port
++ * @src_change_pending: a resolution change waits for the firmware to end the old sequence
+  */
+ struct iris_inst_hfi_gen2 {
+ 	struct iris_inst		inst;
+@@ -34,6 +35,7 @@ struct iris_inst_hfi_gen2 {
+ 	struct iris_hfi_frame_info	hfi_frame_info;
+ 	struct hfi_subscription_params	src_subcr_params;
+ 	struct hfi_subscription_params	dst_subcr_params;
++	bool				src_change_pending;
+ };
+ 
+ void iris_hfi_gen2_sys_ops_init(struct iris_core *core);
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+index f7f31b25114a9..a2f667a9548db 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_command.c
+@@ -7,6 +7,7 @@
+ 
+ #include "iris_hfi_gen2.h"
+ #include "iris_hfi_gen2_packet.h"
++#include "iris_vdec.h"
+ 
+ #define UNSPECIFIED_COLOR_FORMAT 5
+ #define NUM_SYS_INIT_PACKETS 8
+@@ -1199,9 +1200,18 @@ static int iris_hfi_gen2_session_stop(struct iris_inst *inst, u32 plane)
+ 	if (plane == V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE)
+ 		inst_hfi_gen2->output_stopping = false;
+ 
+-	if (!ret && inst->state != IRIS_INST_ERROR &&
+-	    (V4L2_TYPE_IS_OUTPUT(plane) || inst->state == IRIS_INST_OUTPUT_STREAMING))
+-		iris_free_retired_dpbs(inst);
++	if (!ret && inst->state != IRIS_INST_ERROR) {
++		if (V4L2_TYPE_IS_OUTPUT(plane) || inst->state == IRIS_INST_OUTPUT_STREAMING)
++			iris_free_retired_dpbs(inst);
++
++		if (V4L2_TYPE_IS_CAPTURE(plane) && inst->sub_state & IRIS_INST_SUB_DRC)
++			iris_inst_sub_state_change_drc_last(inst);
++
++		if (inst_hfi_gen2->src_change_pending)
++			iris_vdec_src_change(inst);
++	}
++
++	inst_hfi_gen2->src_change_pending = false;
+ 
+ 	return ret;
+ }
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+index 05d7f0d30adb0..f96698316e6e5 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_gen2_response.c
+@@ -118,6 +118,23 @@ static int iris_hfi_gen2_get_driver_buffer_flags(struct iris_inst *inst, u32 hfi
+ 	return driver_flags;
+ }
+ 
++static int iris_hfi_gen2_drc_last(struct iris_inst *inst)
++{
++	struct iris_inst_hfi_gen2 *inst_hfi_gen2 = to_iris_inst_hfi_gen2(inst);
++	int ret;
++
++	ret = iris_inst_sub_state_change_drc_last(inst);
++	if (ret)
++		return ret;
++
++	if (inst_hfi_gen2->src_change_pending) {
++		inst_hfi_gen2->src_change_pending = false;
++		iris_vdec_src_change(inst);
++	}
++
++	return 0;
++}
++
+ static bool iris_hfi_gen2_validate_packet_payload(struct iris_hfi_packet *pkt)
+ {
+ 	u32 payload_size = 0;
+@@ -223,7 +240,7 @@ static int iris_hfi_gen2_handle_session_info(struct iris_inst *inst,
+ 		break;
+ 	case HFI_INFO_HFI_FLAG_PSC_LAST:
+ 		info = "drc last flag";
+-		ret = iris_inst_sub_state_change_drc_last(inst);
++		ret = iris_hfi_gen2_drc_last(inst);
+ 		break;
+ 	default:
+ 		info = "unknown";
+@@ -417,7 +434,7 @@ static int iris_hfi_gen2_handle_output_buffer(struct iris_inst *inst,
+ 	}
+ 
+ 	if (hfi_buffer->flags & HFI_BUF_FW_FLAG_PSC_LAST) {
+-		ret = iris_inst_sub_state_change_drc_last(inst);
++		ret = iris_hfi_gen2_drc_last(inst);
+ 		if (ret)
+ 			return ret;
+ 	}
+@@ -808,6 +825,11 @@ static int iris_hfi_gen2_handle_src_change(struct iris_inst *inst,
+ 	    iris_hfi_gen2_capture_fits(inst, &old_ip, &old_op, &old_crop))
+ 		return iris_vdec_setup_pending_capture(inst);
+ 
++	if (inst->sub_state & IRIS_INST_SUB_DRC && inst->state == IRIS_INST_STREAMING) {
++		to_iris_inst_hfi_gen2(inst)->src_change_pending = true;
++		return 0;
++	}
++
+ 	iris_vdec_src_change(inst);
+ 
+ 	return 0;
+-- 
+2.43.0
+

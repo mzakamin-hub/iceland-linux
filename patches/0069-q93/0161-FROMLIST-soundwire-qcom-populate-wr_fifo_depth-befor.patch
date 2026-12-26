@@ -1,0 +1,70 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Robert Ijtsma <robertijtsma@gmail.com>
+Date: Thu, 26 Nov 2026 09:06:25 +0100
+Subject: [PATCH 161/200] FROMLIST: soundwire: qcom: populate wr_fifo_depth
+ before enabling interrupts
+
+ctrl->wr_fifo_depth is currently populated at the end of
+qcom_swrm_init(), after devm_request_threaded_irq() in qcom_swrm_probe()
+and after enabling CPU interrupts in qcom_swrm_init().
+
+If a SoundWire interrupt fires before SWRM_COMP_PARAMS has been read,
+qcom_swrm_cmd_fifo_wr_cmd() observes ctrl->wr_fifo_depth == 0 and fails
+with -EIO ("err write overflow").
+
+Read and validate SWRM_COMP_PARAMS in qcom_swrm_probe() prior to
+requesting the threaded IRQ, and drop the redundant read from the end of
+qcom_swrm_init().
+
+Fixes: a661308c34de ("soundwire: qcom: wait for fifo space to be available before read/write")
+
+Signed-off-by: Robert Ijtsma <robertijtsma@gmail.com>
+Link: https://lore.kernel.org/r/20261126-qcom-soundwire-fixes-v2-2-07075d571c6c@gmail.com
+[iceland: posted 26 Nov 2026 (v2 2/2), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ drivers/soundwire/qcom.c | 21 +++++++++++++++------
+ 1 file changed, 15 insertions(+), 6 deletions(-)
+
+diff --git a/drivers/soundwire/qcom.c b/drivers/soundwire/qcom.c
+index 9e16931195094..c5a255c437f24 100644
+--- a/drivers/soundwire/qcom.c
++++ b/drivers/soundwire/qcom.c
+@@ -1074,12 +1074,6 @@ static int qcom_swrm_init(struct qcom_swrm_ctrl *ctrl)
+ 
+ 	swrm_wait_for_frame_gen_enabled(ctrl);
+ 	ctrl->slave_status = 0;
+-	ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val);
+-
+-	if (ctrl->version >= SWRM_VERSION_3_1_0)
+-		ctrl->wr_fifo_depth = FIELD_GET(SWRM_V3_COMP_PARAMS_WR_FIFO_DEPTH, val);
+-	else
+-		ctrl->wr_fifo_depth = FIELD_GET(SWRM_COMP_PARAMS_WR_FIFO_DEPTH, val);
+ 
+ 	return 0;
+ }
+@@ -1815,6 +1809,21 @@ static int qcom_swrm_probe(struct platform_device *pdev)
+ 	ctrl->reg_read(ctrl, SWRM_COMP_HW_VERSION, &ctrl->version);
+ 	qcom_swrm_set_ee_register_layout(ctrl, data);
+ 
++	ret = ctrl->reg_read(ctrl, SWRM_COMP_PARAMS, &val);
++	if (ret != SDW_CMD_OK) {
++		ret = -EIO;
++		goto err_clk;
++	}
++	if (ctrl->version >= SWRM_VERSION_3_1_0)
++		ctrl->wr_fifo_depth = FIELD_GET(SWRM_V3_COMP_PARAMS_WR_FIFO_DEPTH, val);
++	else
++		ctrl->wr_fifo_depth = FIELD_GET(SWRM_COMP_PARAMS_WR_FIFO_DEPTH, val);
++	if (!ctrl->wr_fifo_depth) {
++		dev_err(dev, "Invalid write FIFO depth in SWRM_COMP_PARAMS: %#x\n", val);
++		ret = -EINVAL;
++		goto err_clk;
++	}
++
+ 	ret = devm_request_threaded_irq(dev, ctrl->irq, NULL,
+ 					qcom_swrm_irq_handler,
+ 					(irq_get_trigger_type(ctrl->irq) ?:
+-- 
+2.43.0
+

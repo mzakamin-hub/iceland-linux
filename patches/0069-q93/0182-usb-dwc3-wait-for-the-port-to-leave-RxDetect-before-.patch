@@ -1,0 +1,67 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xu Yang <xu.yang_2@nxp.com>
+Date: Mon, 21 Dec 2026 15:25:44 +0800
+Subject: [PATCH 182/200] usb: dwc3: wait for the port to leave RxDetect before
+ xHCI reset
+
+When the host controller loses power during system suspend, the port
+state is not retained. After power is restored, the port starts in the
+Disconnected (RxDetect) state instead of its previous Enabled (U3)
+state.
+
+After the controller is switched back to host mode, testing on an i.MX8/9
+SoC shows that it takes about 2 ms for the port to leave RxDetect and
+enter Polling. If xHCI is reset while the port is still in RxDetect, the
+port does not issue a Warm Reset.
+
+This prevents the link from recovering because the USB3 device may
+still be in U3. Once the port enters Polling, it sends LFPS.Polling, but
+the device does not respond as expected. After three Polling attempts,
+each taking about 360 ms (tPollingLFPSTimeout), the controller reports
+the device as disconnected.
+
+If xHCI is reset after the port has entered Polling, the port issues a
+Warm Reset and the link recovers quickly after the device responds.
+
+Note that the link keep at U3 in system suspend state because the analog
+circuit of PHY still remains powered on i.MX8/9 SoCs, while the digital
+part of controller and PHY are powered down. Also between the controller
+and PHY, there is an isolation module which preserve certain signal states
+before they are powered down.
+
+Add a 2 ms delay in dwc3_resume_common() right after PRTCAPDIR is restored
+to host, since that's where the issue start. This allows the port to leave
+RxDetect so that a Warm Reset can be issued, avoiding an unnecessary device
+disconnect during system resume.
+
+Closes: https://lore.kernel.org/linux-usb/CAAPs2HRD0tdyT8sz2phFUQhkSPQ_nx7+GSA=OimAqV4kxcyoeg@mail.gmail.com/
+Tested-by: Advait Dhamorikar <advaitd@mechasystems.com>
+Signed-off-by: Xu Yang <xu.yang_2@nxp.com>
+Acked-by: Thinh Nguyen <Thinh.Nguyen@synopsys.com>
+Reviewed-by: Peter Chen <peter.chen@oss.qualcomm.com>
+---
+ drivers/usb/dwc3/core.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/drivers/usb/dwc3/core.c b/drivers/usb/dwc3/core.c
+index 6406948e7a4a3..78e7789847286 100644
+--- a/drivers/usb/dwc3/core.c
++++ b/drivers/usb/dwc3/core.c
+@@ -2723,6 +2723,14 @@ static int dwc3_resume_common(struct dwc3 *dwc, pm_message_t msg)
+ 			if (ret)
+ 				return ret;
+ 			dwc3_set_prtcap(dwc, DWC3_GCTL_PRTCAP_HOST, true);
++
++			/*
++			 * Give the usb3 port some time to leave RxDetect before
++			 * the xhci driver issues HCRST so a connected device in
++			 * U3 can receive a warm reset.
++			 */
++			if (dwc->num_usb3_ports)
++				fsleep(2000);
+ 			break;
+ 		}
+ 		/* Restore GUSB2PHYCFG bits that were modified in suspend */
+-- 
+2.43.0
+

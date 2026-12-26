@@ -1,0 +1,55 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Date: Fri, 30 Oct 2026 11:03:57 +0100
+Subject: [PATCH 034/200] FROMGIT: drm/msm/a6xx: Polish up the IFPC counter
+ enable
+
+Extend it to all targets with a real GMU and use a rmw instead of a
+full write to preserve other things within that register.
+
+Signed-off-by: Konrad Dybcio <konrad.dybcio@oss.qualcomm.com>
+Reviewed-by: Akhil P Oommen <akhilpo@oss.qualcomm.com>
+Patchwork: https://patchwork.freedesktop.org/patch/764458/
+Message-ID: <20261030-topic-a6xx_ifpc-v1-1-6992841a9a32@oss.qualcomm.com>
+Signed-off-by: Rob Clark <robin.clark@oss.qualcomm.com>
+(cherry picked from commit 248ee693198e52500d080ba01799ea91ee222a06 https://git.kernel.org/pub/scm/linux/kernel/git/next/linux-next.git next-20261221)
+[iceland: taken for the A8xx address of the counter, which the next commit reads; the a6xx_gpu.c part does
+ not run on the A840]
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gpu.c             | 6 +++---
+ drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml | 1 +
+ 2 files changed, 4 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+index 2f0d6fb33376a..3bb3ed732436e 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gpu.c
+@@ -1338,10 +1338,10 @@ static int hw_init(struct msm_gpu *gpu)
+ 	/* Turn on performance counters */
+ 	gpu_write(gpu, REG_A6XX_RBBM_PERFCTR_CNTL, 0x1);
+ 
+-	if (adreno_is_a7xx(adreno_gpu)) {
++	if (!adreno_has_gmu_wrapper(adreno_gpu)) {
+ 		/* Turn on the IFPC counter (countable 4 on XOCLK4) */
+-		gmu_write(&a6xx_gpu->gmu, REG_A6XX_GMU_CX_GMU_POWER_COUNTER_SELECT_1,
+-			  FIELD_PREP(GENMASK(7, 0), 0x4));
++		gmu_rmw(&a6xx_gpu->gmu, REG_A6XX_GMU_CX_GMU_POWER_COUNTER_SELECT_1,
++			GENMASK(7, 0), 0x4);
+ 	}
+ 
+ 	/* Select CP0 to always count cycles */
+diff --git a/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml b/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml
+index 786fd7d2f6743..b1ee790e8031d 100644
+--- a/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml
++++ b/drivers/gpu/drm/msm/registers/adreno/a6xx_gmu.xml
+@@ -83,6 +83,7 @@ xsi:schemaLocation="https://gitlab.freedesktop.org/freedreno/ rules-fd.xsd">
+ 	<reg32 offset="0x1f84a" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_3_L"/>
+ 	<reg32 offset="0x1f84b" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_3_H"/>
+ 	<reg32 offset="0x1f84c" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_4_L"/>
++	<reg32 offset="0x1fca8" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_4_L" variants="A8XX-"/>
+ 	<reg32 offset="0x1f84d" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_4_H"/>
+ 	<reg32 offset="0x1f84e" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_5_L"/>
+ 	<reg32 offset="0x1f84f" name="GMU_CX_GMU_POWER_COUNTER_XOCLK_5_H"/>
+-- 
+2.43.0
+

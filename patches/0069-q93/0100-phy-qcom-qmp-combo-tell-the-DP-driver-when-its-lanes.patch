@@ -1,0 +1,58 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:02:33 +0200
+Subject: [PATCH 100/200] phy: qcom: qmp-combo: tell the DP driver when its
+ lanes no longer fit the plug
+
+A running DisplayPort link keeps its lanes when the USB-C plug comes back
+turned round; the PHY takes the new orientation over once the link is
+down. Until then the lanes end in the wrong places: DisplayPort's four
+lanes reach the sink in reverse order, or its two lanes reach the pins
+that carry USB3 now.
+
+The DP driver cannot see that. Answer phy_validate() with -EAGAIN while
+an orientation change waits, so that it can ask before it trains a running
+link again. Nothing asks yet, so this changes no behaviour.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 16 ++++++++++++++++
+ 1 file changed, 16 insertions(+)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index eb6712017a360..08aa7fe9f7617 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4122,6 +4122,21 @@ static int qmp_combo_dp_configure(struct phy *phy, union phy_configure_opts *opt
+ 	return 0;
+ }
+ 
++/*
++ * A running DP link keeps the lanes of the orientation it was started with.
++ * Once the plug came back turned round they end in the wrong places, and a new
++ * configuration helps only after the PHY has been powered off and released.
++ */
++static int qmp_combo_dp_validate(struct phy *phy, enum phy_mode mode, int submode,
++				 union phy_configure_opts *opts)
++{
++	struct qmp_combo *qmp = phy_get_drvdata(phy);
++
++	guard(mutex)(&qmp->phy_mutex);
++
++	return qmp->pending_orientation == TYPEC_ORIENTATION_NONE ? 0 : -EAGAIN;
++}
++
+ static int qmp_combo_dp_calibrate(struct phy *phy)
+ {
+ 	struct qmp_combo *qmp = phy_get_drvdata(phy);
+@@ -4781,6 +4796,7 @@ static const struct phy_ops qmp_combo_usb4_phy_ops = {
+ 
+ static const struct phy_ops qmp_combo_dp_phy_ops = {
+ 	.init		= qmp_combo_dp_init,
++	.validate	= qmp_combo_dp_validate,
+ 	.configure	= qmp_combo_dp_configure,
+ 	.power_on	= qmp_combo_dp_power_on,
+ 	.calibrate	= qmp_combo_dp_calibrate,
+-- 
+2.43.0
+

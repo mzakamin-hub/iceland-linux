@@ -1,0 +1,159 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Victor Fuentes <victor@vlinkz.dev>
+Date: Thu, 12 Nov 2026 23:13:21 -0800
+Subject: [PATCH 130/200] drm/msm: signal hw_done before sending the flip event
+
+Planes and connectors without a CRTC are only done once
+drm_atomic_helper_commit_hw_done() runs, which is after the flip event is
+sent. If userspace answers the event with its next nonblocking commit
+before that, the commit fails with -EBUSY:
+
+  [PLANE:94:plane-8] busy with a previous commit
+
+wlroots includes the disabled cursor plane in every commit, and drops
+frames because of this under load.
+
+Signal hw_done first, like the atomic helpers do. An async update already
+runs complete_commit() after hw_done.
+
+[https://github.com/infiniti-mainline/linux, commit 639523d680f6]
+[iceland: changed. The original signals hw_done before the whole of complete_commit(), which also
+ lowers the bandwidth and clock votes from crtc->state. After hw_done a blocking commit may replace that
+ state, so the votes of the next frame could apply while the old one is still on screen. Here only the flip
+ event moves behind hw_done, in a callback of its own; the votes stay in front. Compiled only]
+---
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c |  6 ++----
+ drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h |  6 ++++++
+ drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c  | 10 ++++++++++
+ drivers/gpu/drm/msm/msm_atomic.c         | 11 ++++++++++-
+ drivers/gpu/drm/msm/msm_kms.h            |  7 +++++++
+ 5 files changed, 35 insertions(+), 5 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+index d44d5977ff1ff..8a8e58486a040 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.c
+@@ -611,7 +611,7 @@ static void _dpu_crtc_blend_setup(struct drm_crtc *crtc)
+ }
+ 
+ /**
+- *  _dpu_crtc_complete_flip - signal pending page_flip events
++ *  dpu_crtc_complete_flip - signal pending page_flip events
+  * Any pending vblank events are added to the vblank_event_list
+  * so that the next vblank interrupt shall signal them.
+  * However PAGE_FLIP events are not handled through the vblank_event_list.
+@@ -619,7 +619,7 @@ static void _dpu_crtc_blend_setup(struct drm_crtc *crtc)
+  * DRM_IOCTL_MODE_PAGE_FLIP and are cached in the dpu_crtc->event.
+  * @crtc: Pointer to drm crtc structure
+  */
+-static void _dpu_crtc_complete_flip(struct drm_crtc *crtc)
++void dpu_crtc_complete_flip(struct drm_crtc *crtc)
+ {
+ 	struct dpu_crtc *dpu_crtc = to_dpu_crtc(crtc);
+ 	struct drm_device *dev = crtc->dev;
+@@ -792,8 +792,6 @@ void dpu_crtc_complete_commit(struct drm_crtc *crtc)
+ 		put_off |= dpu_encoder_timing_put_off(encoder);
+ 	if (!put_off)
+ 		dpu_core_perf_crtc_update(crtc, 0);
+-
+-	_dpu_crtc_complete_flip(crtc);
+ }
+ 
+ static int _dpu_crtc_check_and_setup_lm_bounds(struct drm_crtc *crtc,
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+index 455073c7025b0..2379ebb03f3d0 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_crtc.h
+@@ -250,6 +250,12 @@ void dpu_crtc_commit_kickoff(struct drm_crtc *crtc);
+ 
+ void dpu_crtc_complete_commit(struct drm_crtc *crtc);
+ 
++/**
++ * dpu_crtc_complete_flip - send the flip event of a completed commit
++ * @crtc: Pointer to drm crtc object
++ */
++void dpu_crtc_complete_flip(struct drm_crtc *crtc);
++
+ struct drm_crtc *dpu_crtc_init(struct drm_device *dev, struct drm_plane *plane,
+ 			       struct drm_plane *cursor);
+ 
+diff --git a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+index 020e8231a98ad..1f3f2ae32e668 100644
+--- a/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
++++ b/drivers/gpu/drm/msm/disp/dpu1/dpu_kms.c
+@@ -583,6 +583,15 @@ static void dpu_kms_complete_commit(struct msm_kms *kms, unsigned crtc_mask)
+ 	DPU_ATRACE_END("kms_complete_commit");
+ }
+ 
++static void dpu_kms_complete_flip(struct msm_kms *kms, unsigned int crtc_mask)
++{
++	struct dpu_kms *dpu_kms = to_dpu_kms(kms);
++	struct drm_crtc *crtc;
++
++	for_each_crtc_mask(dpu_kms->dev, crtc, crtc_mask)
++		dpu_crtc_complete_flip(crtc);
++}
++
+ static void dpu_kms_wait_for_commit_done(struct msm_kms *kms,
+ 		struct drm_crtc *crtc)
+ {
+@@ -1228,6 +1237,7 @@ static const struct msm_kms_funcs kms_funcs = {
+ 	.flush_commit    = dpu_kms_flush_commit,
+ 	.wait_flush      = dpu_kms_wait_flush,
+ 	.complete_commit = dpu_kms_complete_commit,
++	.complete_flip = dpu_kms_complete_flip,
+ 	.enable_vblank   = dpu_kms_enable_vblank,
+ 	.disable_vblank  = dpu_kms_disable_vblank,
+ 	.destroy         = dpu_kms_destroy,
+diff --git a/drivers/gpu/drm/msm/msm_atomic.c b/drivers/gpu/drm/msm/msm_atomic.c
+index 652fd8e767cc0..573e099614519 100644
+--- a/drivers/gpu/drm/msm/msm_atomic.c
++++ b/drivers/gpu/drm/msm/msm_atomic.c
+@@ -95,6 +95,8 @@ static void msm_atomic_async_commit(struct msm_kms *kms, int crtc_idx)
+ 	vblank_put(kms, crtc_mask);
+ 
+ 	kms->funcs->complete_commit(kms, crtc_mask);
++	if (kms->funcs->complete_flip)
++		kms->funcs->complete_flip(kms, crtc_mask);
+ 	unlock_crtcs(kms, crtc_mask);
+ 	kms->funcs->disable_commit(kms);
+ 
+@@ -310,9 +312,16 @@ fallback:
+ 	lock_crtcs(kms, crtc_mask);
+ 	kms->funcs->complete_commit(kms, crtc_mask);
+ 	unlock_crtcs(kms, crtc_mask);
+-	kms->funcs->disable_commit(kms);
+ 
++	/*
++	 * Signal hw_done before the flip event, or the next commit from
++	 * userspace can fail with -EBUSY.
++	 */
+ 	drm_atomic_helper_commit_hw_done(state);
++	if (kms->funcs->complete_flip)
++		kms->funcs->complete_flip(kms, crtc_mask);
++	kms->funcs->disable_commit(kms);
++
+ 	drm_atomic_helper_cleanup_planes(dev, state);
+ 
+ 	trace_msm_atomic_commit_tail_finish(async, crtc_mask);
+diff --git a/drivers/gpu/drm/msm/msm_kms.h b/drivers/gpu/drm/msm/msm_kms.h
+index cafba0952721f..ab1fb18b4301c 100644
+--- a/drivers/gpu/drm/msm/msm_kms.h
++++ b/drivers/gpu/drm/msm/msm_kms.h
+@@ -110,6 +110,13 @@ struct msm_kms_funcs {
+ 	 */
+ 	void (*complete_commit)(struct msm_kms *kms, unsigned crtc_mask);
+ 
++	/**
++	 * Send the flip events of a completed commit (optional).  Called after
++	 * the commit has signalled hw_done, when a next commit may already have
++	 * replaced crtc->state: do not look at it here.
++	 */
++	void (*complete_flip)(struct msm_kms *kms, unsigned crtc_mask);
++
+ 	/*
+ 	 * Format handling:
+ 	 */
+-- 
+2.43.0
+

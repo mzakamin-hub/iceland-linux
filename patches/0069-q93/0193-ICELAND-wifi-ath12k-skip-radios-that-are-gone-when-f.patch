@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Sat, 26 Dec 2026 15:17:48 +0200
+Subject: [PATCH 193/200] ICELAND: wifi: ath12k: skip radios that are gone when
+ freeing the DP pdevs
+
+When the MLO setup fails while a crashed firmware is being recovered,
+ath12k_core_hw_group_start() unregisters and destroys the MAC, and
+ath12k_mac_destroy() clears pdev->ar of every radio. ab->num_radios
+stays. The next recovery, or the removal of the driver, then calls
+ath12k_dp_pdev_free(), which reads ar->pdev_idx through the NULL
+pointer.
+
+Skip radios without an ar, as ath12k_thermal_unregister() does. Their
+DP pdevs went away with them.
+
+Found by reading the error path for the previous commit, not seen on a
+device.
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/net/wireless/ath/ath12k/dp.c | 9 +++++++--
+ 1 file changed, 7 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath12k/dp.c b/drivers/net/wireless/ath/ath12k/dp.c
+index c5705026404fd..7088c3ee9b5d7 100644
+--- a/drivers/net/wireless/ath/ath12k/dp.c
++++ b/drivers/net/wireless/ath/ath12k/dp.c
+@@ -848,13 +848,18 @@ void ath12k_dp_pdev_free(struct ath12k_base *ab)
+ 
+ 	for (i = 0; i < ab->num_radios; i++) {
+ 		ar = ab->pdevs[i].ar;
++		/* gone if a recovery failed in ath12k_core_hw_group_start() */
++		if (!ar)
++			continue;
+ 		rcu_assign_pointer(dp->dp_pdevs[ar->pdev_idx], NULL);
+ 	}
+ 
+ 	synchronize_rcu();
+ 
+-	for (i = 0; i < ab->num_radios; i++)
+-		ath12k_dp_rx_pdev_free(ab, i);
++	for (i = 0; i < ab->num_radios; i++) {
++		if (ab->pdevs[i].ar)
++			ath12k_dp_rx_pdev_free(ab, i);
++	}
+ }
+ 
+ void ath12k_dp_pdev_pre_alloc(struct ath12k *ar)
+-- 
+2.43.0
+

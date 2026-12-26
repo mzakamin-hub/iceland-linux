@@ -1,0 +1,126 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tyler Baker <tyler.baker@oss.qualcomm.com>
+Date: Sat, 31 Oct 2026 22:01:06 -0400
+Subject: [PATCH 065/200] BACKPORT: ASoC: codecs: wcd939x: remove the interrupt
+ chip when unbinding
+
+wcd939x_bind() creates the codec's interrupt domain and regmap
+interrupt chip on the TX SoundWire device's regmap, but only the chip
+is device-managed, by the codec platform device, and nothing is undone
+in wcd939x_unbind(). The component framework unbinds and binds the
+codec again whenever its SoundWire devices go away and come back,
+which happens on every ADSP restart without the platform device being
+unbound (SM8750 MTP, ten restarts in a row):
+
+  wcd939x_codec audio-codec: bound sdw:2:0:0217:010e:00:4 (ops wcd_sdw_component_ops)
+  wcd939x_codec audio-codec: bound sdw:3:0:0217:010e:00:3 (ops wcd_sdw_component_ops)
+
+Each restart therefore leaks one interrupt domain and one interrupt
+chip, and the leaked chip holds a pointer to the regmap of a SoundWire
+device that has been deleted.
+
+Create the chip without devres, and remove it with its domain in
+wcd939x_unbind() and when the bind fails after creating it. Set and
+clear the domain pointer of both SoundWire devices under their
+sdw_dev_lock, which the SoundWire core holds around the interrupt
+callback, so that no callback still uses the domain when it goes away.
+
+Fixes: 10f514bd172a ("ASoC: codecs: Add WCD939x Codec driver")
+Signed-off-by: Tyler Baker <tyler.baker@oss.qualcomm.com>
+(cherry picked from commit 4911f14617bf7b030d713c93c9b3bddfaa3a54ba https://github.com/EmbeddedAndroid/linux)
+[iceland: only the line after wcd939x_irq_init() differs here; not posted to the lists as of 22 Dec 2026. Checked
+ in this tree: the SoundWire core holds sdw_dev_lock around the interrupt callback and not around probe and
+ remove, and the component is unregistered, which frees all interrupts of the chip, before the chip goes away]
+---
+ sound/soc/codecs/wcd939x.c | 44 ++++++++++++++++++++++++++++++++------
+ 1 file changed, 37 insertions(+), 7 deletions(-)
+
+diff --git a/sound/soc/codecs/wcd939x.c b/sound/soc/codecs/wcd939x.c
+index 7b6c07cbe59fe..d7653d429bbbd 100644
+--- a/sound/soc/codecs/wcd939x.c
++++ b/sound/soc/codecs/wcd939x.c
+@@ -3037,16 +3037,43 @@ static const struct irq_domain_ops wcd_domain_ops = {
+ 
+ static int wcd939x_irq_init(struct wcd939x_priv *wcd, struct device *dev)
+ {
++	int ret;
++
+ 	wcd->virq = irq_domain_create_linear(NULL, 1, &wcd_domain_ops, NULL);
+ 	if (!(wcd->virq)) {
+ 		dev_err(dev, "%s: Failed to add IRQ domain\n", __func__);
+ 		return -EINVAL;
+ 	}
+ 
+-	return devm_regmap_add_irq_chip(dev, wcd->regmap,
+-					irq_create_mapping(wcd->virq, 0),
+-					IRQF_ONESHOT, 0, &wcd939x_regmap_irq_chip,
+-					&wcd->irq_chip);
++	ret = regmap_add_irq_chip(wcd->regmap, irq_create_mapping(wcd->virq, 0),
++				  IRQF_ONESHOT, 0, &wcd939x_regmap_irq_chip,
++				  &wcd->irq_chip);
++	if (ret) {
++		irq_dispose_mapping(irq_find_mapping(wcd->virq, 0));
++		irq_domain_remove(wcd->virq);
++	}
++
++	return ret;
++}
++
++static void wcd939x_set_slave_irq(struct wcd939x_sdw_priv *sdw,
++				  struct irq_domain *domain)
++{
++	/* The SoundWire core runs the interrupt callback under this lock */
++	mutex_lock(&sdw->sdev->sdw_dev_lock);
++	sdw->slave_irq = domain;
++	mutex_unlock(&sdw->sdev->sdw_dev_lock);
++}
++
++static void wcd939x_irq_exit(struct wcd939x_priv *wcd)
++{
++	unsigned int irq = irq_find_mapping(wcd->virq, 0);
++
++	wcd939x_set_slave_irq(wcd->sdw_priv[AIF1_PB], NULL);
++	wcd939x_set_slave_irq(wcd->sdw_priv[AIF1_CAP], NULL);
++	regmap_del_irq_chip(irq, wcd->irq_chip);
++	irq_dispose_mapping(irq);
++	irq_domain_remove(wcd->virq);
+ }
+ 
+ /*
+@@ -3494,8 +3521,8 @@ static int wcd939x_bind(struct device *dev)
+ 		goto err_remove_rx_link;
+ 	}
+ 
+-	wcd939x->sdw_priv[AIF1_PB]->slave_irq = wcd939x->virq;
+-	wcd939x->sdw_priv[AIF1_CAP]->slave_irq = wcd939x->virq;
++	wcd939x_set_slave_irq(wcd939x->sdw_priv[AIF1_PB], wcd939x->virq);
++	wcd939x_set_slave_irq(wcd939x->sdw_priv[AIF1_CAP], wcd939x->virq);
+ 
+ 	wcd939x_set_micbias_data(dev, wcd939x);
+ 
+@@ -3504,11 +3531,13 @@ static int wcd939x_bind(struct device *dev)
+ 	if (ret) {
+ 		dev_err(dev, "%s: Codec registration failed\n",
+ 			__func__);
+-		goto err_remove_rx_link;
++		goto err_irq_exit;
+ 	}
+ 
+ 	return 0;
+ 
++err_irq_exit:
++	wcd939x_irq_exit(wcd939x);
+ err_remove_rx_link:
+ 	device_link_remove(dev, wcd939x->rxdev);
+ err_remove_tx_link:
+@@ -3535,6 +3564,7 @@ static void wcd939x_unbind(struct device *dev)
+ 	struct wcd939x_priv *wcd939x = dev_get_drvdata(dev);
+ 
+ 	snd_soc_unregister_component(dev);
++	wcd939x_irq_exit(wcd939x);
+ 	device_link_remove(dev, wcd939x->txdev);
+ 	device_link_remove(dev, wcd939x->rxdev);
+ 	device_link_remove(wcd939x->rxdev, wcd939x->txdev);
+-- 
+2.43.0
+

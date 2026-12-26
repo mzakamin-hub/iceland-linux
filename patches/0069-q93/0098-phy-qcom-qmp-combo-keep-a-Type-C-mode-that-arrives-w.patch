@@ -1,0 +1,89 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 02:01:41 +0200
+Subject: [PATCH 098/200] phy: qcom: qmp-combo: keep a Type-C mode that arrives
+ while the PHY is off
+
+The Type-C mux still gets events while neither USB nor DisplayPort has
+the PHY initialised, for example when the USB controller is runtime
+suspended. qmp_combo_typec_mux_set() used to remember the new mode in that
+case, and the next init brought the PHY up in it. Since the code was moved
+into qmp_combo_reconfigure_phy() it returns before that, and the mode is
+lost. The PHY then comes up in the mode of the last partner:
+
+ - A monitor gets no lanes at all when the last mode was USB3 only, and two
+   instead of four when it was USB3 + DP, until it is plugged in again.
+ - The check that keeps a mode switch away from a running DisplayPort link
+   looks at the current mode. It lets the switch through when the driver
+   believes to be in USB3-only mode, and the PHY is reset under the link.
+
+Let qmp_combo_reconfigure_phy() handle a PHY that is not powered: remember
+the mode, report its lanes and leave the hardware alone. That is what
+qmp_combo_dp_exit() does already for a deferred switch, so use it there,
+too.
+
+On the OnePlus Pad 4 the USB controller wakes up for every change at the
+port and stays up for five seconds, so the mode normally arrives in time. A
+monitor that is plugged in while the tablet sleeps, or a slow adapter
+without USB, can be too late. Found by a check of the state handling with
+random plug sequences on a PC, not seen on the device.
+
+Fixes: 89563a152973 ("phy: qualcomm: qmp-combo: Add preliminary USB4 support")
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/phy/qualcomm/phy-qcom-qmp-combo.c | 20 +++++++-------------
+ 1 file changed, 7 insertions(+), 13 deletions(-)
+
+diff --git a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+index 309682b1307ae..ebbc6fd436589 100644
+--- a/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
++++ b/drivers/phy/qualcomm/phy-qcom-qmp-combo.c
+@@ -4371,14 +4371,7 @@ static int qmp_combo_dp_exit(struct phy *phy)
+ 	if (qmp->mode_switch_pending && !qmp->dp_powered_on) {
+ 		dev_dbg(qmp->dev, "dp_exit: switching from qmpphy mode %d to deferred %d\n",
+ 			qmp->qmpphy_mode, qmp->pending_qmpphy_mode);
+-		if (qmp->init_count) {
+-			qmp_combo_reconfigure_phy(qmp, qmp->pending_qmpphy_mode);
+-		} else {
+-			/* Nothing is powered: the next init comes up in this mode */
+-			qmp->qmpphy_mode = qmp->pending_qmpphy_mode;
+-			qmp->mode_switch_pending = false;
+-			qmp_combo_dp_update_lanes(qmp);
+-		}
++		qmp_combo_reconfigure_phy(qmp, qmp->pending_qmpphy_mode);
+ 	}
+ 
+ 	mutex_unlock(&qmp->phy_mutex);
+@@ -4619,12 +4612,17 @@ static int qmp_combo_reconfigure_phy(struct qmp_combo *qmp, enum qmpphy_mode new
+ 	if (qmp->dp_init_count)
+ 		writel(DP_PHY_PD_CTL_PSR_PWRDN, qmp->dp_dp_phy + QSERDES_DP_PHY_PD_CTL);
+ 
+-	qmp_combo_com_exit(qmp, true);
++	if (qmp->init_count)
++		qmp_combo_com_exit(qmp, true);
+ 
+ 	qmp->qmpphy_mode = new_mode;
+ 	qmp->mode_switch_pending = false;
+ 	qmp_combo_dp_update_lanes(qmp);
+ 
++	/* Nothing was powered: the next init comes up in the new mode */
++	if (!qmp->init_count)
++		return 0;
++
+ 	/* Now everything's powered down, power up the right PHYs */
+ 	qmp_combo_com_init(qmp, true);
+ 
+@@ -5308,10 +5306,6 @@ static int qmp_combo_typec_mux_set(struct typec_mux_dev *mux, struct typec_mux_s
+ 		return 0;
+ 	}
+ 
+-	/* The mux still receives Type-C events, even if all PHYs are uninitialized */
+-	if (!qmp->init_count)
+-		return 0;
+-
+ 	return qmp_combo_reconfigure_phy(qmp, new_mode);
+ }
+ 
+-- 
+2.43.0
+

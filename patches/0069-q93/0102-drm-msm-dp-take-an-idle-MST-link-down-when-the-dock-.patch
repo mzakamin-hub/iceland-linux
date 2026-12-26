@@ -1,0 +1,113 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+Date: Wed, 23 Dec 2026 01:49:47 +0200
+Subject: [PATCH 102/200] drm/msm/dp: take an idle MST link down when the dock
+ is unplugged
+
+While MST is active the link stays up after its last stream was disabled,
+for example when the monitors on a dock are switched off. The stream that
+is disabled last takes the link down only once MST is not active any more.
+If the dock is pulled with no stream enabled, no stream is disabled
+afterwards, so nobody takes the link down:
+
+ - The controller and the PHY stay powered with nothing connected.
+ - The PHY holds back the changes that the next plug asks for. It stays in
+   its DisplayPort mode, and since orientation changes are deferred like
+   mode switches, a USB3 device that is plugged in the other way round gets
+   only USB 2.
+ - link_ready stays set. After the next plug the first stream skips the
+   link training and uses a link that the dock knows nothing about.
+
+Take the link down in the unplug path when MST was active. A stream that
+is still enabled takes it down itself, as before. This is done after
+msm_dp_hpd_unplug_handle(), because the stream paths take plugged_lock
+with mst_lock held.
+
+Found by reading the code; the suspend path had the same problem with the
+same cause ("suspend and resume the MST topology across system sleep").
+
+Signed-off-by: mzak <267495723+mzakamin-hub@users.noreply.github.com>
+---
+ drivers/gpu/drm/msm/dp/dp_display.c | 15 +++++++++++++--
+ drivers/gpu/drm/msm/dp/dp_mst_drm.c | 12 ++++++++++++
+ drivers/gpu/drm/msm/dp/dp_mst_drm.h |  1 +
+ 3 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index 3e438d655bb9b..c721d91c00fd0 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -2170,6 +2170,17 @@ void msm_dp_bridge_hpd_disable(struct drm_bridge *bridge)
+ 	pm_runtime_put_sync(&msm_dp_display->pdev->dev);
+ }
+ 
++static void msm_dp_display_unplug(struct msm_dp_display_private *dp)
++{
++	bool mst_active = dp->msm_dp_display.mst_active;
++
++	msm_dp_hpd_unplug_handle(dp);
++
++	/* Not under plugged_lock: it nests inside the MST lock */
++	if (mst_active)
++		msm_dp_mst_unplug(&dp->msm_dp_display);
++}
++
+ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 			      struct drm_connector *connector,
+ 			      enum drm_connector_status status,
+@@ -2197,7 +2208,7 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 
+ 	if (status == connector_status_connected) {
+ 		if (hpd_link_status == ISR_HPD_REPLUG_COUNT) {
+-			msm_dp_hpd_unplug_handle(dp);
++			msm_dp_display_unplug(dp);
+ 			msm_dp_hpd_plug_handle(dp);
+ 		} else {
+ 			msm_dp_hpd_plug_handle(dp);
+@@ -2207,7 +2218,7 @@ void msm_dp_bridge_hpd_notify(struct drm_bridge *bridge,
+ 		    event == DRM_CONNECTOR_DP_IRQ_HPD)
+ 			msm_dp_irq_hpd_handle(dp);
+ 	} else if (status == connector_status_disconnected) {
+-		msm_dp_hpd_unplug_handle(dp);
++		msm_dp_display_unplug(dp);
+ 	}
+ 
+ 	pm_runtime_put_sync(&msm_dp_display->pdev->dev);
+diff --git a/drivers/gpu/drm/msm/dp/dp_mst_drm.c b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+index 1bb41be8150e2..0bd4a8d62f7ad 100644
+--- a/drivers/gpu/drm/msm/dp/dp_mst_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+@@ -489,6 +489,18 @@ void msm_dp_mst_suspend(struct msm_dp *dp_display)
+ 	msm_dp_display_unprepare(dp_display);
+ }
+ 
++/*
++ * The dock is gone. A stream that is still enabled takes the link down when it
++ * is disabled. Without one the link would stay up for good: take it down here.
++ */
++void msm_dp_mst_unplug(struct msm_dp *dp_display)
++{
++	struct msm_dp_mst *mst = dp_display->msm_dp_mst;
++
++	guard(mutex)(&mst->mst_lock);
++	msm_dp_display_unprepare(dp_display);
++}
++
+ int msm_dp_mst_resume(struct msm_dp *dp_display)
+ {
+ 	struct msm_dp_mst *mst = dp_display->msm_dp_mst;
+diff --git a/drivers/gpu/drm/msm/dp/dp_mst_drm.h b/drivers/gpu/drm/msm/dp/dp_mst_drm.h
+index 61d6b93749fae..ebf84665ae6f5 100644
+--- a/drivers/gpu/drm/msm/dp/dp_mst_drm.h
++++ b/drivers/gpu/drm/msm/dp/dp_mst_drm.h
+@@ -14,6 +14,7 @@ int msm_dp_mst_attach_encoder(struct msm_dp *dp_display, unsigned int stream_id,
+ 			      struct drm_encoder *encoder);
+ int msm_dp_mst_display_set_mgr_state(struct msm_dp *dp_display, bool state);
+ void msm_dp_mst_suspend(struct msm_dp *dp_display);
++void msm_dp_mst_unplug(struct msm_dp *dp_display);
+ int msm_dp_mst_resume(struct msm_dp *dp_display);
+ void msm_dp_mst_display_hpd_irq(struct msm_dp *dp_display);
+ 
+-- 
+2.43.0
+

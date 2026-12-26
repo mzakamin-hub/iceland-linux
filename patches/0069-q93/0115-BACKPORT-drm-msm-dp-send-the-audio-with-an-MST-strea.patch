@@ -1,0 +1,522 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Xilin Wu <sophon@radxa.com>
+Date: Fri, 20 Nov 2026 16:06:39 +0800
+Subject: [PATCH 115/200] BACKPORT: drm/msm/dp: send the audio with an MST
+ stream
+
+The audio engine of a controller sends a single audio stream, with one
+of the first two MST streams. The streams share the audio SDP headers,
+but each stream enables the audio SDPs in its own SDP_CFG. The LPASS
+audio interface addresses the stream sending the audio. The TRM also
+documents the AUDIO_MST_STREAM field of AUDIO_CFG to select the stream,
+but the stream addressed by the audio interface takes precedence in
+tests.
+
+The driver only handles SST: it never selects the MST stream, always
+enables the audio SDPs of stream 0, and never reports the audio codec,
+which is registered with the SST connector, plugged in MST mode.
+
+Send the audio with the first enabled MST stream whose sink supports
+audio, keep it with that stream as long as the stream is enabled, then
+move it to another enabled stream. Report the stream to the audio
+interface, stream 0 for SST. As the controller has a single audio codec,
+report the ELD of the sink receiving the audio through the SST connector
+meanwhile.
+
+Signed-off-by: Xilin Wu <sophon@radxa.com>
+(cherry picked from commit 543498e2e2c11aa1fd47072f20c4877bb9597c5f https://github.com/strongtz/linux-radxa-qcom)
+[iceland: fitted to our MST series (version 9) and changed in these points:
+ - only with the new option msm.dp_mst_audio=1. It is off by default, and then nothing here acts: one monitor
+   and an MST dock are driven as before
+ - for stream 1 the audio SDPs of stream 0 are enabled as well, as in the vendor driver for this chip ("always
+   program stream 0 first before actual stream cfg")
+ - the stream field of AUDIO_CFG is not written: the vendor driver does not write it either, and the audio
+   interface decides anyway
+ - SST reports "no MST stream" instead of stream 0. The audio interface addresses stream 0 in both cases
+ - without the restore of a PCM left open: we carry "ASoC: hdmi-codec: restart a running stream when the sink is
+   plugged again" for that
+ - without plugged_lock around the hand-over: here mst_lock guards the streams
+ - no stream takes the audio once the dock is unplugged
+ Compiled and reviewed only, not run on the tablet yet]
+---
+ drivers/gpu/drm/msm/dp/dp_audio.c   |  93 ++++++++++++++++----
+ drivers/gpu/drm/msm/dp/dp_audio.h   |  10 +++
+ drivers/gpu/drm/msm/dp/dp_display.c | 132 +++++++++++++++++++++++++++-
+ drivers/gpu/drm/msm/dp/dp_display.h |   2 +
+ drivers/gpu/drm/msm/dp/dp_drm.c     |   1 +
+ drivers/gpu/drm/msm/dp/dp_mst_drm.c |  65 ++++++++++++++
+ 6 files changed, 284 insertions(+), 19 deletions(-)
+
+diff --git a/drivers/gpu/drm/msm/dp/dp_audio.c b/drivers/gpu/drm/msm/dp/dp_audio.c
+index 4828b4399aaa4..e134c35779651 100644
+--- a/drivers/gpu/drm/msm/dp/dp_audio.c
++++ b/drivers/gpu/drm/msm/dp/dp_audio.c
+@@ -18,6 +18,14 @@
+ #include "dp_display.h"
+ #include "dp_utils.h"
+ 
++/* Audio SDPs of a stream, in MMSS_DP_SDP_CFG */
++#define DP_SDP_CFG_AUDIO_SDP_EN				\
++	(BIT(1) |	/* AUDIO_TIMESTAMP_SDP_EN */	\
++	 BIT(2) |	/* AUDIO_STREAM_SDP_EN */	\
++	 BIT(5) |	/* AUDIO_COPY_MANAGEMENT_SDP_EN */ \
++	 BIT(6) |	/* AUDIO_ISRC_SDP_EN */		\
++	 BIT(20))	/* AUDIO_INFOFRAME_SDP_EN */
++
+ struct msm_dp_audio_private {
+ 	struct platform_device *pdev;
+ 	struct drm_device *drm_dev;
+@@ -128,27 +136,32 @@ static void msm_dp_audio_isrc_sdp(struct msm_dp_audio_private *audio)
+ 	msm_dp_write_link(audio, MMSS_DP_AUDIO_ISRC_1, header[1]);
+ }
+ 
+-static void msm_dp_audio_config_sdp(struct msm_dp_audio_private *audio)
++static void msm_dp_audio_enable_sdp(struct msm_dp_audio_private *audio,
++				    enum msm_dp_stream_id stream_id, bool enable)
+ {
+-	u32 sdp_cfg, sdp_cfg2;
++	u32 reg = msm_dp_stream_reg(stream_id, MMSS_DP_SDP_CFG);
++	u32 sdp_cfg;
++
++	sdp_cfg = msm_dp_read_link(audio, reg);
++	if (enable)
++		sdp_cfg |= DP_SDP_CFG_AUDIO_SDP_EN;
++	else
++		sdp_cfg &= ~DP_SDP_CFG_AUDIO_SDP_EN;
++
++	drm_dbg_dp(audio->drm_dev, "stream %d sdp_cfg = 0x%x\n", stream_id, sdp_cfg);
+ 
+-	sdp_cfg = msm_dp_read_link(audio, MMSS_DP_SDP_CFG);
+-	/* AUDIO_TIMESTAMP_SDP_EN */
+-	sdp_cfg |= BIT(1);
+-	/* AUDIO_STREAM_SDP_EN */
+-	sdp_cfg |= BIT(2);
+-	/* AUDIO_COPY_MANAGEMENT_SDP_EN */
+-	sdp_cfg |= BIT(5);
+-	/* AUDIO_ISRC_SDP_EN  */
+-	sdp_cfg |= BIT(6);
+-	/* AUDIO_INFOFRAME_SDP_EN  */
+-	sdp_cfg |= BIT(20);
++	msm_dp_write_link(audio, reg, sdp_cfg);
++}
+ 
+-	drm_dbg_dp(audio->drm_dev, "sdp_cfg = 0x%x\n", sdp_cfg);
++static void msm_dp_audio_config_sdp(struct msm_dp_audio_private *audio,
++				    enum msm_dp_stream_id stream_id)
++{
++	u32 reg = msm_dp_stream_reg(stream_id, MMSS_DP_SDP_CFG2);
++	u32 sdp_cfg2;
+ 
+-	msm_dp_write_link(audio, MMSS_DP_SDP_CFG, sdp_cfg);
++	msm_dp_audio_enable_sdp(audio, stream_id, true);
+ 
+-	sdp_cfg2 = msm_dp_read_link(audio, MMSS_DP_SDP_CFG2);
++	sdp_cfg2 = msm_dp_read_link(audio, reg);
+ 	/* IFRM_REGSRC -> Do not use reg values */
+ 	sdp_cfg2 &= ~BIT(0);
+ 	/* AUDIO_STREAM_HB3_REGSRC-> Do not use reg values */
+@@ -156,12 +169,17 @@ static void msm_dp_audio_config_sdp(struct msm_dp_audio_private *audio)
+ 
+ 	drm_dbg_dp(audio->drm_dev, "sdp_cfg2 = 0x%x\n", sdp_cfg2);
+ 
+-	msm_dp_write_link(audio, MMSS_DP_SDP_CFG2, sdp_cfg2);
++	msm_dp_write_link(audio, reg, sdp_cfg2);
+ }
+ 
+ static void msm_dp_audio_setup_sdp(struct msm_dp_audio_private *audio)
+ {
+-	msm_dp_audio_config_sdp(audio);
++	enum msm_dp_stream_id stream_id = audio->msm_dp_audio.stream_id;
++
++	/* The vendor driver sets up stream 0 first, whatever stream sends the audio. */
++	msm_dp_audio_config_sdp(audio, DP_STREAM_0);
++	if (stream_id != DP_STREAM_0)
++		msm_dp_audio_config_sdp(audio, stream_id);
+ 
+ 	msm_dp_audio_stream_sdp(audio);
+ 	msm_dp_audio_timestamp_sdp(audio);
+@@ -293,6 +311,10 @@ int msm_dp_audio_prepare(struct drm_bridge *bridge,
+ 		goto end;
+ 	}
+ 
++	/* No MST stream sends the audio. */
++	if (audio->msm_dp_audio.stream_id < 0)
++		goto end;
++
+ 	audio->channels = params->channels;
+ 
+ 	msm_dp_audio_setup_sdp(audio);
+@@ -335,6 +357,41 @@ void msm_dp_audio_shutdown(struct drm_bridge *bridge,
+ 	msm_dp_display_signal_audio_complete(msm_dp_display);
+ }
+ 
++int msm_dp_audio_get_mst_stream(struct drm_bridge *bridge,
++				struct drm_connector *connector)
++{
++	struct msm_dp *msm_dp_display = to_dp_bridge(bridge)->msm_dp_display;
++	struct msm_dp_audio_private *audio;
++
++	audio = msm_dp_audio_get_data(msm_dp_display);
++	if (IS_ERR(audio))
++		return PTR_ERR(audio);
++
++	/* The audio interface addresses stream 0 for SST. */
++	if (!audio->msm_dp_audio.mst)
++		return -EOPNOTSUPP;
++
++	return audio->msm_dp_audio.stream_id >= 0 ?
++	       audio->msm_dp_audio.stream_id : -ENODEV;
++}
++
++/**
++ * msm_dp_audio_disable_sdp() - stop sending the audio SDPs with a stream
++ * @msm_dp_audio: the DP audio
++ * @stream_id: the stream, which has to be enabled
++ *
++ * The audio SDPs of stream 0 stay on, as for SST.
++ */
++void msm_dp_audio_disable_sdp(struct msm_dp_audio *msm_dp_audio,
++			      enum msm_dp_stream_id stream_id)
++{
++	struct msm_dp_audio_private *audio =
++		container_of(msm_dp_audio, struct msm_dp_audio_private, msm_dp_audio);
++
++	if (stream_id != DP_STREAM_0)
++		msm_dp_audio_enable_sdp(audio, stream_id, false);
++}
++
+ struct msm_dp_audio *msm_dp_audio_get(struct platform_device *pdev,
+ 			      void __iomem *link_base)
+ {
+diff --git a/drivers/gpu/drm/msm/dp/dp_audio.h b/drivers/gpu/drm/msm/dp/dp_audio.h
+index ce2342856adb1..511ddb6c0a969 100644
+--- a/drivers/gpu/drm/msm/dp/dp_audio.h
++++ b/drivers/gpu/drm/msm/dp/dp_audio.h
+@@ -10,16 +10,22 @@
+ 
+ #include <sound/hdmi-codec.h>
+ 
++#include "dp_panel.h"
++
+ struct drm_bridge;
+ 
+ /**
+  * struct msm_dp_audio
+  * @lane_count: number of lanes configured in current session
+  * @bw_code: link rate's bandwidth code for current session
++ * @stream_id: stream sending the audio, or -1 if no MST stream sends it
++ * @mst: whether the audio is sent with an MST stream
+  */
+ struct msm_dp_audio {
+ 	u32 lane_count;
+ 	u32 bw_code;
++	int stream_id;
++	bool mst;
+ };
+ 
+ /**
+@@ -51,6 +57,10 @@ int msm_dp_audio_prepare(struct drm_bridge *bridge,
+ 			 struct hdmi_codec_params *params);
+ void msm_dp_audio_shutdown(struct drm_bridge *bridge,
+ 			   struct drm_connector *connector);
++int msm_dp_audio_get_mst_stream(struct drm_bridge *bridge,
++				struct drm_connector *connector);
++void msm_dp_audio_disable_sdp(struct msm_dp_audio *msm_dp_audio,
++			      enum msm_dp_stream_id stream_id);
+ 
+ #endif /* _DP_AUDIO_H_ */
+ 
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.c b/drivers/gpu/drm/msm/dp/dp_display.c
+index c721d91c00fd0..8bafc355494c6 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.c
++++ b/drivers/gpu/drm/msm/dp/dp_display.c
+@@ -41,6 +41,10 @@ static bool dp_mst = true;
+ module_param(dp_mst, bool, 0444);
+ MODULE_PARM_DESC(dp_mst, "drive MST-capable DP sinks in MST mode, read at probe (default: on)");
+ 
++static bool dp_mst_audio;
++module_param(dp_mst_audio, bool, 0444);
++MODULE_PARM_DESC(dp_mst_audio, "send sound to one monitor of an MST dock (default: off)");
++
+ #define HPD_STRING_SIZE 30
+ 
+ enum {
+@@ -407,6 +411,12 @@ static void msm_dp_display_mst_enable(struct msm_dp_display_private *dp)
+ 		return;
+ 	}
+ 
++	/* No MST stream sends the audio until one is enabled. */
++	if (dp_mst_audio && !dp->audio->mst) {
++		dp->audio->stream_id = -1;
++		dp->audio->mst = true;
++	}
++
+ 	msm_dp->mst_active = true;
+ 	msm_dp_mst_display_set_mgr_state(msm_dp, true);
+ }
+@@ -1048,6 +1058,11 @@ static int msm_dp_display_post_enable(struct msm_dp *msm_dp_display)
+ 
+ 	rate = dp->link->link_params.rate;
+ 
++	if (!msm_dp_display->mst_active) {
++		dp->audio->stream_id = DP_STREAM_0;
++		dp->audio->mst = false;
++	}
++
+ 	if (dp->audio_supported) {
+ 		dp->audio->bw_code = drm_dp_link_rate_to_bw_code(rate);
+ 		dp->audio->lane_count = dp->link->link_params.num_lanes;
+@@ -1078,6 +1093,117 @@ static void msm_dp_display_audio_notify_disable(struct msm_dp_display_private *d
+ 	msm_dp_display->audio_enabled = false;
+ }
+ 
++/*
++ * The audio codec of the controller is registered with its SST connector,
++ * which reports the ELD of the MST sink receiving the audio meanwhile.
++ */
++static void msm_dp_display_set_audio_eld(struct msm_dp *msm_dp_display,
++					 struct drm_connector *connector)
++{
++	struct drm_connector *audio_connector = msm_dp_display->connector;
++	u8 eld[MAX_ELD_BYTES] = {};
++
++	if (connector) {
++		mutex_lock(&connector->eld_mutex);
++		memcpy(eld, connector->eld, sizeof(eld));
++		mutex_unlock(&connector->eld_mutex);
++	}
++
++	mutex_lock(&audio_connector->eld_mutex);
++	memcpy(audio_connector->eld, eld, sizeof(eld));
++	mutex_unlock(&audio_connector->eld_mutex);
++}
++
++/*
++ * The controller sends a single audio stream, with one of the first two MST
++ * streams. Send it with the stream of @panel, unless another stream already
++ * sends it or the sink of the stream does not support audio.
++ */
++static void msm_dp_display_mst_audio_attach(struct msm_dp *msm_dp_display,
++					    struct msm_dp_panel *panel,
++					    struct drm_connector *connector)
++{
++	struct msm_dp_display_private *dp;
++	struct msm_dp_audio *audio;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++	audio = dp->audio;
++
++	if (audio->stream_id >= 0 || panel->stream_id > DP_STREAM_1 ||
++	    !(msm_dp_display->active_stream_mask & BIT(panel->stream_id)) ||
++	    !connector->display_info.has_audio)
++		return;
++
++	audio->stream_id = panel->stream_id;
++	audio->bw_code = drm_dp_link_rate_to_bw_code(dp->link->link_params.rate);
++	audio->lane_count = dp->link->link_params.num_lanes;
++
++	drm_dbg_dp(dp->drm_dev, "[MST] audio sent with stream %d\n", audio->stream_id);
++
++	msm_dp_display_set_audio_eld(msm_dp_display, connector);
++	drm_connector_hdmi_audio_plugged_notify(msm_dp_display->connector, true);
++}
++
++/* Stop sending the audio with its MST stream, once the PCM is closed. */
++static void msm_dp_display_mst_audio_stop(struct msm_dp_display_private *dp)
++{
++	struct msm_dp *msm_dp_display = &dp->msm_dp_display;
++	struct msm_dp_audio *audio = dp->audio;
++
++	drm_connector_hdmi_audio_plugged_notify(msm_dp_display->connector, false);
++
++	/* wait only if audio was enabled */
++	if (msm_dp_display->audio_enabled &&
++	    !wait_for_completion_timeout(&dp->audio_comp, HZ * 5))
++		DRM_ERROR("audio comp timeout\n");
++
++	msm_dp_display->audio_enabled = false;
++
++	if (msm_dp_display->active_stream_mask & BIT(audio->stream_id))
++		msm_dp_audio_disable_sdp(audio, audio->stream_id);
++	audio->stream_id = -1;
++
++	msm_dp_display_set_audio_eld(msm_dp_display, NULL);
++}
++
++/* Stop sending the audio with the MST stream of @panel, if it sends it. */
++static void msm_dp_display_mst_audio_detach(struct msm_dp_display_private *dp,
++					    struct msm_dp_panel *panel)
++{
++	if (dp->audio->stream_id != panel->stream_id)
++		return;
++
++	msm_dp_display_mst_audio_stop(dp);
++}
++
++/**
++ * msm_dp_display_mst_audio_select() - send the audio with an MST stream
++ * @msm_dp_display: the DP controller
++ * @panel: the panel of the enabled MST stream to send the audio with, or NULL
++ *
++ * Send the audio with the stream of @panel, unless a stream already sends it.
++ */
++void msm_dp_display_mst_audio_select(struct msm_dp *msm_dp_display,
++				     struct msm_dp_panel *panel)
++{
++	struct msm_dp_display_private *dp;
++	struct msm_dp_audio *audio;
++
++	dp = container_of(msm_dp_display, struct msm_dp_display_private, msm_dp_display);
++	audio = dp->audio;
++
++	if (!audio->mst)
++		return;
++
++	/* The audio stays with its stream as long as the stream is enabled. */
++	if (audio->stream_id >= 0)
++		return;
++
++	if (panel)
++		msm_dp_display_mst_audio_attach(msm_dp_display, panel,
++						panel->connector);
++}
++
+ static int msm_dp_display_disable(struct msm_dp_display_private *dp,
+ 				  struct msm_dp_panel *msm_dp_panel)
+ {
+@@ -2117,7 +2243,11 @@ void msm_dp_display_atomic_post_disable_helper(struct msm_dp *dp, struct msm_dp_
+ 	if (dp->is_edp)
+ 		msm_dp_hpd_unplug_handle(msm_dp_display);
+ 
+-	msm_dp_display_audio_notify_disable(msm_dp_display);
++	/* MST streams have their own panels. */
++	if (msm_dp_display->audio->mst && msm_dp_panel != msm_dp_display->panel)
++		msm_dp_display_mst_audio_detach(msm_dp_display, msm_dp_panel);
++	else
++		msm_dp_display_audio_notify_disable(msm_dp_display);
+ 
+ 	msm_dp_display_disable(msm_dp_display, msm_dp_panel);
+ 
+diff --git a/drivers/gpu/drm/msm/dp/dp_display.h b/drivers/gpu/drm/msm/dp/dp_display.h
+index b78bcf67ab408..de0fdf0953c63 100644
+--- a/drivers/gpu/drm/msm/dp/dp_display.h
++++ b/drivers/gpu/drm/msm/dp/dp_display.h
+@@ -69,4 +69,6 @@ struct msm_dp_panel *msm_dp_display_get_panel(struct msm_dp *msm_dp_display,
+ 					      enum msm_dp_stream_id stream_id);
+ bool msm_dp_display_is_plugged(struct msm_dp *msm_dp_display);
+ bool msm_dp_display_link_is_bad(struct msm_dp *msm_dp_display);
++void msm_dp_display_mst_audio_select(struct msm_dp *msm_dp_display,
++				     struct msm_dp_panel *panel);
+ #endif /* _DP_DISPLAY_H_ */
+diff --git a/drivers/gpu/drm/msm/dp/dp_drm.c b/drivers/gpu/drm/msm/dp/dp_drm.c
+index dd4e8426cfe09..ffba6aae70ff6 100644
+--- a/drivers/gpu/drm/msm/dp/dp_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_drm.c
+@@ -113,6 +113,7 @@ static const struct drm_bridge_funcs msm_dp_bridge_ops = {
+ 
+ 	.dp_audio_prepare = msm_dp_audio_prepare,
+ 	.dp_audio_shutdown = msm_dp_audio_shutdown,
++	.dp_audio_get_mst_stream = msm_dp_audio_get_mst_stream,
+ };
+ 
+ static int msm_edp_bridge_atomic_check(struct drm_bridge *drm_bridge,
+diff --git a/drivers/gpu/drm/msm/dp/dp_mst_drm.c b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+index 0bd4a8d62f7ad..0a8c31f2bf67a 100644
+--- a/drivers/gpu/drm/msm/dp/dp_mst_drm.c
++++ b/drivers/gpu/drm/msm/dp/dp_mst_drm.c
+@@ -9,6 +9,7 @@
+ #include <drm/display/drm_dp_mst_helper.h>
+ #include <linux/pm_runtime.h>
+ 
++#include "dp_audio.h"
+ #include "dp_mst_drm.h"
+ #include "dp_panel.h"
+ 
+@@ -273,6 +274,65 @@ static int msm_dp_mst_encoder_stream_id(struct msm_dp_mst *mst,
+ 	return -1;
+ }
+ 
++/* Whether the stream of @connector stays enabled, without a modeset. */
++static bool msm_dp_mst_stream_kept(struct drm_atomic_commit *state,
++				   struct drm_connector *connector)
++{
++	struct drm_connector_state *conn_state =
++		drm_atomic_get_new_connector_state(state, connector);
++	struct drm_crtc_state *crtc_state;
++
++	if (!conn_state)
++		return true;
++
++	if (!conn_state->crtc)
++		return false;
++
++	crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
++
++	return !crtc_state || !drm_atomic_crtc_needs_modeset(crtc_state);
++}
++
++/*
++ * Send the audio with an enabled stream, preferring the stream already
++ * sending it. @state is a commit disabling streams, if any.
++ */
++static void msm_dp_mst_update_audio(struct msm_dp_mst *mst,
++				    struct drm_atomic_commit *state)
++{
++	struct msm_dp *dp_display = mst->msm_dp;
++	struct msm_dp_audio *audio = dp_display->msm_dp_audio;
++	struct msm_dp_panel *panel, *selected = NULL;
++	struct drm_connector *connector;
++	int i;
++
++	lockdep_assert_held(&mst->mst_lock);
++
++	if (!audio->mst)
++		return;
++
++	/* The dock is gone, its other streams are about to be disabled. */
++	if (!dp_display->mst_active)
++		return;
++
++	for (i = 0; i < mst->max_streams; i++) {
++		panel = mst->mst_encoders[i].dp_panel;
++		connector = panel->connector;
++
++		/* Only the first two streams can send the audio. */
++		if (!connector || panel->stream_id > DP_STREAM_1 ||
++		    !(dp_display->active_stream_mask & BIT(panel->stream_id)) ||
++		    !connector->display_info.has_audio ||
++		    (state && !msm_dp_mst_stream_kept(state, connector)))
++			continue;
++
++		if (!selected || audio->stream_id == panel->stream_id)
++			selected = panel;
++	}
++
++	msm_dp_display_mst_audio_select(dp_display, selected);
++}
++
+ void msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 			       struct drm_atomic_commit *state)
+ {
+@@ -333,6 +393,8 @@ void msm_dp_mst_stream_enable(struct drm_encoder *encoder,
+ 	drm_dp_check_act_status(&mst->mst_mgr);
+ 
+ 	drm_dp_add_payload_part2(&mst->mst_mgr, payload);
++
++	msm_dp_mst_update_audio(mst, NULL);
+ }
+ 
+ void msm_dp_mst_stream_disable(struct drm_encoder *encoder,
+@@ -396,6 +458,9 @@ void msm_dp_mst_stream_post_disable(struct drm_encoder *encoder,
+ 	panel->connector = NULL;
+ 
+ 	drm_connector_put(connector);
++
++	/* Send the audio with another stream if it was sent with this one. */
++	msm_dp_mst_update_audio(mst, state);
+ }
+ 
+ int msm_dp_mst_stream_atomic_check(struct drm_encoder *enc,
+-- 
+2.43.0
+

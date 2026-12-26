@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Date: Fri, 18 Dec 2026 13:55:47 +0200
+Subject: [PATCH 155/200] FROMLIST: media: iris: don't reprogram codec power
+ collapse on resume
+
+Each resume sends HFI_PROPERTY_SYS_CODEC_POWER_PLANE_CTRL again, right
+after the firmware boots back from power collapse, possibly with a
+session still open. The property is already set at core init and
+survives power collapse; neither the venus driver nor the downstream
+driver sends it again on resume.
+
+On QCM2290 the Gen1 firmware occasionally stops reading the command
+queue during long decoding runs, and reprogramming the property on
+resume is one of the differences from venus, which doesn't show the
+stall on the same firmware. Stop doing it.
+
+Fixes: bb8a95aa038e ("media: iris: implement power management")
+Signed-off-by: Dmitry Baryshkov <dmitry.baryshkov@oss.qualcomm.com>
+Link: https://lore.kernel.org/r/20261218-iris-gen1-fixes-v2-24-5eaaf1d8b652@oss.qualcomm.com
+[iceland: posted 18 Dec 2026 (v2 24/26), not merged yet on 22 Dec 2026;
+ applies unchanged]
+---
+ drivers/media/platform/qcom/iris/iris_hfi_common.c | 5 -----
+ 1 file changed, 5 deletions(-)
+
+diff --git a/drivers/media/platform/qcom/iris/iris_hfi_common.c b/drivers/media/platform/qcom/iris/iris_hfi_common.c
+index e120b6fa8f4a3..8a4d2d5ebc945 100644
+--- a/drivers/media/platform/qcom/iris/iris_hfi_common.c
++++ b/drivers/media/platform/qcom/iris/iris_hfi_common.c
+@@ -156,7 +156,6 @@ error:
+ int iris_hfi_pm_resume(struct iris_core *core)
+ {
+ 	const struct vpu_ops *vpu_ops = core->iris_platform_data->vpu_ops;
+-	const struct iris_hfi_sys_ops *ops = core->hfi_sys_ops;
+ 	int ret;
+ 
+ 	ret = iris_vpu_power_on(core);
+@@ -178,10 +177,6 @@ int iris_hfi_pm_resume(struct iris_core *core)
+ 	if (vpu_ops->disable_arp)
+ 		vpu_ops->disable_arp(core);
+ 
+-	ret = ops->sys_interframe_powercollapse(core);
+-	if (ret)
+-		goto err_suspend_hw;
+-
+ 	return 0;
+ 
+ err_suspend_hw:
+-- 
+2.43.0
+
